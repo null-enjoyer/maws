@@ -58,6 +58,11 @@ func TestClassIndexBoundaries(t *testing.T) {
 // the backing array pointer must match. (sync.Pool can theoretically drop an
 // entry across a GC, so we Put-then-Get immediately with no GC in between.)
 func TestRecycle(t *testing.T) {
+	if raceEnabled {
+		// The race build makes sync.Pool drop Put'd entries, so the exact
+		// backing-array reuse asserted below cannot hold; covered without -race.
+		t.Skip("sync.Pool does not recycle deterministically under the race detector")
+	}
 	p1 := Get(1000) // class 1024
 	data1 := unsafe.Pointer(&(*p1)[:1][0])
 	Put(p1)

@@ -1,0 +1,208 @@
+package ws
+
+import (
+	"bufio"
+	"net"
+	"net/http"
+	"net/url"
+	"path"
+	"strings"
+
+	"github.com/nickeodash/maws/internal/httphead"
+)
+
+// Upgrader holds the server handshake policy. Its zero value is usable: it
+// upgrades same-origin requests, negotiates no subprotocol, applies the default
+// 32 MiB message limit, and uses 4096-byte I/O buffers. It is safe to use one
+// Upgrader concurrently across many requests.
+type Upgrader struct {
+	// Subprotocols lists the server's supported subprotocols in preference
+	// order. The first one the client also offers is negotiated; if none match,
+	// no subprotocol is negotiated. nil negotiates nothing.
+	Subprotocols []string
+
+	// OriginPatterns controls cross-origin acceptance. nil (the default) allows
+	// only same-origin requests (the Origin header absent, or its host equal to
+	// the request Host). Otherwise the Origin host must match one pattern; a
+	// pattern of "*" allows all origins, and patterns may use "*" wildcards
+	// (e.g. "*.example.com"). A request with no Origin header is always allowed
+	// (non-browser clients are not subject to CSRF).
+	OriginPatterns []string
+
+	// Compression requests permessage-deflate negotiation (RFC 7692). It is
+	// accepted but INERT in this milestone (M2): no extension is advertised or
+	// negotiated yet. permessage-deflate lands in M3.
+	Compression bool
+
+	// MaxMessageSize caps inbound messages (and is the M3 zip-bomb cap). A
+	// message exceeding it fails with close 1009. 0 selects the 32 MiB default.
+	MaxMessageSize int64
+
+	// ReadBufferSize and WriteBufferSize are the I/O buffer sizes in bytes; they
+	// do not limit message size. 0 selects 4096. The read buffer reuses the
+	// buffer net/http hijacks when ReadBufferSize is 0.
+	ReadBufferSize  int
+	WriteBufferSize int
+}
+
+// HandshakeError describes why an upgrade request was rejected. Upgrade has
+// already written the corresponding HTTP error response when it returns one.
+type HandshakeError struct{ Reason string }
+
+func (e *HandshakeError) Error() string { return "ws: " + e.Reason }
+
+// reject writes an HTTP error response and returns the matching HandshakeError.
+func reject(w http.ResponseWriter, status int, reason string) (*Conn, error) {
+	http.Error(w, http.StatusText(status), status)
+	return nil, &HandshakeError{Reason: reason}
+}
+
+// Upgrade performs the RFC 6455 §4.2 server handshake: it validates the request,
+// checks the origin, negotiates a subprotocol, writes the 101 response, hijacks
+// the connection, and returns a *Conn ready for reads and writes. On failure it
+// writes an HTTP error response and returns a *HandshakeError.
+//
+// The hijacked bufio.Reader is reused as the connection's read buffer so any
+// bytes a client pipelined immediately after the handshake are not lost.
+func (u *Upgrader) Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error) {
+	// Validation order per RFC 6455 §4.2.1: method, Connection token, Upgrade
+	// token, version, origin, key, hijackability.
+	if r.Method != http.MethodGet {
+		return reject(w, http.StatusMethodNotAllowed, "request method is not GET")
+	}
+	if !httphead.TokenListContains(r.Header["Connection"], "upgrade") {
+		return reject(w, http.StatusBadRequest, "'Connection' header missing 'upgrade' token")
+	}
+	if !httphead.TokenListContains(r.Header["Upgrade"], "websocket") {
+		return reject(w, http.StatusBadRequest, "'Upgrade' header missing 'websocket' token")
+	}
+	if !httphead.TokenListContains(r.Header["Sec-Websocket-Version"], "13") {
+		// Advertise the supported version on a mismatch (RFC 6455 §4.4).
+		w.Header().Set("Sec-WebSocket-Version", "13")
+		return reject(w, http.StatusBadRequest, "unsupported Sec-WebSocket-Version (need 13)")
+	}
+	if !u.originAllowed(r) {
+		return reject(w, http.StatusForbidden, "request origin not allowed")
+	}
+	challengeKey := r.Header.Get("Sec-Websocket-Key")
+	if !httphead.IsValidKey(challengeKey) {
+		return reject(w, http.StatusBadRequest, "invalid or missing Sec-WebSocket-Key")
+	}
+
+	subprotocol := ""
+	if u.Subprotocols != nil {
+		offered := httphead.ParseTokenList([]string{r.Header.Get("Sec-Websocket-Protocol")})
+		subprotocol = httphead.SelectSubprotocol(u.Subprotocols, offered)
+	}
+
+	// TODO(M3): when Compression is set, parse Sec-WebSocket-Extensions with
+	// httphead.ParseExtensions, negotiate permessage-deflate via
+	// httphead.NegotiateDeflate (DeclineReducedServerWindow), wire the codec from
+	// internal/pmd, and emit the agreed Sec-WebSocket-Extensions response header.
+	// In M2 the extension is neither advertised nor accepted.
+
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		return reject(w, http.StatusInternalServerError, "response does not support hijacking")
+	}
+	netConn, brw, err := hj.Hijack()
+	if err != nil {
+		return reject(w, http.StatusInternalServerError, err.Error())
+	}
+
+	// Reuse the hijacked reader so any pipelined post-handshake bytes (already
+	// buffered by net/http) reach the read side. When a custom ReadBufferSize is
+	// requested, carry those buffered bytes into a new reader via prefixConn.
+	connForWS := netConn
+	br := brw.Reader
+	if u.ReadBufferSize > 0 {
+		if n := br.Buffered(); n > 0 {
+			buffered, _ := br.Peek(n) // cannot fail for n == Buffered()
+			connForWS = &prefixConn{Conn: netConn, prefix: append([]byte(nil), buffered...)}
+		}
+		br = bufio.NewReaderSize(connForWS, u.ReadBufferSize)
+	}
+
+	// Write the 101 response directly to the transport (RFC 6455 §4.2.2). The
+	// hijacked bufio.Writer is intentionally bypassed so its backing buffer stays
+	// pristine for reuse and no flush ordering is involved.
+	var resp []byte
+	resp = append(resp, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "...)
+	resp = append(resp, httphead.ComputeAcceptKey(challengeKey)...)
+	resp = append(resp, "\r\n"...)
+	if subprotocol != "" {
+		resp = append(resp, "Sec-WebSocket-Protocol: "...)
+		resp = append(resp, subprotocol...)
+		resp = append(resp, "\r\n"...)
+	}
+	resp = append(resp, "\r\n"...)
+	if _, err := netConn.Write(resp); err != nil {
+		_ = netConn.Close()
+		return nil, err
+	}
+
+	return newConn(connForWS, br, true, connOpts{
+		subprotocol:     subprotocol,
+		writeBufferSize: u.WriteBufferSize,
+		maxMessageSize:  u.maxMessageSize(),
+	}), nil
+}
+
+// maxMessageSize resolves the configured inbound limit, applying the 32 MiB
+// default when unset.
+func (u *Upgrader) maxMessageSize() int64 {
+	if u.MaxMessageSize > 0 {
+		return u.MaxMessageSize
+	}
+	return defaultMaxMessageSize
+}
+
+// originAllowed implements the OriginPatterns policy. A request with no Origin
+// header, or whose Origin host equals the request Host, is always allowed
+// (same-origin). With OriginPatterns nil, only same-origin is allowed; otherwise
+// the Origin host must match a pattern ("*" allows all; patterns may use "*"
+// wildcards via path.Match).
+func (u *Upgrader) originAllowed(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	ou, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(ou.Host)
+	if strings.EqualFold(host, r.Host) {
+		return true
+	}
+	if u.OriginPatterns == nil {
+		return false
+	}
+	for _, pat := range u.OriginPatterns {
+		if pat == "*" {
+			return true
+		}
+		if ok, _ := path.Match(strings.ToLower(pat), host); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// prefixConn is a net.Conn that first serves bytes the HTTP server buffered past
+// the handshake request (a client that pipelined frames) before delegating to
+// the real connection. Used only when a non-zero ReadBufferSize forces a new
+// reader, so those bytes are not stranded in the hijacked reader.
+type prefixConn struct {
+	net.Conn
+	prefix []byte
+}
+
+func (c *prefixConn) Read(p []byte) (int, error) {
+	if len(c.prefix) > 0 {
+		n := copy(p, c.prefix)
+		c.prefix = c.prefix[n:]
+		return n, nil
+	}
+	return c.Conn.Read(p)
+}
