@@ -161,8 +161,12 @@ func BenchmarkMask(b *testing.B) {
 		name string
 		size int
 	}{
+		{"8B", 8},
+		{"64B", 64},
 		{"125B", 125},
+		{"256B", 256},
 		{"1KB", 1024},
+		{"4KB", 4 * 1024},
 		{"64KB", 64 * 1024},
 	} {
 		b.Run(bc.name, func(b *testing.B) {
