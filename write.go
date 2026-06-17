@@ -117,7 +117,7 @@ func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 		// Release the per-message compression scratch if it grew oversized (M3):
 		// one large compressed message must not pin a big buffer for the conn's
 		// lifetime. A sub-threshold buffer is kept for allocation-free reuse.
-		c.writeCompBuf = shrinkPeak(c.writeCompBuf)
+		c.writeCompBuf = shrinkPeakComp(c.writeCompBuf)
 	}
 	return err
 }
@@ -273,7 +273,7 @@ func (c *Conn) finishWriterLocked() error {
 		// Release the message-body accumulation buffer if it grew oversized (M3):
 		// a streamed multi-MB compressed message must not pin its peak body buffer
 		// for the conn's lifetime. A sub-threshold buffer is kept for reuse.
-		c.writerCompBuf = shrinkPeak(c.writerCompBuf)
+		c.writerCompBuf = shrinkPeakComp(c.writerCompBuf)
 		return err
 	}
 	return c.flushWriterFrameLocked(true)
@@ -296,7 +296,7 @@ func (c *Conn) flushCompressedMessageLocked() error {
 	}
 	werr := c.writeDataFrameLocked(c.writerOp, comp, true, len(body))
 	// Release the compression-output scratch if it grew oversized (M3).
-	c.writeCompBuf = shrinkPeak(c.writeCompBuf)
+	c.writeCompBuf = shrinkPeakComp(c.writeCompBuf)
 	return werr
 }
 

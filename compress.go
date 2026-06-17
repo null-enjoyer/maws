@@ -238,8 +238,8 @@ func (c *Conn) readInflatedRead(p []byte) (int, error) {
 		// oversized (M3): an idle connection that once received one large
 		// compressed message must not pin its peak buffers (up to ReadLimit) for
 		// the rest of its life. Sub-threshold buffers are kept for reuse.
-		c.readCompBuf = shrinkPeak(c.readCompBuf)
-		c.readInflated = shrinkPeak(c.readInflated)
+		c.readCompBuf = shrinkPeakComp(c.readCompBuf)
+		c.readInflated = shrinkPeakComp(c.readInflated)
 		return 0, io.EOF
 	}
 	if len(p) == 0 {

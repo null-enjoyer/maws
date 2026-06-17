@@ -592,11 +592,34 @@ const presizeCap = 64 << 10
 // small-message path stays allocation-free; only an oversized buffer is dropped.
 const peakBufThreshold = 64 << 10
 
+// compressedPeakBufThreshold is the (higher) retention bound for the
+// permessage-deflate accumulation/output buffers (compBuf, inflated). A 64 KiB
+// message that is INCOMPRESSIBLE (e.g. random) deflates to slightly MORE than
+// 64 KiB, so the plain peakBufThreshold would release these buffers after every
+// message and force a fresh grow+copy on the next one — measured as ~1.4s of
+// runtime.growslice memmove on the 64 KiB random/deflate echo, the dominant gap
+// vs gws. Retaining up to this bound keeps the steady-state compressed path
+// realloc-free. Idle connections never allocate these buffers (no traffic ⇒ no
+// compression), so the idle-memory DoS surface is UNCHANGED; only the ceiling for
+// a connection actively running ≥64 KiB compressed messages rises to this value.
+// Buffers larger than this (a genuinely large compressed/inflated body) are still
+// released, preserving the M3 bound for the large-message case.
+const compressedPeakBufThreshold = 256 << 10
+
 // shrinkPeak returns b reset to length 0 for reuse, except when its capacity
 // exceeds peakBufThreshold, in which case it returns nil so the large backing
 // array can be garbage-collected (M3).
 func shrinkPeak(b []byte) []byte {
 	if cap(b) > peakBufThreshold {
+		return nil
+	}
+	return b[:0]
+}
+
+// shrinkPeakComp is shrinkPeak with the higher compressedPeakBufThreshold, for the
+// deflate accumulation/output buffers (see the threshold's doc for why).
+func shrinkPeakComp(b []byte) []byte {
+	if cap(b) > compressedPeakBufThreshold {
 		return nil
 	}
 	return b[:0]
@@ -611,8 +634,8 @@ func (p *Parser) endMessage() {
 	p.canAlias = false
 	p.msgCount = 0
 	p.msgBuf = shrinkPeak(p.msgBuf)
-	p.compBuf = shrinkPeak(p.compBuf)
-	p.inflated = shrinkPeak(p.inflated)
+	p.compBuf = shrinkPeakComp(p.compBuf)
+	p.inflated = shrinkPeakComp(p.inflated)
 }
 
 // protoErr builds a 1002 framing-violation error.
