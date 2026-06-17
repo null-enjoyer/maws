@@ -95,12 +95,18 @@ func bigClass(n int) (idx, size int, ok bool) {
 }
 
 // GetBig returns a *[]byte whose backing array has capacity == the smallest big
-// class >= n and length n, reused from the free-list when one is available (the
-// win: no zeroing) else freshly allocated. If the exact class bucket is empty it
-// adopts the smallest cached buffer from a LARGER class (cross-connection warming:
-// a reassembly that has already proven large skips a fresh multi-hundred-MiB
-// make+zero). When n is outside [MinBig, MaxBig] it returns a fresh make(n) that
-// the matching PutBig will simply drop.
+// class >= n and length n, reused from the free-list when a buffer of THAT EXACT
+// class is available (the win: no zeroing) else freshly allocated. When n is
+// outside [MinBig, MaxBig] it returns a fresh make(n) that the matching PutBig
+// will simply drop.
+//
+// It deliberately serves only the exact class and does NOT adopt a buffer from a
+// larger class: a caller asking for n wants ~n bytes, and handing it a much larger
+// cached buffer would over-allocate in-flight memory for a sub-peak message (e.g.
+// a 3 MiB message after a 256 MiB one grabbing the cached 256 MiB buffer). Warm
+// reuse for a steady-size connection is instead driven by the parser's per-conn
+// peakHint, which requests the matching class directly, so the exact-class lookup
+// hits without over-adopting.
 func GetBig(n int) *[]byte {
 	idx, size, ok := bigClass(n)
 	if !ok {
@@ -108,17 +114,15 @@ func GetBig(n int) *[]byte {
 		return &b
 	}
 	bigMu.Lock()
-	for i := idx; i < len(bigBuckets); i++ {
-		bk := &bigBuckets[i]
-		if bk.count > 0 {
-			bk.count--
-			p := bk.bufs[bk.count]
-			bk.bufs[bk.count] = nil
-			bigRetained -= int64(cap(*p))
-			bigMu.Unlock()
-			*p = (*p)[:n] // cap >= size >= n; no zeroing
-			return p
-		}
+	bk := &bigBuckets[idx]
+	if bk.count > 0 {
+		bk.count--
+		p := bk.bufs[bk.count]
+		bk.bufs[bk.count] = nil
+		bigRetained -= int64(cap(*p))
+		bigMu.Unlock()
+		*p = (*p)[:n] // cap == size >= n; no zeroing
+		return p
 	}
 	bigMu.Unlock()
 	b := make([]byte, n, size)

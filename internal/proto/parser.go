@@ -409,6 +409,15 @@ const bigEngageThreshold = pool.MinBig
 // its frames never carry FIN). The superseded intermediate buffer is dropped to
 // GC, not recycled — only the realized delivered buffer is returned to the
 // free-list, keeping the budget for full-size buffers rather than grow scratch.
+//
+// The peakHint jump is a BOUNDED speculation, not a free lunch: a message that
+// turns out smaller than the connection's prior peak transiently over-sizes its
+// buffer to at most pool.MaxBig (256 MiB) — still strictly less than the
+// pre-Phase-3 unclamped over-allocation, and bounded per connection by ReadLimit —
+// and peakHint re-adapts to the smaller realized size on the next delivery, so the
+// mis-size self-corrects after one message. A sub-bigEngageThreshold (≤2 MiB)
+// message never enters this branch at all, so no won size is ever speculatively
+// over-allocated.
 func (p *Parser) growMsgBuf(start, need int) {
 	if need <= bigEngageThreshold {
 		newcap := cap(p.msgBuf) * 8
