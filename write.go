@@ -18,8 +18,8 @@ var (
 	errWriteClosed = errors.New("ws: writer closed")
 )
 
-// writevThreshold is the payload boundary (32 KiB, the per-shard read buffer
-// size) that splits the two server framing strategies. BELOW it a data frame is
+// writevThreshold is the payload boundary (32 KiB) that splits the two server
+// framing strategies. BELOW it a data frame is
 // coalesced into a single buffer (the per-conn wscratch when it also fits, else a
 // pooled buffer) and emitted in one transport write — the proven small/mid path,
 // additionally gated on MaxHeaderSize+len(data) fitting wscratch so in practice
