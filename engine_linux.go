@@ -102,8 +102,9 @@ type Engine struct {
 	readLimit    int64
 	wqLimit      int // per-conn outbound high-water mark (M1 backpressure)
 
-	shards  []*shard
-	nShards int
+	shards     []*shard
+	nShards    int
+	spinBudget int // adaptive busy-poll budget for the shard loop (0 = disabled)
 
 	closed    atomic.Bool
 	closeOnce sync.Once
@@ -132,12 +133,20 @@ func NewEngine(h Handler, opts EngineOptions) (*Engine, error) {
 			wq = int(lim)
 		}
 	}
+	// Resolve the adaptive busy-poll budget: 0 => default, negative => disabled.
+	spin := opts.SpinBudget
+	if spin == 0 {
+		spin = defaultSpinBudget
+	} else if spin < 0 {
+		spin = 0
+	}
 	e := &Engine{
-		handler:   h,
-		upgrader:  opts.Upgrader,
-		readLimit: opts.Upgrader.maxMessageSize(),
-		wqLimit:   wq,
-		nShards:   n,
+		handler:    h,
+		upgrader:   opts.Upgrader,
+		readLimit:  opts.Upgrader.maxMessageSize(),
+		wqLimit:    wq,
+		spinBudget: spin,
+		nShards:    n,
 	}
 	if oh, ok := h.(OpenHandler); ok {
 		e.openHandler = oh
@@ -380,13 +389,42 @@ func (s *shard) runTasks() {
 	}
 }
 
-// loop is the shard's event loop: block in EpollWait, drain the task queue, then
-// dispatch each readiness event. It exits on graceful shutdown or a fatal poller
-// error, tearing down all remaining connections first.
+// loopSpinBudget bounds an adaptive busy-poll on the shard loop: after handling
+// readiness events the loop polls epoll non-blocking (timeout 0) up to this many
+// EMPTY times before parking in a blocking epoll_wait(-1). It keeps the loop
+// goroutine's P hot across the brief multi-segment arrival window of a single
+// message, eliminating the park → kernel-wake → P-reacquire scheduler round-trip
+// (~tens of µs) that a blocking park pays on EVERY readiness transition. That
+// per-wakeup cost is what made the latency-bound mid-size (e.g. 64 KiB) echo
+// round-trip trail a goroutine-per-conn design, whose runtime already keeps Ps
+// hot-spinning in findRunnable.
+//
+// It is ADAPTIVE, so the engine's idle-efficiency / 1M-idle-conn design is
+// preserved: the budget is replenished ONLY when a poll returns real work, so a
+// connection's ~tens-of-µs active burst spins, but the ~ms idle gap between
+// messages — and a wholly idle server — winds the budget down to 0 and PARKS, with
+// no steady CPU burn.
+//
+// EngineOptions.SpinBudget selects the per-engine value (0 => this default,
+// negative => disabled). 128 empty non-blocking polls is ~0.2-0.3ms of hot window
+// — enough to absorb a single message's multi-segment arrival on loopback/LAN
+// without spinning into the inter-message idle gap.
+const defaultSpinBudget = 128
+
+// loop is the shard's event loop: poll EpollWait (parked when idle, briefly
+// busy-polling after work — see EngineOptions.SpinBudget), drain the task queue,
+// then dispatch each readiness event. It exits on graceful shutdown or a fatal
+// poller error, tearing down all remaining connections first.
 func (s *shard) loop() {
 	defer close(s.done)
+	budget := s.e.spinBudget
+	spin := 0
 	for {
-		n, err := s.poller.Wait(s.ready, -1)
+		timeout := -1 // idle: park and hand this M's P back to the runtime.
+		if spin > 0 {
+			timeout = 0 // hot: non-blocking poll to catch a message's trailing segments.
+		}
+		n, err := s.poller.Wait(s.ready, timeout)
 		if err != nil {
 			s.runTasks()
 			s.shutdownConns()
@@ -397,6 +435,13 @@ func (s *shard) loop() {
 			s.shutdownConns()
 			return
 		}
+		if n == 0 {
+			if timeout == 0 {
+				spin-- // empty non-blocking poll: wind the spin window down toward parking.
+			}
+			continue
+		}
+		spin = budget // got work: stay hot through the imminent trailing segments.
 		for i := 0; i < n; i++ {
 			s.handleReady(s.ready[i])
 		}
