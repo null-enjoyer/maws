@@ -5,6 +5,7 @@ import (
 
 	"github.com/nickeodash/maws/internal/frame"
 	"github.com/nickeodash/maws/internal/pmd"
+	"github.com/nickeodash/maws/internal/pool"
 	"github.com/nickeodash/maws/internal/utf8x"
 )
 
@@ -46,6 +47,20 @@ type Parser struct {
 	compBuf    []byte          // accumulation buffer for a compressed message's raw body
 	inflated   []byte          // reused decompression-output buffer
 	utf8       utf8x.Validator // incremental UTF-8 validation of text payloads
+
+	// --- huge-message reassembly (Phase 3) ---
+	// bigRef owns the current reassembly buffer when it was drawn from the shared
+	// big-buffer free-list (pool.GetBig); nil for small/aliased/compressed
+	// messages. It is returned to the free-list (pool.PutBig) ONLY after
+	// sink.Message returns, so an in-flight inline echo write can never read a
+	// buffer that has been recycled.
+	bigRef *[]byte
+	// peakHint remembers the realized size of the last LARGE (> bigEngageThreshold)
+	// uncompressed message so the next one reaches its final size in a single grow
+	// (a warm streaming connection skips the geometric ramp). It is a plain int —
+	// 8 bytes, not amplifiable memory — so per-connection retention stays at zero
+	// big bytes (the big buffers live only in the shared, budget-capped free-list).
+	peakHint int
 
 	// --- control-frame payload accumulation (payload <=125) ---
 	ctlBuf [frame.MaxControlPayload]byte
@@ -314,29 +329,7 @@ func (p *Parser) consumeData(src []byte, avail int64, sink Sink) (int, error) {
 	start := len(p.msgBuf)
 	need := start + int(take)
 	if need > cap(p.msgBuf) {
-		// Geometric growth (factor 8, floor 512) so reassembly is amortized O(n).
-		newcap := cap(p.msgBuf) * 8
-		if newcap < 512 {
-			newcap = 512
-		}
-		// On the FINAL frame (FIN), p.remaining is the message's true remaining, so
-		// clamp the geometric step DOWN to the exact end (start+remaining): the
-		// declared length only ever LOWERS the ceiling, never raises it, so a single
-		// large frame is sized exactly and a hostile claim cannot inflate it. For a
-		// NON-FIN fragment p.remaining is only this fragment's tail; clamping to it
-		// would defeat geometric growth (a realloc+copy per fragment -> O(n^2) over a
-		// many-fragment message), so the geometric step stands.
-		if p.fin {
-			if bound := start + int(p.remaining); bound < newcap {
-				newcap = bound
-			}
-		}
-		if newcap < need {
-			newcap = need
-		}
-		grown := make([]byte, start, newcap)
-		copy(grown, p.msgBuf)
-		p.msgBuf = grown
+		p.growMsgBuf(start, need)
 	}
 	p.msgBuf = p.msgBuf[:need]
 	copy(p.msgBuf[start:], src[:int(take)])
@@ -364,9 +357,97 @@ func (p *Parser) consumeData(src []byte, avail int64, sink Sink) (int, error) {
 	}
 	mt := p.msgType
 	data := p.msgBuf
+	ref := p.bigRef
 	p.endFrame()
+	if len(data) > bigEngageThreshold {
+		// Remember this large message's realized size so the next large message on
+		// this connection reaches its final size in one grow (warm streaming reuse).
+		p.peakHint = len(data)
+	}
+	// Detach the big buffer from the parser BEFORE endMessage / delivery: `ref`
+	// owns it now and returns it to the free-list only AFTER sink.Message returns.
+	p.bigRef = nil
 	p.endMessage()
-	return int(take), sink.Message(mt, data)
+	err := sink.Message(mt, data)
+	if ref != nil {
+		// Safe to recycle ONLY here: sink.Message ran Handle inline, and the echo
+		// write either fully wrote `data` or COPIED its unsent tail into the per-conn
+		// queue, so nothing reads `data` past this point. Recycling earlier (e.g. in
+		// endMessage, which runs before delivery) would publish a still-aliased buffer
+		// to the shared cross-shard free-list mid-write — a use-after-free.
+		pool.PutBig(ref)
+	}
+	return int(take), err
+}
+
+// bigEngageThreshold is the reassembly size above which buffer growth switches
+// from the fresh-make geometric path to the shared big-buffer free-list
+// (internal/pool). AT OR BELOW it — every won benchmark size, ≤1 MiB messages
+// included — growth is byte-identical to before, so no won size changes behavior.
+// It equals pool.MinBig so a buffer entering the large path lands on a pooled
+// class. The branch is only ever reached once a message has legitimately
+// delivered more than this many bytes, so a tiny message can never trigger a
+// speculative multi-hundred-MiB allocation.
+const bigEngageThreshold = pool.MinBig
+
+// growMsgBuf grows the reassembly buffer to hold at least `need` bytes, preserving
+// the first `start` bytes already accumulated.
+//
+// Up to bigEngageThreshold it is the original amortized-O(n) growth: geometric
+// (factor 8, floor 512), clamped DOWN to the exact end on a FIN frame (the
+// declared length only ever lowers the ceiling, so a hostile claim cannot inflate
+// it; a NON-FIN fragment's p.remaining is only this fragment's tail, so clamping
+// to it would defeat geometric growth and make a many-fragment message O(n²)).
+//
+// Above bigEngageThreshold the buffer is drawn from the shared big-buffer
+// free-list so it is REUSED across messages instead of being make-d (zeroed) and
+// GC-d every message — the dominant 256 MiB cost. The target jumps to the
+// connection's prior realized size (peakHint) so a warm streaming connection
+// reaches its final size in ONE grow; a cold connection still ramps geometrically
+// but is CAPPED at pool.MaxBig rather than ballooning to the next power of eight
+// (the 1 GiB-for-256 MiB over-allocation that a ~65k-fragment message hits because
+// its frames never carry FIN). The superseded intermediate buffer is dropped to
+// GC, not recycled — only the realized delivered buffer is returned to the
+// free-list, keeping the budget for full-size buffers rather than grow scratch.
+func (p *Parser) growMsgBuf(start, need int) {
+	if need <= bigEngageThreshold {
+		newcap := cap(p.msgBuf) * 8
+		if newcap < 512 {
+			newcap = 512
+		}
+		if p.fin {
+			if bound := start + int(p.remaining); bound < newcap {
+				newcap = bound
+			}
+		}
+		if newcap < need {
+			newcap = need
+		}
+		grown := make([]byte, start, newcap)
+		copy(grown, p.msgBuf)
+		p.msgBuf = grown
+		return
+	}
+	// Large reassembly (> bigEngageThreshold).
+	target := need
+	if g := cap(p.msgBuf) * 8; g > target {
+		target = g // geometric ramp for a cold connection...
+	}
+	if p.peakHint > target {
+		target = p.peakHint // ...or a single jump to the prior realized size when warm.
+	}
+	if p.fin {
+		if bound := start + int(p.remaining); bound < target {
+			target = bound // a single huge frame is sized exactly to its declared end.
+		}
+	}
+	if target < need {
+		target = need
+	}
+	nb := pool.GetBig(target) // cap == roundUpPow2(target) in [MinBig,MaxBig], or exactly target above MaxBig
+	copy((*nb)[:start], p.msgBuf[:start])
+	p.bigRef = nb // GetBig replaces any prior bigRef; the old buffer (already copied out) drops to GC.
+	p.msgBuf = (*nb)[:start]
 }
 
 // consumeCompressed accumulates a permessage-deflate message's raw compressed
