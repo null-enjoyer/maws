@@ -1,0 +1,443 @@
+package proto
+
+import (
+	"encoding/binary"
+
+	"github.com/nickeodash/maws/internal/frame"
+	"github.com/nickeodash/maws/internal/pmd"
+	"github.com/nickeodash/maws/internal/utf8x"
+)
+
+// Fixed-header wire bits (RFC 6455 §5.2), mirrored from read.go so the fail-fast
+// validation can run on the first two header bytes before the full header is
+// accumulated.
+const (
+	finBit   byte = 0x80 // byte 0: FIN
+	maskBit  byte = 0x80 // byte 1: payload is masked
+	len7Bits byte = 0x7f // byte 1: 7-bit length / extended-length marker
+)
+
+// Parser holds the per-connection push-parse state. It is owned by a single
+// goroutine (the event loop slot driving it) and is not safe for concurrent use.
+// Construct it with NewParser.
+type Parser struct {
+	cfg Config
+
+	// --- header accumulation (a frame header split across Parse calls) ---
+	hdr     [frame.MaxHeaderSize]byte
+	hdrLen  int // header bytes accumulated so far (0 = between frames)
+	hdrNeed int // total header size once byte 1 is known (0 = not yet computed)
+
+	// --- current frame cursor (valid once the header is decoded) ---
+	inFrame   bool         // a frame header has been decoded; payload is being consumed
+	remaining int64        // unconsumed payload bytes of the current frame
+	masked    bool         // current frame is masked
+	maskKey   [4]byte      // current frame's masking key
+	maskPos   int          // mask-key offset, threaded across partial reads of this frame
+	opcode    frame.Opcode // current frame's opcode
+	fin       bool         // current frame carries FIN
+
+	// --- message reassembly state (a message spans one or more data frames) ---
+	msgType    MessageType     // Text/Binary in progress; 0 = no message
+	compressed bool            // current message is permessage-deflate (RSV1 on first frame)
+	canAlias   bool            // current message is a single uncompressed data frame -> alias input
+	msgCount   int64           // total payload bytes of the current message (vs ReadLimit)
+	msgBuf     []byte          // reassembly buffer for multi-frame uncompressed messages
+	compBuf    []byte          // accumulation buffer for a compressed message's raw body
+	inflated   []byte          // reused decompression-output buffer
+	utf8       utf8x.Validator // incremental UTF-8 validation of text payloads
+
+	// --- control-frame payload accumulation (payload <=125) ---
+	ctlBuf [frame.MaxControlPayload]byte
+	ctlLen int
+}
+
+// NewParser returns a Parser configured for one connection.
+func NewParser(cfg Config) *Parser { return &Parser{cfg: cfg} }
+
+// Parse consumes as many COMPLETE frames as possible from in, invoking sink
+// callbacks per completed event, and BUFFERS any trailing partial frame for the
+// next call. On success it consumes the ENTIRE input (consumed == len(in)); the
+// caller feeds the next chunk by calling Parse again — it never re-feeds a tail.
+//
+// It returns a *ProtocolError (send its Status as a Close, then close) on a
+// framing/UTF-8/limit violation, a *CloseError on a clean peer close (echo +
+// close), or any error a sink callback returned. On any error consumed marks
+// where parsing stopped. See the package docs for the zero-copy aliasing and
+// in-place-unmask contracts.
+func (p *Parser) Parse(in []byte, sink Sink) (consumed int, err error) {
+	i := 0
+	for i < len(in) {
+		if !p.inFrame {
+			// --- HEADER PHASE: accumulate the frame header across calls. ---
+			for p.hdrLen < 2 && i < len(in) {
+				p.hdr[p.hdrLen] = in[i]
+				p.hdrLen++
+				i++
+			}
+			if p.hdrLen < 2 {
+				return i, nil // need at least the 2 fixed bytes
+			}
+			if p.hdrNeed == 0 {
+				// Just reached the 2 fixed bytes: validate everything derivable
+				// from them (fail-fast, before the rest of the header), exactly as
+				// advanceFrame does, then learn the full header size.
+				if e := p.validateFixedHeader(); e != nil {
+					return i, e
+				}
+				p.hdrNeed = frame.HeaderSize(p.hdr[0], p.hdr[1])
+			}
+			for p.hdrLen < p.hdrNeed && i < len(in) {
+				p.hdr[p.hdrLen] = in[i]
+				p.hdrLen++
+				i++
+			}
+			if p.hdrLen < p.hdrNeed {
+				return i, nil // header still incomplete
+			}
+			if e := p.beginFrame(); e != nil {
+				return i, e
+			}
+			// Fall through to the payload phase in this same iteration: a
+			// zero-length frame (e.g. an empty data frame, or a no-status close)
+			// must be finalized now, even when no payload bytes remain in `in`
+			// (otherwise the loop's `i < len(in)` guard would exit first and the
+			// empty frame would never be delivered).
+		}
+
+		// --- PAYLOAD PHASE ---
+		avail := int64(len(in) - i)
+		if p.opcode.IsControl() {
+			n, e := p.consumeControl(in[i:], sink)
+			i += n
+			if e != nil {
+				return i, e
+			}
+			if p.inFrame {
+				return i, nil // control payload still incomplete
+			}
+			continue
+		}
+		if p.compressed {
+			n, e := p.consumeCompressed(in[i:], avail, sink)
+			i += n
+			if e != nil {
+				return i, e
+			}
+			if p.inFrame {
+				return i, nil // compressed frame payload still incomplete
+			}
+			continue
+		}
+		n, e := p.consumeData(in[i:], avail, sink)
+		i += n
+		if e != nil {
+			return i, e
+		}
+		if p.inFrame {
+			return i, nil // data frame payload still incomplete
+		}
+	}
+	return i, nil
+}
+
+// validateFixedHeader runs the fixed-2-byte-header checks from advanceFrame, in
+// the same order (RSV policy, opcode class, masking direction), so a frame whose
+// fixed header is already a violation fails fast with the same close code. It
+// uses the message state as it stands BEFORE this frame.
+func (p *Parser) validateFixedHeader() error {
+	b0, b1 := p.hdr[0], p.hdr[1]
+	op := frame.Opcode(b0 & 0x0f)
+
+	// RSV1 is legal only on the first frame of a data message with negotiated
+	// compression; RSV2/RSV3 are never legal.
+	rsv1OK := p.cfg.Deflate && p.msgType == 0 && (op == frame.OpText || op == frame.OpBinary)
+	if b0&(frame.RSV2Bit|frame.RSV3Bit) != 0 || (b0&frame.RSV1Bit != 0 && !rsv1OK) {
+		return protoErr("RSV bit set without negotiated extension")
+	}
+	masked := b1&maskBit != 0
+	switch {
+	case op.IsReserved():
+		return protoErr("reserved opcode")
+	case op.IsControl():
+		if b0&finBit == 0 {
+			return protoErr("fragmented control frame")
+		}
+		if b1&len7Bits > frame.MaxControlPayload {
+			return protoErr("control frame payload too long")
+		}
+	case op == frame.OpContinuation:
+		if p.msgType == 0 {
+			return protoErr("unexpected continuation frame")
+		}
+	default: // OpText / OpBinary: a new data message
+		if p.msgType != 0 {
+			return protoErr("expected continuation frame")
+		}
+	}
+	// Masking direction (RFC 6455 §5.1).
+	if masked != p.cfg.IsServer {
+		if p.cfg.IsServer {
+			return protoErr("unmasked frame from client")
+		}
+		return protoErr("masked frame from server")
+	}
+	return nil
+}
+
+// beginFrame decodes the now-complete header, sets up the frame cursor and the
+// message-reassembly transition, and enforces the read limit — mirroring the
+// data-frame half of advanceFrame. The continuation-vs-new-message and fixed
+// validations already ran in validateFixedHeader.
+func (p *Parser) beginFrame() error {
+	h, _, err := frame.DecodeHeader(p.hdr[:p.hdrNeed])
+	if err != nil {
+		// The fixed-header violations are already handled; what remains is a
+		// length-encoding violation (non-minimal length, or 64-bit high bit).
+		return protoErr("invalid frame length encoding")
+	}
+	p.remaining = h.Length
+	p.masked = h.Masked
+	p.maskKey = h.MaskKey
+	p.maskPos = 0
+	p.opcode = h.Opcode
+	p.fin = h.FIN
+	p.inFrame = true
+
+	if h.Opcode.IsControl() {
+		p.ctlLen = 0
+		return nil
+	}
+	// Data frame: update message/read-limit state.
+	if h.Opcode == frame.OpContinuation {
+		p.msgCount += h.Length
+	} else {
+		p.msgCount = h.Length
+		// First frame's RSV1 marks the whole message compressed (validated by
+		// validateFixedHeader: h.RSV1 here implies negotiated + first data frame).
+		p.compressed = h.RSV1
+		if h.Opcode == frame.OpText {
+			p.msgType = Text
+			p.utf8.Reset()
+		} else {
+			p.msgType = Binary
+		}
+		p.msgBuf = p.msgBuf[:0]
+		p.compBuf = p.compBuf[:0]
+		// A single-frame uncompressed data message can be delivered by aliasing
+		// the input (no reassembly copy). Multi-frame (FIN=0) or compressed
+		// messages cannot.
+		p.canAlias = h.FIN && !p.compressed
+	}
+	if p.cfg.ReadLimit > 0 && p.msgCount > p.cfg.ReadLimit {
+		return &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
+	}
+	return nil
+}
+
+// consumeControl accumulates the current control frame's payload from src into
+// ctlBuf, and once complete unmasks it and acts: ping -> Sink.Control(Ping),
+// pong -> Sink.Control(Pong), close -> *CloseError or *ProtocolError. It returns
+// the bytes consumed from src; p.inFrame stays true while the payload is still
+// incomplete.
+func (p *Parser) consumeControl(src []byte, sink Sink) (int, error) {
+	take := int64(len(src))
+	if take > p.remaining {
+		take = p.remaining
+	}
+	copy(p.ctlBuf[p.ctlLen:], src[:int(take)])
+	p.ctlLen += int(take)
+	p.remaining -= take
+	if p.remaining > 0 {
+		return int(take), nil // payload incomplete
+	}
+	payload := p.ctlBuf[:p.ctlLen]
+	if p.masked {
+		// Whole control payload masked once from offset 0 (equivalent to masking
+		// the contiguous payload, even when it arrived split).
+		frame.Mask(p.maskKey, 0, payload)
+	}
+	op := p.opcode
+	p.endFrame()
+	switch op {
+	case frame.OpPing:
+		return int(take), sink.Control(Ping, payload)
+	case frame.OpPong:
+		return int(take), sink.Control(Pong, payload)
+	default: // frame.OpClose
+		return int(take), p.handleClose(payload)
+	}
+}
+
+// consumeData consumes uncompressed data-frame payload from src. A single-frame
+// uncompressed message whose whole payload is present is delivered by aliasing
+// src (unmasked in place); otherwise the payload is buffered into msgBuf and the
+// message is delivered when its FIN frame completes. UTF-8 is validated fail-fast
+// for text. It returns the bytes consumed; p.inFrame stays true on a partial
+// frame.
+func (p *Parser) consumeData(src []byte, avail int64, sink Sink) (int, error) {
+	take := avail
+	if take > p.remaining {
+		take = p.remaining
+	}
+
+	// Zero-copy fast path: a single-frame (FIN) uncompressed message with its
+	// whole payload available and nothing buffered yet aliases the input.
+	if p.canAlias && len(p.msgBuf) == 0 && take == p.remaining {
+		payload := src[:int(take)]
+		if p.masked {
+			frame.Mask(p.maskKey, 0, payload) // unmask in place
+		}
+		if p.msgType == Text {
+			if !p.utf8.Feed(payload) || !p.utf8.Done() {
+				return int(take), &ProtocolError{Status: StatusInvalidPayload, Reason: "invalid UTF-8 in text message"}
+			}
+		}
+		mt := p.msgType
+		p.endFrame()
+		p.endMessage()
+		return int(take), sink.Message(mt, payload)
+	}
+
+	// Buffered path: reassemble into msgBuf (no further aliasing for this message).
+	p.canAlias = false
+	start := len(p.msgBuf)
+	p.msgBuf = append(p.msgBuf, src[:int(take)]...)
+	if p.masked {
+		p.maskPos = frame.Mask(p.maskKey, p.maskPos, p.msgBuf[start:])
+	}
+	if p.msgType == Text {
+		// Fail-fast: an invalid byte fails on the chunk that delivers it.
+		if !p.utf8.Feed(p.msgBuf[start:]) {
+			return int(take), &ProtocolError{Status: StatusInvalidPayload, Reason: "invalid UTF-8 in text message"}
+		}
+	}
+	p.remaining -= take
+	if p.remaining > 0 {
+		return int(take), nil // frame payload incomplete
+	}
+	if !p.fin {
+		p.endFrame() // more fragments follow; keep the message open
+		return int(take), nil
+	}
+	// FIN: the message is complete.
+	if p.msgType == Text && !p.utf8.Done() {
+		// A multi-byte sequence is left truncated at message end (RFC 6455 §8.1).
+		return int(take), &ProtocolError{Status: StatusInvalidPayload, Reason: "invalid UTF-8 in text message"}
+	}
+	mt := p.msgType
+	data := p.msgBuf
+	p.endFrame()
+	p.endMessage()
+	return int(take), sink.Message(mt, data)
+}
+
+// consumeCompressed accumulates a permessage-deflate message's raw compressed
+// body across frames into compBuf (capped by the zip-bomb decompression cap),
+// then on FIN inflates it (1009 on overflow, 1002 on a corrupt stream), validates
+// UTF-8 on the DECOMPRESSED bytes for text (1007), and delivers it. It returns
+// the bytes consumed; p.inFrame stays true on a partial frame.
+func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, error) {
+	take := avail
+	if take > p.remaining {
+		take = p.remaining
+	}
+	capLimit := p.decompressCap()
+	if len(p.compBuf) > capLimit {
+		// DEFLATE cannot expand, so a compressed body past the decompressed cap
+		// would exceed it once inflated: surface as 1009, like collectCompressed.
+		return int(take), &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
+	}
+	start := len(p.compBuf)
+	p.compBuf = append(p.compBuf, src[:int(take)]...)
+	if p.masked {
+		p.maskPos = frame.Mask(p.maskKey, p.maskPos, p.compBuf[start:])
+	}
+	p.remaining -= take
+	if p.remaining > 0 {
+		return int(take), nil
+	}
+	if !p.fin {
+		p.endFrame() // more compressed fragments follow
+		return int(take), nil
+	}
+	// FIN: inflate the whole body.
+	out, derr := pmd.PoolFor(nil).Decompress(p.inflated[:0], p.compBuf, capLimit)
+	if derr != nil {
+		if derr == pmd.ErrTooLarge {
+			return int(take), &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
+		}
+		return int(take), &ProtocolError{Status: StatusProtocolError, Reason: "invalid compressed data"}
+	}
+	p.inflated = out // retain grown capacity for reuse
+	if p.msgType == Text {
+		// UTF-8 applies to the DECOMPRESSED bytes (RFC 6455 §8.1 over RFC 7692).
+		p.utf8.Reset()
+		if !p.utf8.Feed(out) || !p.utf8.Done() {
+			return int(take), &ProtocolError{Status: StatusInvalidPayload, Reason: "invalid UTF-8 in text message"}
+		}
+	}
+	mt := p.msgType
+	p.endFrame()
+	p.endMessage()
+	return int(take), sink.Message(mt, out)
+}
+
+// handleClose parses a received Close payload and applies the RFC 6455 §5.5.1
+// validation precedence (payload length, then close-code validity, then reason
+// UTF-8), mirroring handleClose: a length-1 payload, an invalid code, or a
+// non-UTF-8 reason is a 1002 protocol error; an empty payload is a clean 1005
+// close; otherwise a clean close with the peer's code and reason.
+func (p *Parser) handleClose(payload []byte) error {
+	code, reason, perr := frame.ParseClose(payload)
+	if perr == frame.ErrClosePayloadLength {
+		return protoErr("invalid close frame payload length")
+	}
+	// Code-first precedence: a payload with both a bad code and a bad reason
+	// reports the bad code.
+	if len(payload) >= 2 {
+		if cc := int(binary.BigEndian.Uint16(payload[:2])); !frame.IsValidReceivedCloseCode(cc) {
+			return protoErr("invalid close code")
+		}
+	}
+	if perr == frame.ErrCloseReasonUTF8 {
+		return protoErr("invalid UTF-8 in close reason")
+	}
+	// Valid close: copy the reason out so it survives the parse buffer.
+	return &CloseError{Code: Status(code), Reason: string(reason)}
+}
+
+// decompressCap is the maximum decompressed size allowed for an inbound
+// permessage-deflate message (the zip-bomb cap): the read limit when set,
+// otherwise the 32 MiB default; always > 0 so the pmd guard is never disabled.
+func (p *Parser) decompressCap() int {
+	if p.cfg.ReadLimit > 0 {
+		return int(p.cfg.ReadLimit)
+	}
+	return defaultMaxMessageSize
+}
+
+// endFrame resets the per-frame cursor and header state to begin the next frame.
+// It does NOT touch the message-reassembly state (a non-FIN data frame keeps the
+// message open across the next header).
+func (p *Parser) endFrame() {
+	p.inFrame = false
+	p.hdrLen = 0
+	p.hdrNeed = 0
+}
+
+// endMessage clears the message-reassembly state after a complete data message
+// is delivered, retaining the buffers' capacity for reuse.
+func (p *Parser) endMessage() {
+	p.msgType = 0
+	p.compressed = false
+	p.canAlias = false
+	p.msgCount = 0
+	p.msgBuf = p.msgBuf[:0]
+	p.compBuf = p.compBuf[:0]
+}
+
+// protoErr builds a 1002 framing-violation error.
+func protoErr(reason string) *ProtocolError {
+	return &ProtocolError{Status: StatusProtocolError, Reason: reason}
+}

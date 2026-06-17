@@ -20,7 +20,15 @@ import (
 func TestAutobahn(t *testing.T) {
 	srv := newEchoServer()
 	defer srv.Close()
+	runAutobahnCatalog(t, srv.addr, "Go-native, blocking Conn")
+}
 
+// runAutobahnCatalog runs the full §1-13 catalog against the echo server at addr
+// (host:port) and prints the per-section summary. It is shared by TestAutobahn
+// (the blocking Conn read path) and TestAutobahnProto (the push parser), so both
+// servers are held to the identical 466 pass + 36 conformant declines + 15
+// informational, 0 fail result over the same 517 cases.
+func runAutobahnCatalog(t *testing.T, addr, title string) {
 	cases := allCases()
 
 	type tally struct{ pass, decl, fail, info, skip, total int }
@@ -50,7 +58,7 @@ func TestAutobahn(t *testing.T) {
 		}
 
 		ok := t.Run(cs.id, func(t *testing.T) {
-			c, err := dialExt(srv.addr, cs.dialOffer)
+			c, err := dialExt(addr, cs.dialOffer)
 			if err != nil {
 				t.Fatalf("dial/handshake: %v", err)
 			}
@@ -91,7 +99,7 @@ func TestAutobahn(t *testing.T) {
 
 	var gPass, gDecl, gFail, gInfo, gSkip, gTotal int
 	t.Log("")
-	t.Log("=== Autobahn conformance summary (Go-native, §1-13) ===")
+	t.Logf("=== Autobahn conformance summary (%s, §1-13) ===", title)
 	t.Logf("%-8s %6s %6s %6s %6s %6s %6s", "section", "pass", "decl", "fail", "info", "skip", "total")
 	for _, sec := range order {
 		tl := sections[sec]
