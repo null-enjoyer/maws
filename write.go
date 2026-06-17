@@ -272,8 +272,10 @@ func (c *Conn) finishWriterLocked() error {
 		err := c.flushCompressedMessageLocked()
 		// Release the message-body accumulation buffer if it grew oversized (M3):
 		// a streamed multi-MB compressed message must not pin its peak body buffer
-		// for the conn's lifetime. A sub-threshold buffer is kept for reuse.
-		c.writerCompBuf = shrinkPeakComp(c.writerCompBuf)
+		// for the conn's lifetime. writerCompBuf holds the UNCOMPRESSED body (≤64KiB
+		// for a 64KiB message → exactly 65536, retained by the plain bound), so it
+		// keeps the 64KiB shrinkPeak, not the raised compressed bound.
+		c.writerCompBuf = shrinkPeak(c.writerCompBuf)
 		return err
 	}
 	return c.flushWriterFrameLocked(true)
