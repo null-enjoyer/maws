@@ -512,6 +512,53 @@ func TestCompressedBinaryFragmented(t *testing.T) {
 	})
 }
 
+// incompressibleBytes returns n high-entropy bytes (a deterministic LCG) that
+// deflate barely shrinks, so the compressed body is ~n — used to size the
+// compressed accumulation buffer above/below the retention bound.
+func incompressibleBytes(n int) []byte {
+	b := make([]byte, n)
+	x := uint32(0x12345678)
+	for i := range b {
+		x = x*1664525 + 1013904223
+		b[i] = byte(x >> 24)
+	}
+	return b
+}
+
+// TestCompressedBufferRetentionBounded pins the M3 idle-memory bound for the
+// permessage-deflate accumulation buffer (compBuf): an incompressible message
+// whose compressed body lands in (peakBufThreshold, compressedPeakBufThreshold]
+// is RETAINED across messages (the realloc-free throughput fix), but one whose
+// compressed body exceeds the bound is RELEASED so an idle connection that once
+// received a large compressed message cannot pin peak memory.
+func TestCompressedBufferRetentionBounded(t *testing.T) {
+	// (a) compressed body in (64 KiB, 128 KiB] => retained (not released to nil).
+	compMid := deflateBody(incompressibleBytes(100 << 10))
+	if len(compMid) <= peakBufThreshold || len(compMid) > compressedPeakBufThreshold {
+		t.Fatalf("setup: compressed body %d not in (%d, %d]", len(compMid), peakBufThreshold, compressedPeakBufThreshold)
+	}
+	p := NewParser(srvZip)
+	if _, err := p.Parse(wireFrame{fin: true, opcode: opBinary, payload: compMid, masked: true, rsv1: true}.encode(), &recSink{}); err != nil {
+		t.Fatalf("parse mid: %v", err)
+	}
+	if got := cap(p.compBuf); got <= peakBufThreshold || got > compressedPeakBufThreshold {
+		t.Fatalf("compBuf cap=%d after mid-size compressed body, want RETAINED in (%d, %d]", got, peakBufThreshold, compressedPeakBufThreshold)
+	}
+
+	// (b) compressed body > 128 KiB => released (cap winds back under the bound).
+	compBig := deflateBody(incompressibleBytes(200 << 10))
+	if len(compBig) <= compressedPeakBufThreshold {
+		t.Fatalf("setup: compressed body %d not > %d", len(compBig), compressedPeakBufThreshold)
+	}
+	p2 := NewParser(srvZip)
+	if _, err := p2.Parse(wireFrame{fin: true, opcode: opBinary, payload: compBig, masked: true, rsv1: true}.encode(), &recSink{}); err != nil {
+		t.Fatalf("parse big: %v", err)
+	}
+	if got := cap(p2.compBuf); got > compressedPeakBufThreshold {
+		t.Fatalf("compBuf cap=%d after oversized compressed body, want RELEASED (<= %d)", got, compressedPeakBufThreshold)
+	}
+}
+
 func TestCompressedInvalidUTF8(t *testing.T) {
 	// Compressed text whose DECOMPRESSED bytes are invalid UTF-8 -> 1007.
 	bad := mustHex("cebae1bdb9cf83cebcceb5eda080656469746564")

@@ -2,6 +2,7 @@ package proto
 
 import (
 	"encoding/binary"
+	"math/bits"
 
 	"github.com/nickeodash/maws/internal/frame"
 	"github.com/nickeodash/maws/internal/pmd"
@@ -382,8 +383,9 @@ func (p *Parser) consumeData(src []byte, avail int64, sink Sink) (int, error) {
 
 // bigEngageThreshold is the reassembly size above which buffer growth switches
 // from the fresh-make geometric path to the shared big-buffer free-list
-// (internal/pool). AT OR BELOW it — every won benchmark size, ≤1 MiB messages
-// included — growth is byte-identical to before, so no won size changes behavior.
+// (internal/pool). AT OR BELOW it growth is fresh-make geometric, now sized to a
+// tight power of two so a ≤64 KiB reassembly is RETAINED across messages instead
+// of overshooting peakBufThreshold and being released every message.
 // It equals pool.MinBig so a buffer entering the large path lands on a pooled
 // class. The branch is only ever reached once a message has legitimately
 // delivered more than this many bytes, so a tiny message can never trigger a
@@ -393,11 +395,15 @@ const bigEngageThreshold = pool.MinBig
 // growMsgBuf grows the reassembly buffer to hold at least `need` bytes, preserving
 // the first `start` bytes already accumulated.
 //
-// Up to bigEngageThreshold it is the original amortized-O(n) growth: geometric
-// (factor 8, floor 512), clamped DOWN to the exact end on a FIN frame (the
+// Up to bigEngageThreshold it is amortized-O(n) growth: next-power-of-two ≥ need
+// (factor 2, floor 512), clamped DOWN to the exact end on a FIN frame (the
 // declared length only ever lowers the ceiling, so a hostile claim cannot inflate
 // it; a NON-FIN fragment's p.remaining is only this fragment's tail, so clamping
 // to it would defeat geometric growth and make a many-fragment message O(n²)).
+// The power-of-two target keeps the realized cap tight: a fragmented 64 KiB
+// message lands at exactly 65536 == peakBufThreshold and so survives endMessage's
+// shrinkPeak, whereas the prior factor-8 ramp overshot to 262144 and was dropped
+// to GC every message — the dominant alloc on the fragmented mid-size echo path.
 //
 // Above bigEngageThreshold the buffer is drawn from the shared big-buffer
 // free-list so it is REUSED across messages instead of being make-d (zeroed) and
@@ -418,9 +424,27 @@ const bigEngageThreshold = pool.MinBig
 // mis-size self-corrects after one message. A sub-bigEngageThreshold (≤2 MiB)
 // message never enters this branch at all, so no won size is ever speculatively
 // over-allocated.
+// nextPow2 returns the smallest power of two ≥ n (and ≥ 1). It is used by the
+// sub-bigEngageThreshold growth path so a reassembly buffer lands on a tight
+// power-of-two capacity rather than overshooting; callers still floor it at 512
+// and clamp it DOWN to the declared end on a FIN frame.
+func nextPow2(n int) int {
+	if n <= 1 {
+		return 1
+	}
+	return 1 << bits.Len(uint(n-1)) // bits.Len(n-1) == ceil(log2(n)) for n>1
+}
+
 func (p *Parser) growMsgBuf(start, need int) {
 	if need <= bigEngageThreshold {
-		newcap := cap(p.msgBuf) * 8
+		// Tightest power-of-two ≥ need (floor 512). Geometric (factor 2) so growth
+		// stays amortized O(n), but — unlike the prior factor-8 ramp — it never
+		// overshoots: a 64 KiB reassembly lands at EXACTLY 65536 == peakBufThreshold
+		// instead of 262144, so shrinkPeak RETAINS it (cap > threshold is false) and
+		// the steady-state fragmented-message path becomes allocation-free. The
+		// factor-8 ramp overshot to 256 KiB and was released every message (M3),
+		// giving zero reuse and ~299 KB/op of churn on the won 64 KiB echo band.
+		newcap := nextPow2(need)
 		if newcap < 512 {
 			newcap = 512
 		}
@@ -568,11 +592,40 @@ const presizeCap = 64 << 10
 // small-message path stays allocation-free; only an oversized buffer is dropped.
 const peakBufThreshold = 64 << 10
 
+// compressedPeakBufThreshold is the (higher) retention bound for the COMPRESSED
+// permessage-deflate accumulation buffer (compBuf). A 64 KiB message that is
+// INCOMPRESSIBLE (e.g. random) deflates to slightly MORE than 64 KiB, so compBuf
+// grows (via append) to the ~80 KiB size class — just over peakBufThreshold — and
+// the plain shrinkPeak would release it after every message and force a fresh
+// grow+copy on the next (measured as ~1.4s of runtime.growslice memmove on the
+// 64 KiB random/deflate echo, the dominant gap vs gws). 128 KiB retains it while
+// staying as close as practical to the 64 KiB M3 bound. Buffers larger than this
+// (a genuinely large compressed body) are still released.
+//
+// HONEST M3 NOTE: this is NOT free for the idle-memory budget. A connection that
+// processes one >64 KiB compressed message and then goes idle now pins its compBuf
+// at up to this bound (128 KiB) instead of releasing it — i.e. the
+// compressed-then-idle ceiling rises from 64 KiB to 128 KiB per such buffer. A
+// connection that never compressed pins nothing (compBuf stays nil). The
+// DECOMPRESSED output (inflated) is NOT retained here: a 64 KiB body inflates to
+// exactly 65536, already kept by the plain 64 KiB shrinkPeak, so inflated needs no
+// raised bound.
+const compressedPeakBufThreshold = 128 << 10
+
 // shrinkPeak returns b reset to length 0 for reuse, except when its capacity
 // exceeds peakBufThreshold, in which case it returns nil so the large backing
 // array can be garbage-collected (M3).
 func shrinkPeak(b []byte) []byte {
 	if cap(b) > peakBufThreshold {
+		return nil
+	}
+	return b[:0]
+}
+
+// shrinkPeakComp is shrinkPeak with the higher compressedPeakBufThreshold, for the
+// deflate accumulation/output buffers (see the threshold's doc for why).
+func shrinkPeakComp(b []byte) []byte {
+	if cap(b) > compressedPeakBufThreshold {
 		return nil
 	}
 	return b[:0]
@@ -587,8 +640,8 @@ func (p *Parser) endMessage() {
 	p.canAlias = false
 	p.msgCount = 0
 	p.msgBuf = shrinkPeak(p.msgBuf)
-	p.compBuf = shrinkPeak(p.compBuf)
-	p.inflated = shrinkPeak(p.inflated)
+	p.compBuf = shrinkPeakComp(p.compBuf) // compressed input: ~80KiB for incompressible 64KiB
+	p.inflated = shrinkPeak(p.inflated)   // decompressed output: ≤64KiB for a 64KiB body, plain bound suffices
 }
 
 // protoErr builds a 1002 framing-violation error.

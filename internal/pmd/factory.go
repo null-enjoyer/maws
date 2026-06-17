@@ -2,19 +2,20 @@
 //
 // The permessage-deflate codec in pmd.go and takeover.go drives a flate
 // compressor and decompressor through three small interfaces — FlateWriter,
-// FlateReader and FlateFactory — instead of naming compress/flate directly.
-// The sole in-tree engine is stdlibFactory (stdlib compress/flate); a user may
-// supply a faster engine (e.g. a github.com/klauspost/compress adapter) WITHOUT
-// the core module taking any dependency, because the seam is interface-only and
-// every exported root symbol aliases these interfaces.
+// FlateReader and FlateFactory — instead of naming a flate package directly.
+// Two in-tree engines satisfy the seam: klauspostFactory (klauspost.go, the
+// shipped DEFAULT) and stdlibFactory (stdlib compress/flate, this file). A user
+// may supply any other engine through the same interface.
 //
-// When no factory is supplied the connection runs through defaultPool (the
-// stdlib engine): same per-level writer pools, same shared reader pool, same
-// alloc profile, byte-identical wire — so the gorilla drop-in contract is
-// unchanged and nothing differs unless a user explicitly opts in.
+// When no factory is supplied the connection runs through defaultPool, which is
+// the klauspost engine: same per-level writer pools, same shared reader pool, and
+// RFC 1951-valid output — faster and tighter than stdlib at the same level, so the
+// gorilla drop-in contract holds on the wire while throughput improves. A caller
+// that explicitly wants stdlib (or its own engine) selects it via FlateFactory.
 //
 // Clean-room: written from RFC 7692 and the compress/flate public godoc only.
-// stdlib-only (compress/flate, fmt, io, sync).
+// This file is stdlib-only (compress/flate, fmt, io, sync); the klauspost import
+// is confined to klauspost.go.
 package pmd
 
 import (
@@ -107,10 +108,15 @@ type Pool struct {
 // newPool returns a Pool whose codecs are built from f.
 func newPool(f FlateFactory) *Pool { return &Pool{f: f} }
 
-// defaultPool is the process-wide pool for the stdlib engine. It backs the
-// package-level Compress/Decompress wrappers and PoolFor(nil), so the default
-// (unset-hook) path is byte-identical and alloc-identical to before the seam.
-var defaultPool = newPool(stdlibFactory{})
+// defaultPool is the process-wide pool for the DEFAULT engine — klauspost
+// (klauspost.go), a faster, tighter, wire-compatible drop-in for stdlib flate at
+// the same levels. It backs the package-level Compress/Decompress wrappers and
+// PoolFor(nil), so an unset compression hook deflates through klauspost. The
+// stdlib engine remains available as an explicit FlateFactory (stdlibFactory) for
+// callers that want it; both produce valid RFC 1951 output, so the wire stays
+// conformant. Decision: ADR-0004 makes klauspost the shipped default (the core
+// module takes the klauspost dependency); a caller may still supply any engine.
+var defaultPool = newPool(klauspostFactory{})
 
 // poolReg maps a comparable FlateFactory value to its shared *Pool, so every
 // connection using the same engine shares one pool set (correct pooling for any
