@@ -1,19 +1,34 @@
 // Package ws is a fast, low-allocation WebSocket server library implementing
-// RFC 6455. v1 ships the blocking goroutine-per-conn runtime: an Upgrader that
-// turns an *http.Request into a *Conn, and a Conn whose ReadMessage/NextReader
-// and WriteMessage/NextWriter drive a single-buffer, single-syscall frame codec
-// over the connection.
+// RFC 6455. It ships TWO runtimes over one shared, allocation-free leaf codec
+// (internal/{frame,utf8x,httphead,pool,pmd}):
+//
+//   - The blocking runtime (default): an Upgrader turns an *http.Request into a
+//     *Conn, and you drive it from a per-connection goroutine. Conn.NextReader
+//     STREAMS a message as an io.Reader (multi-MB safe, never buffered whole) and
+//     Conn.ReadMessage is the whole-message convenience wrapper;
+//     WriteMessage/NextWriter drive a single-buffer, single-syscall frame codec.
+//     This is the throughput leader and the Autobahn gate.
+//
+//   - The epoll Engine (opt-in, NewEngine): an event-driven runtime with NO
+//     goroutine per connection (epoll on Linux), built for 1M-idle-connection
+//     memory scale. It delivers each COMPLETE inbound message to Handler.Handle
+//     (whole-message, not streaming — the event loop cannot block mid-message) and
+//     reuses the blocking Conn's write path unchanged. Off Linux the Engine falls
+//     back to a goroutine-per-connection driver (engine_other.go) so the SAME
+//     Handler API compiles and runs everywhere. An Engine-delivered Conn is
+//     write-only (see Conn / Handler).
 //
 // The protocol state machine — frame reassembly, fragmentation, control-frame
 // interleaving, the close handshake, automatic pong replies, fail-fast UTF-8
 // validation of text messages, the read-size limit, and masking-direction
-// enforcement — lives in read.go and write.go and reuses the allocation-free
-// leaf codecs in internal/{frame,utf8x,httphead,pool}.
+// enforcement — exists in two mirrored forms guarded by a differential test (see
+// the arch notes): a PULL machine the blocking Conn drives (read.go/compress.go)
+// and a PUSH machine the Engine drives (internal/proto).
 //
 // Control frames are NOT exposed as message types. An incoming ping is answered
-// with a pong automatically on the read path; an incoming pong is ignored; an
-// incoming close surfaces to the caller as a read error whose code can be read
-// with CloseStatus.
+// with a pong automatically; an incoming pong is ignored; an incoming close
+// surfaces (blocking) as a read error whose code can be read with CloseStatus, or
+// (Engine) as the HandleClose cause.
 //
 // permessage-deflate (RFC 7692) is supported when Upgrader.Compression is set:
 // the server negotiates the extension with no context takeover in either

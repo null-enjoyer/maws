@@ -25,8 +25,16 @@ type Upgrader struct {
 	// only same-origin requests (the Origin header absent, or its host equal to
 	// the request Host). Otherwise the Origin host must match one pattern; a
 	// pattern of "*" allows all origins, and patterns may use "*" wildcards
-	// (e.g. "*.example.com"). A request with no Origin header is always allowed
-	// (non-browser clients are not subject to CSRF).
+	// (e.g. "*.example.com").
+	//
+	// This is a browser-CSRF control ONLY, not an access-control / authentication
+	// mechanism. A request with NO Origin header is always allowed, because only
+	// browsers send Origin: a non-browser client (curl, a Go client, an attacker's
+	// server) simply omits it and is never restricted by this check. Use real
+	// authentication (tokens, cookies validated server-side) to gate access; use
+	// OriginPatterns only to stop a browser on another site from opening a socket
+	// to you on a logged-in user's behalf. A malformed pattern silently matches
+	// nothing.
 	OriginPatterns []string
 
 	// Compression enables permessage-deflate negotiation (RFC 7692). When set and

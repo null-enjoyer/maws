@@ -31,6 +31,12 @@ var (
 	// io.EOF, which the message reader reserves for clean end-of-message) so an
 	// io.Copy/io.ReadAll consumer sees truncation, not a silent short read.
 	errUnexpectedEOF = errors.New("ws: unexpected EOF")
+	// errEngineRead is returned by every read method (ReadMessage/NextReader) on
+	// an Engine-delivered Conn (H2). The Engine builds the Conn with a nil
+	// bufio.Reader because it drives reads through its own push parser and
+	// delivers complete messages to Handler.Handle; the Conn is WRITE-ONLY. Without
+	// this guard the read path would dereference the nil reader and panic.
+	errEngineRead = errors.New("ws: read methods are unavailable on an Engine connection; the Engine delivers messages to Handler.Handle")
 )
 
 // protocolError is a self-detected RFC 6455 framing violation. The connection is
@@ -242,6 +248,12 @@ func (c *Conn) handleClose(payload []byte) error {
 // invalidates outstanding reader handles, and advances to the first data frame
 // of the next message, consuming interleaved control frames along the way.
 func (c *Conn) beginMessage() (MessageType, error) {
+	if c.br == nil {
+		// An Engine-delivered Conn has no reader: it is write-only and the Engine
+		// surfaces inbound messages through Handler.Handle (H2). Fail loud instead
+		// of dereferencing the nil reader.
+		return 0, errEngineRead
+	}
 	if c.readErr != nil {
 		return 0, c.readErr
 	}

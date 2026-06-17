@@ -234,6 +234,12 @@ func (c *Conn) readInflatedRead(p []byte) (int, error) {
 	}
 	if c.readInflatedPos >= len(c.readInflated) {
 		c.readMsgType = 0 // fully delivered: end of message
+		// Release the compressed-body and inflated-body scratch if either grew
+		// oversized (M3): an idle connection that once received one large
+		// compressed message must not pin its peak buffers (up to ReadLimit) for
+		// the rest of its life. Sub-threshold buffers are kept for reuse.
+		c.readCompBuf = shrinkPeak(c.readCompBuf)
+		c.readInflated = shrinkPeak(c.readInflated)
 		return 0, io.EOF
 	}
 	if len(p) == 0 {

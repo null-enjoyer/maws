@@ -426,15 +426,35 @@ func (p *Parser) endFrame() {
 	p.hdrNeed = 0
 }
 
-// endMessage clears the message-reassembly state after a complete data message
-// is delivered, retaining the buffers' capacity for reuse.
+// peakBufThreshold is the capacity above which a reassembly/compression buffer is
+// RELEASED (rather than retained at len 0) once its message has been delivered
+// (M3): a connection that once received one large message must not pin its peak
+// buffers (up to ReadLimit) for its whole lifetime — N idle connections × that
+// peak is a memory-amplification DoS. Sub-threshold buffers are kept so the common
+// small-message path stays allocation-free; only an oversized buffer is dropped.
+const peakBufThreshold = 64 << 10
+
+// shrinkPeak returns b reset to length 0 for reuse, except when its capacity
+// exceeds peakBufThreshold, in which case it returns nil so the large backing
+// array can be garbage-collected (M3).
+func shrinkPeak(b []byte) []byte {
+	if cap(b) > peakBufThreshold {
+		return nil
+	}
+	return b[:0]
+}
+
+// endMessage clears the message-reassembly state after a complete data message is
+// delivered, retaining sub-threshold buffers' capacity for reuse and releasing
+// any that grew oversized so an idle connection does not pin peak memory (M3).
 func (p *Parser) endMessage() {
 	p.msgType = 0
 	p.compressed = false
 	p.canAlias = false
 	p.msgCount = 0
-	p.msgBuf = p.msgBuf[:0]
-	p.compBuf = p.compBuf[:0]
+	p.msgBuf = shrinkPeak(p.msgBuf)
+	p.compBuf = shrinkPeak(p.compBuf)
+	p.inflated = shrinkPeak(p.inflated)
 }
 
 // protoErr builds a 1002 framing-violation error.

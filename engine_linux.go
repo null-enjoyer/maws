@@ -5,6 +5,7 @@ package ws
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -54,7 +55,23 @@ var (
 	// errEngineShutdown is the HandleClose cause when Engine.Close tears a
 	// connection down during graceful shutdown.
 	errEngineShutdown = errors.New("ws: engine shutting down")
+	// errEngineDeadline is returned by engineNetConn's Set*Deadline methods (and
+	// thus by Conn.SetReadDeadline/SetWriteDeadline under the Engine): the fd is
+	// detached from the Go runtime netpoller, so it has no per-conn deadline.
+	// Applications use an app-side idle timer plus CloseNow instead.
+	errEngineDeadline = errors.New("ws: deadlines are not supported on the Engine; use an app-side idle timer + CloseNow")
+	// errEngineSlowConsumer is the teardown cause when a connection's outbound
+	// write queue grows past EngineOptions.WriteQueueLimit: the peer is not
+	// draining fast enough and unbounded buffering would be an OOM vector.
+	errEngineSlowConsumer = errors.New("ws: engine outbound queue exceeded WriteQueueLimit (slow consumer)")
 )
+
+// defaultWriteQueueLimitFloor is the FLOOR for the per-connection outbound
+// high-water mark when EngineOptions.WriteQueueLimit is 0. The actual default is
+// max(MaxMessageSize, this), so a single in-flight message (bounded by
+// MaxMessageSize) plus its trailing control frames never trips the slow-consumer
+// guard — only a genuine backlog from a non-draining consumer does (M1).
+const defaultWriteQueueLimitFloor = 4 << 20
 
 // engineReadBufSize is the per-shard read buffer (shared by every connection on
 // the shard, since the loop is single-threaded). Single-frame uncompressed
@@ -74,6 +91,7 @@ type Engine struct {
 	closeHandler CloseHandler // non-nil if handler implements CloseHandler
 	upgrader     Upgrader
 	readLimit    int64
+	wqLimit      int // per-conn outbound high-water mark (M1 backpressure)
 
 	shards  []*shard
 	nShards int
@@ -94,10 +112,22 @@ func NewEngine(h Handler, opts EngineOptions) (*Engine, error) {
 	if n < 1 {
 		n = 1
 	}
+	wq := opts.WriteQueueLimit
+	if wq <= 0 {
+		// Default the backlog bound to max(MaxMessageSize, floor): a connection must
+		// be able to hold one full outbound message in flight (the Autobahn 8/16 MiB
+		// §9 echoes, and any large legitimate message) without the slow-consumer
+		// guard firing on a control frame queued behind it.
+		wq = defaultWriteQueueLimitFloor
+		if lim := opts.Upgrader.maxMessageSize(); lim > int64(wq) {
+			wq = int(lim)
+		}
+	}
 	e := &Engine{
 		handler:   h,
 		upgrader:  opts.Upgrader,
 		readLimit: opts.Upgrader.maxMessageSize(),
+		wqLimit:   wq,
 		nShards:   n,
 	}
 	if oh, ok := h.(OpenHandler); ok {
@@ -180,6 +210,7 @@ func (e *Engine) register(netConn net.Conn, br *bufio.Reader, subprotocol string
 		shard:      s,
 		remoteAddr: raddr,
 		localAddr:  laddr,
+		wqLimit:    e.wqLimit,
 		parser: proto.NewParser(proto.Config{
 			IsServer:  true,
 			Deflate:   compressed,
@@ -193,6 +224,17 @@ func (e *Engine) register(netConn net.Conn, br *bufio.Reader, subprotocol string
 		maxMessageSize:  e.readLimit,
 		compression:     compressed,
 	})
+
+	// Re-check shutdown AFTER the handshake but BEFORE enqueuing the register
+	// task (M2). Engine.Close sets e.closed / s.stopping and then waits for the
+	// loops to exit; a task enqueued after the loop has drained its final batch
+	// would never run, stranding the task and leaking the dup'd fd (registerConn's
+	// own stopping-guard is unreachable in that case). Closing the fd here and
+	// returning avoids the leak in that race.
+	if e.closed.Load() || s.stopping.Load() {
+		_ = syscall.Close(fd)
+		return errEngineShutdown
+	}
 
 	s.enqueue(func() { s.registerConn(ec, pipelined) })
 	return nil
@@ -328,6 +370,15 @@ func (s *shard) registerConn(ec *engineConn, pipelined []byte) {
 	}
 	s.conns[ec.fd] = ec
 	atomic.AddInt64(&s.count, 1)
+	// HandleOpen and the pipelined-bytes feed run application/parser code (an
+	// OpenHandler callback, and — via the Sink — Handle / control replies). A
+	// panic there must tear down ONLY this connection, never unwind the shared
+	// shard loop goroutine and strand every other connection on the shard (H1).
+	defer func() {
+		if r := recover(); r != nil {
+			s.teardown(ec, fmt.Errorf("ws: handler panic: %v", r))
+		}
+	}()
 	if s.e.openHandler != nil {
 		s.e.openHandler.HandleOpen(ec.conn)
 	}
@@ -346,6 +397,17 @@ func (s *shard) handleReady(r epoll.Ready) {
 	if ec == nil {
 		return // stale/reused fd: already torn down, or never ours.
 	}
+	// Contain application panics (H1). Handle / control replies (reachable from
+	// the parser Sink via onReadable), and HandleClose (reachable from teardown),
+	// run inline on this single shard loop goroutine; a panic must tear down ONLY
+	// this connection and let the loop survive so every other connection on the
+	// shard keeps running. teardown is CAS-guarded, so a panic from a HandleClose
+	// already in flight re-enters teardown harmlessly (no double HandleClose).
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.teardown(ec, fmt.Errorf("ws: handler panic: %v", rec))
+		}
+	}()
 	if r.Events&epoll.Writable != 0 {
 		s.onWritable(ec)
 		if ec.tornDown.Load() {
@@ -377,7 +439,13 @@ func (s *shard) onReadable(ec *engineConn) {
 		}
 		if n == 0 {
 			// Clean EOF: the peer closed (or, when lingering, finished its close
-			// handshake). Tear down.
+			// handshake). If we are lingering with a still-unsent close frame queued
+			// (the peer half-closed before our EPOLLOUT drain completed), make one
+			// best-effort attempt to flush it so the close is not dropped (L4), then
+			// tear down.
+			if ec.lingering {
+				s.drainQueued(ec)
+			}
 			s.teardown(ec, io.EOF)
 			return
 		}
@@ -422,6 +490,13 @@ func (s *shard) handleParseErr(ec *engineConn, err error) {
 			s.teardown(ec, ec.closeCause)
 			return
 		}
+		s.linger(ec)
+	case errors.Is(err, errCloseSent):
+		// The application already sent a Close frame (it called Conn.Close from a
+		// handler), so a later control reply — an auto-pong, or the close echo — is
+		// refused with errCloseSent surfaced through the Sink. That is benign: the
+		// connection is already closing. Enter linger and wait for the peer's FIN
+		// rather than tearing down with a transport-failure cause (L3).
 		s.linger(ec)
 	default:
 		// Handler error or a failed sink reply: the transport is going away.
@@ -536,6 +611,13 @@ type engineConn struct {
 	woff          int    // bytes of wq already written.
 	epolloutArmed bool   // EPOLLOUT is currently armed for this fd.
 	closed        bool   // fd has been (or is being) closed; no more writes.
+
+	// wqLimit is the per-conn outbound high-water mark (M1): if a Write arrives
+	// while the unsent backlog (len(wq)-woff) already exceeds this, the connection
+	// is torn down as a slow consumer instead of buffering without bound. A single
+	// message is always allowed to queue (it is capped by MaxMessageSize), so queue
+	// depth is bounded by wqLimit + one message. 0 disables the bound.
+	wqLimit int
 }
 
 // Message (proto.Sink) delivers one complete inbound data message to the
@@ -543,10 +625,16 @@ type engineConn struct {
 // is valid only for this synchronous, inline call.
 func (ec *engineConn) Message(typ proto.MessageType, data []byte) error {
 	var mt MessageType
-	if typ == proto.Binary {
-		mt = Binary
-	} else {
+	switch typ {
+	case proto.Text:
 		mt = Text
+	case proto.Binary:
+		mt = Binary
+	default:
+		// The parser only ever surfaces Text/Binary. An unknown value is an
+		// internal invariant violation; fail loud (tearing the connection down)
+		// rather than silently mis-delivering a future opcode as Text (L9).
+		return fmt.Errorf("ws: internal error: unknown proto message type %d", typ)
 	}
 	return ec.shard.e.handler.Handle(ec.conn, mt, data)
 }
@@ -574,6 +662,14 @@ type engineNetConn struct {
 // non-empty queue it appends to preserve ordering; the loop drains on EPOLLOUT.
 // It always reports len(p) written (the bytes are owned by the engine now) unless
 // the connection is closed or the socket reports a fatal error.
+//
+// Backpressure (M1): if a write arrives while the unsent backlog already exceeds
+// the per-conn high-water mark (ec.wqLimit), the connection is scheduled for
+// teardown as a slow consumer and Write returns errEngineSlowConsumer instead of
+// buffering without bound. A single message is always allowed to queue (capped by
+// MaxMessageSize), so a legitimate large message is never dropped. Because every
+// Conn write holds the Conn's write lock, the sticky error short-circuits all
+// later writes, so the queue cannot keep growing.
 func (w *engineNetConn) Write(p []byte) (int, error) {
 	ec := w.ec
 	ec.wmu.Lock()
@@ -582,6 +678,7 @@ func (w *engineNetConn) Write(p []byte) (int, error) {
 		return 0, errEngineConnClosed
 	}
 	total := len(p)
+	tail := p
 	if len(ec.wq) == ec.woff {
 		// Queue empty (woff==len): try to write p inline with no copy.
 		n, err := writeOnce(ec.fd, p)
@@ -594,15 +691,28 @@ func (w *engineNetConn) Write(p []byte) (int, error) {
 		if n >= total {
 			return total, nil // fully written; no copy, no EPOLLOUT.
 		}
-		// Partial/EAGAIN: queue the tail and arm EPOLLOUT.
+		// Partial/EAGAIN: the remaining tail is queued below.
 		ec.wq = ec.wq[:0]
 		ec.woff = 0
-		ec.wq = append(ec.wq, p[n:]...)
-		ec.armEpolloutLocked()
-		return total, nil
+		tail = p[n:]
 	}
-	// Queue non-empty: append the tail; EPOLLOUT is already armed.
-	ec.wq = append(ec.wq, p...)
+	// Bound the per-conn outbound queue (M1). A fast producer writing many
+	// messages to a slow or stalled consumer would otherwise grow ec.wq without
+	// limit — an OOM vector that undermines the 1M-conn goal. The bound is on the
+	// pre-existing BACKLOG (bytes still unsent from earlier writes), not on this
+	// single write: one message is already capped by MaxMessageSize, so a
+	// legitimate large message echoed into an empty queue must NOT be dropped
+	// (that would regress the Autobahn 8/16 MiB §9 echoes). When a new write
+	// arrives while the backlog already exceeds the high-water mark, the consumer
+	// is too slow: tear the connection down on the loop goroutine (registry
+	// single-writer) rather than appending. Queue depth is thus bounded by
+	// wqLimit + one message.
+	if ec.wqLimit > 0 && len(ec.wq)-ec.woff > ec.wqLimit {
+		s := ec.shard
+		s.enqueue(func() { s.teardown(ec, errEngineSlowConsumer) })
+		return 0, errEngineSlowConsumer
+	}
+	ec.wq = append(ec.wq, tail...)
 	ec.armEpolloutLocked()
 	return total, nil
 }
@@ -637,11 +747,35 @@ func (w *engineNetConn) Close() error {
 func (w *engineNetConn) LocalAddr() net.Addr  { return w.ec.localAddr }
 func (w *engineNetConn) RemoteAddr() net.Addr { return w.ec.remoteAddr }
 
-// SetDeadline / SetReadDeadline / SetWriteDeadline are no-ops: the engine does
-// not use Go-runtime netpoller deadlines (the fd is detached from it).
-func (w *engineNetConn) SetDeadline(t time.Time) error      { return nil }
-func (w *engineNetConn) SetReadDeadline(t time.Time) error  { return nil }
-func (w *engineNetConn) SetWriteDeadline(t time.Time) error { return nil }
+// SetDeadline / SetReadDeadline / SetWriteDeadline FAIL LOUD with
+// errEngineDeadline (H3): the fd is detached from the Go runtime netpoller, so
+// the Engine has no per-conn deadline mechanism. Returning an error rather than a
+// silent nil no-op means an application that relies on a deadline learns it is
+// inert under the Engine instead of silently never timing out. Use an app-side
+// idle timer plus CloseNow.
+func (w *engineNetConn) SetDeadline(t time.Time) error      { return errEngineDeadline }
+func (w *engineNetConn) SetReadDeadline(t time.Time) error  { return errEngineDeadline }
+func (w *engineNetConn) SetWriteDeadline(t time.Time) error { return errEngineDeadline }
+
+// drainQueued (loop goroutine) makes one best-effort, non-blocking pass to flush
+// a connection's queued outbound bytes — used before an EOF teardown while
+// lingering so a queued close frame is delivered over the peer's half-close
+// rather than dropped when the fd is closed (L4). Errors (including EAGAIN) end
+// the pass: the peer is going away, so this is strictly best-effort. It runs
+// under wmu (teardown also takes it), so it never races a concurrent Write.
+func (s *shard) drainQueued(ec *engineConn) {
+	ec.wmu.Lock()
+	for !ec.closed && ec.woff < len(ec.wq) {
+		n, err := writeOnce(ec.fd, ec.wq[ec.woff:])
+		if n > 0 {
+			ec.woff += n
+		}
+		if err != nil || n <= 0 {
+			break
+		}
+	}
+	ec.wmu.Unlock()
+}
 
 // writeOnce performs a single non-blocking write, retrying only on EINTR. It
 // returns the bytes written and any non-EINTR error (EAGAIN included).
