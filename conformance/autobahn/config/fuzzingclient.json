@@ -1,0 +1,25 @@
+{
+   "options": {
+      "failByDrop": false
+   },
+   "outdir": "/reports/server",
+   "servers": [
+      {
+         "agent": "maws",
+         "url": "ws://WSL_ETH0_IP:9001"
+      }
+   ],
+   "cases": [
+      "1.*",
+      "2.*",
+      "3.*",
+      "4.*",
+      "5.*",
+      "6.*",
+      "7.*",
+      "9.*",
+      "10.*"
+   ],
+   "exclude-cases": [],
+   "exclude-agent-cases": {}
+}
