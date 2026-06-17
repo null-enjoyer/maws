@@ -102,8 +102,9 @@ type Engine struct {
 	readLimit    int64
 	wqLimit      int // per-conn outbound high-water mark (M1 backpressure)
 
-	shards  []*shard
-	nShards int
+	shards     []*shard
+	nShards    int
+	spinBudget int // adaptive busy-poll budget for the shard loop (0 = disabled)
 
 	closed    atomic.Bool
 	closeOnce sync.Once
@@ -132,12 +133,20 @@ func NewEngine(h Handler, opts EngineOptions) (*Engine, error) {
 			wq = int(lim)
 		}
 	}
+	// Resolve the adaptive busy-poll budget: 0 => default, negative => disabled.
+	spin := opts.SpinBudget
+	if spin == 0 {
+		spin = defaultSpinBudget
+	} else if spin < 0 {
+		spin = 0
+	}
 	e := &Engine{
-		handler:   h,
-		upgrader:  opts.Upgrader,
-		readLimit: opts.Upgrader.maxMessageSize(),
-		wqLimit:   wq,
-		nShards:   n,
+		handler:    h,
+		upgrader:   opts.Upgrader,
+		readLimit:  opts.Upgrader.maxMessageSize(),
+		wqLimit:    wq,
+		spinBudget: spin,
+		nShards:    n,
 	}
 	if oh, ok := h.(OpenHandler); ok {
 		e.openHandler = oh
@@ -380,13 +389,43 @@ func (s *shard) runTasks() {
 	}
 }
 
-// loop is the shard's event loop: block in EpollWait, drain the task queue, then
-// dispatch each readiness event. It exits on graceful shutdown or a fatal poller
-// error, tearing down all remaining connections first.
+// defaultSpinBudget bounds the shard loop's busy-poll window: after WAKING FROM A
+// PARK with work, the loop polls epoll non-blocking (timeout 0) for up to this
+// many iterations before parking again in a blocking epoll_wait(-1). It keeps the
+// loop goroutine's P hot across a single message's brief multi-segment arrival
+// window, eliminating the park → kernel-wake → P-reacquire scheduler round-trip
+// (~tens of µs) a blocking park pays on every readiness transition — the per-wakeup
+// cost that made the latency-bound mid-size (e.g. 64 KiB) echo round-trip trail a
+// goroutine-per-conn design, whose runtime already keeps Ps hot-spinning.
+//
+// COST MODEL (honest): the window is opened only by a park→work transition and
+// counts DOWN on every non-blocking poll thereafter (work or empty), so the loop
+// ALWAYS re-parks within `budget` polls. A WHOLLY IDLE connection / server parks
+// immediately (no window is ever opened) — the 1M-idle-conn efficiency is intact.
+// But under SUSTAINED traffic this trades CPU for latency: a shard with a steady
+// flow re-opens its window on each park and spins through the inter-event gaps, so
+// it can hold a meaningful fraction of a core. This is bounded (≤ budget polls per
+// park, and it cannot be pinned at 100% or weaponized by a timed low-rate stream,
+// because the window is NOT re-extended by mid-window work), but it is NOT free.
+// Latency-insensitive / CPU-frugal deployments should set EngineOptions.SpinBudget
+// negative to disable it. 128 polls ≈ 0.2-0.3ms — enough for one message's
+// multi-segment arrival on loopback/LAN without spinning deep into an idle gap.
+const defaultSpinBudget = 128
+
+// loop is the shard's event loop: poll EpollWait (parked when idle, briefly
+// busy-polling after a park delivers work — see EngineOptions.SpinBudget), drain
+// the task queue, then dispatch each readiness event. It exits on graceful
+// shutdown or a fatal poller error, tearing down all remaining connections first.
 func (s *shard) loop() {
 	defer close(s.done)
+	budget := s.e.spinBudget
+	spin := 0
 	for {
-		n, err := s.poller.Wait(s.ready, -1)
+		timeout := -1 // idle: park and hand this M's P back to the runtime.
+		if spin > 0 {
+			timeout = 0 // hot: non-blocking poll to catch a message's trailing segments.
+		}
+		n, err := s.poller.Wait(s.ready, timeout)
 		if err != nil {
 			s.runTasks()
 			s.shutdownConns()
@@ -396,6 +435,15 @@ func (s *shard) loop() {
 		if s.stopping.Load() {
 			s.shutdownConns()
 			return
+		}
+		// Open a hot window ONLY on a park→work transition; once spinning, count the
+		// window DOWN on every poll (work or empty) so it ALWAYS re-parks within
+		// `budget` polls. Mid-window work does NOT re-extend it — that bounds the
+		// busy-poll (a steady or adversarially-timed stream can't pin it at 100%).
+		if timeout == 0 {
+			spin--
+		} else if n > 0 {
+			spin = budget
 		}
 		for i := 0; i < n; i++ {
 			s.handleReady(s.ready[i])

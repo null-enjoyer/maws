@@ -43,11 +43,38 @@ var ErrControlTooLong = errors.New("ws: control frame payload exceeds 125 bytes"
 // allocation-free steady state is preserved); only an oversized buffer is dropped.
 const peakBufThreshold = 64 << 10
 
+// compressedPeakBufThreshold is the (higher) retention bound for the COMPRESSED-
+// output permessage-deflate scratch buffers (writeCompBuf, readCompBuf). An
+// INCOMPRESSIBLE 64 KiB message deflates to slightly MORE than 64 KiB, so these
+// grow to the ~80 KiB size class — just over peakBufThreshold — and the plain
+// shrinkPeak would release them every message and force a fresh grow+copy on the
+// next (the dominant cost on the 64 KiB random/deflate echo). 128 KiB retains them
+// while staying as close as practical to the 64 KiB M3 bound; larger bodies are
+// still released.
+//
+// HONEST M3 NOTE: this is NOT free for the idle-memory budget. A connection that
+// processes one >64 KiB compressed message then idles pins these buffers at up to
+// 128 KiB each (vs released before) — the compressed-then-idle ceiling rises from
+// 64 KiB to 128 KiB per such buffer. A connection that never compressed pins
+// nothing. The UNCOMPRESSED accumulation (writerCompBuf) and DECOMPRESSED output
+// (readInflated) stay on the plain 64 KiB bound: a 64 KiB body is exactly 65536,
+// already retained by shrinkPeak, so they need no raised bound.
+const compressedPeakBufThreshold = 128 << 10
+
 // shrinkPeak returns b reset to length 0 for reuse, EXCEPT when its capacity
 // exceeds peakBufThreshold, in which case it returns nil so the large backing
 // array can be garbage-collected (M3). Callers assign the result back.
 func shrinkPeak(b []byte) []byte {
 	if cap(b) > peakBufThreshold {
+		return nil
+	}
+	return b[:0]
+}
+
+// shrinkPeakComp is shrinkPeak with the higher compressedPeakBufThreshold, for the
+// permessage-deflate scratch buffers (see the threshold's doc for why).
+func shrinkPeakComp(b []byte) []byte {
+	if cap(b) > compressedPeakBufThreshold {
 		return nil
 	}
 	return b[:0]

@@ -11,8 +11,9 @@ import (
 
 // permessage-deflate (RFC 7692) wiring. maws v1 uses NO context takeover in
 // either direction: every message is compressed and decompressed independently
-// with a per-message dictionary reset, served by the pooled stdlib codec in
-// internal/pmd. The handshake negotiation lives in negotiateCompression; the
+// with a per-message dictionary reset, served by the pooled deflate codec in
+// internal/pmd (klauspost by default; pluggable via FlateFactory). The handshake
+// negotiation lives in negotiateCompression; the
 // per-connection read/write codec helpers live here and are driven from read.go
 // and write.go.
 
@@ -32,9 +33,10 @@ var errInvalidDeflate = errors.New("ws: invalid compressed message")
 // header value lines, it FORCES server_no_context_takeover and
 // client_no_context_takeover (maws v1 retains no cross-message dictionary in
 // either direction) and DECLINES any offer that requests a reduced
-// server->client LZ77 window: stdlib compress/flate always emits a 32 KiB
-// (15-bit) window, so agreeing to a smaller one would put a non-compliant
-// stream on the wire — declining such an offer is conformant (RFC 7692 §7.1.2).
+// server->client LZ77 window: the deflate codec emits a full 32 KiB (15-bit)
+// window (true for both the default klauspost engine and stdlib compress/flate),
+// so agreeing to a smaller one would put a non-compliant stream on the wire —
+// declining such an offer is conformant (RFC 7692 §7.1.2).
 //
 // It returns the response Sec-WebSocket-Extensions value and ok=true when a
 // valid offer is accepted, or "" and ok=false when the header is malformed or
@@ -94,7 +96,7 @@ func (c *Conn) decompressCap() int {
 // compress deflates src into the conn-owned writeCompBuf (reused across
 // messages, so steady-state compressed writes allocate only the codec's growth)
 // and returns the RFC 7692 §7.2.1 message body (sync-flush tail stripped) using
-// the no-context-takeover pooled stdlib codec. Callers hold mu.
+// the no-context-takeover pooled deflate codec. Callers hold mu.
 func (c *Conn) compress(src []byte) ([]byte, error) {
 	out, err := pmd.PoolFor(nil).Compress(c.writeCompBuf[:0], src, c.compressionLevel)
 	if err != nil {
@@ -238,8 +240,8 @@ func (c *Conn) readInflatedRead(p []byte) (int, error) {
 		// oversized (M3): an idle connection that once received one large
 		// compressed message must not pin its peak buffers (up to ReadLimit) for
 		// the rest of its life. Sub-threshold buffers are kept for reuse.
-		c.readCompBuf = shrinkPeak(c.readCompBuf)
-		c.readInflated = shrinkPeak(c.readInflated)
+		c.readCompBuf = shrinkPeakComp(c.readCompBuf) // compressed input: ~80KiB for incompressible 64KiB
+		c.readInflated = shrinkPeak(c.readInflated)   // decompressed output: ≤64KiB, plain bound suffices
 		return 0, io.EOF
 	}
 	if len(p) == 0 {
