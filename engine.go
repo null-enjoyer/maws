@@ -87,4 +87,15 @@ type EngineOptions struct {
 	// frames never trips the guard. It has no effect on the goroutine-per-conn
 	// fallback, where a blocking socket write applies natural backpressure instead.
 	WriteQueueLimit int
+
+	// SpinBudget tunes the shard loop's adaptive busy-poll (Linux epoll runtime
+	// only). After handling readiness events the loop polls epoll non-blocking up
+	// to this many empty times before parking in a blocking wait — keeping the
+	// loop goroutine's P hot across a message's brief multi-segment arrival window,
+	// which cuts per-wakeup scheduler latency on latency-bound small/mid-size echo.
+	// It is ADAPTIVE: the budget only refills on real work, so an idle connection
+	// (and a wholly idle server / 1M idle conns) parks with no steady CPU burn.
+	// 0 selects a default tuned for low latency; a NEGATIVE value disables the spin
+	// (the M parks immediately, minimizing CPU at the cost of higher wakeup latency).
+	SpinBudget int
 }
