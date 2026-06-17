@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/nickeodash/maws/internal/epoll"
 	"github.com/nickeodash/maws/internal/frame"
@@ -778,6 +779,69 @@ func (w *engineNetConn) Write(p []byte) (int, error) {
 	return total, nil
 }
 
+// writeFrame enqueues a framed message given as TWO source buffers (header then
+// payload) for transmission, the scatter-gather twin of Write (Item 5). It mirrors
+// Write EXACTLY — same wmu discipline, same M1 backpressure on the pre-existing
+// backlog, same EPOLLOUT-on-short-write, same closed/lingering behavior — but emits
+// [header][payload] via writevOnce instead of one coalesced buffer, so a large
+// server echo skips the reassembly→framing payload copy and the per-message framing
+// allocation.
+//
+// On a FULL write into an empty queue it returns having copied nothing and without
+// arming EPOLLOUT. On a partial/EAGAIN write it queues ONLY the unsent tail (the
+// header remainder + the whole payload if the header was cut short, else the
+// payload tail) — copied, never referenced, because the caller's reassembly buffer
+// is reused by the next message. With a non-empty queue it appends both buffers in
+// order after the same backlog bound as Write.
+func (w *engineNetConn) writeFrame(header, payload []byte) (int, error) {
+	ec := w.ec
+	ec.wmu.Lock()
+	defer ec.wmu.Unlock()
+	if ec.closed {
+		return 0, errEngineConnClosed
+	}
+	total := len(header) + len(payload)
+	// hoff/poff mark the start of the unsent tail within header/payload. They stay
+	// 0 (queue the whole frame) unless an inline scatter-gather attempt on an empty
+	// queue partially writes, in which case exactly one of them advances.
+	hoff, poff := 0, 0
+	if len(ec.wq) == ec.woff {
+		// Queue empty: try to write [header][payload] inline in one writev, no copy.
+		n, err := writevOnce(ec.fd, header, payload)
+		if err != nil && err != syscall.EAGAIN && err != syscall.EWOULDBLOCK {
+			return 0, err
+		}
+		if n < 0 {
+			n = 0
+		}
+		if n >= total {
+			return total, nil // fully written; no copy, no EPOLLOUT.
+		}
+		// Partial/EAGAIN: the remaining tail is queued below.
+		ec.wq = ec.wq[:0]
+		ec.woff = 0
+		if n < len(header) {
+			hoff = n // header cut short: queue header[n:] then the whole payload.
+		} else {
+			poff = n - len(header) // header fully sent: queue payload[n-len(header):].
+			hoff = len(header)
+		}
+	}
+	// Bound the per-conn outbound queue (M1) on the PRE-EXISTING backlog only — a
+	// single frame echoed into an empty queue is always allowed (capped by
+	// MaxMessageSize), identical to Write. A partial inline write above reset the
+	// backlog to 0, so this check only ever fires on the non-empty-queue append.
+	if ec.wqLimit > 0 && len(ec.wq)-ec.woff > ec.wqLimit {
+		s := ec.shard
+		s.enqueue(func() { s.teardown(ec, errEngineSlowConsumer) })
+		return 0, errEngineSlowConsumer
+	}
+	ec.wq = append(ec.wq, header[hoff:]...)
+	ec.wq = append(ec.wq, payload[poff:]...)
+	ec.armEpolloutLocked()
+	return total, nil
+}
+
 // armEpolloutLocked arms EPOLLOUT for the fd if not already armed. epoll_ctl is
 // thread-safe, so this is safe to call from an application write goroutine; the
 // closed-check + wmu guard it against a concurrent teardown. Callers hold wmu.
@@ -847,5 +911,43 @@ func writeOnce(fd int, p []byte) (int, error) {
 			continue
 		}
 		return n, err
+	}
+}
+
+// writevOnce performs a single non-blocking scatter-gather write of [h][p] in one
+// SYS_WRITEV syscall, so a server data frame goes out as one transport write with
+// NO heap buffer coalescing the header in front of the payload (Item 5). It returns
+// the total bytes written across both iovecs and any non-EINTR error (EAGAIN
+// included), exactly like writeOnce, so the caller's partial-write/tail-queue logic
+// is identical to the single-buffer path.
+//
+// iov is a STACK [2]syscall.Iovec (no make, so no allocation). The empty-payload
+// guard keeps cnt=1 and never takes &p[0] when len(p)==0 (h is always the encoded
+// header, never empty). syscall.SYS_WRITEV, syscall.Iovec{Base,Len}, and
+// (*Iovec).SetLen are stdlib on linux/amd64+arm64 — no golang.org/x/sys. The iov
+// entries hold raw &h[0]/&p[0] pointers the GC cannot trace, so runtime.KeepAlive
+// roots both backing arrays across the syscall (a moving/collecting GC must not
+// pull them out from under the kernel).
+func writevOnce(fd int, h, p []byte) (int, error) {
+	var iov [2]syscall.Iovec
+	iov[0].Base = &h[0]
+	iov[0].SetLen(len(h))
+	cnt := uintptr(1)
+	if len(p) > 0 {
+		iov[1].Base = &p[0]
+		iov[1].SetLen(len(p))
+		cnt = 2
+	}
+	for {
+		r1, _, e := syscall.Syscall(syscall.SYS_WRITEV, uintptr(fd), uintptr(unsafe.Pointer(&iov[0])), cnt)
+		runtime.KeepAlive(h)
+		runtime.KeepAlive(p)
+		if e == syscall.EINTR {
+			continue
+		}
+		if e != 0 {
+			return int(r1), e
+		}
+		return int(r1), nil
 	}
 }
