@@ -29,9 +29,12 @@ type Upgrader struct {
 	// (non-browser clients are not subject to CSRF).
 	OriginPatterns []string
 
-	// Compression requests permessage-deflate negotiation (RFC 7692). It is
-	// accepted but INERT in this milestone (M2): no extension is advertised or
-	// negotiated yet. permessage-deflate lands in M3.
+	// Compression enables permessage-deflate negotiation (RFC 7692). When set and
+	// the client offers a valid permessage-deflate extension, the server accepts
+	// it with no context takeover in either direction (declining any reduced
+	// server_max_window_bits, which stdlib compress/flate cannot emit). Inbound
+	// compressed messages are decompressed transparently and outbound text/binary
+	// messages are compressed; an empty message is sent uncompressed.
 	Compression bool
 
 	// MaxMessageSize caps inbound messages (and is the M3 zip-bomb cap). A
@@ -95,11 +98,18 @@ func (u *Upgrader) Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error
 		subprotocol = httphead.SelectSubprotocol(u.Subprotocols, offered)
 	}
 
-	// TODO(M3): when Compression is set, parse Sec-WebSocket-Extensions with
-	// httphead.ParseExtensions, negotiate permessage-deflate via
-	// httphead.NegotiateDeflate (DeclineReducedServerWindow), wire the codec from
-	// internal/pmd, and emit the agreed Sec-WebSocket-Extensions response header.
-	// In M2 the extension is neither advertised nor accepted.
+	// permessage-deflate negotiation (RFC 7692). When Compression is set, accept
+	// the first valid permessage-deflate offer, forcing no-context-takeover both
+	// directions and declining any reduced server_max_window_bits (stdlib flate
+	// cannot emit a reduced compress window — declining is conformant, RFC 7692
+	// §7.1.2). A malformed header or no acceptable offer leaves the connection
+	// uncompressed (unchanged M2 behavior).
+	compressionResponse := ""
+	if u.Compression {
+		if resp, ok := negotiateCompression(r.Header.Values("Sec-WebSocket-Extensions")); ok {
+			compressionResponse = resp
+		}
+	}
 
 	hj, ok := w.(http.Hijacker)
 	if !ok {
@@ -135,6 +145,13 @@ func (u *Upgrader) Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error
 		resp = append(resp, subprotocol...)
 		resp = append(resp, "\r\n"...)
 	}
+	// The negotiated permessage-deflate response goes after Sec-WebSocket-Protocol
+	// (RFC 7692 §5.1 / §9.1); empty when no extension was accepted.
+	if compressionResponse != "" {
+		resp = append(resp, "Sec-WebSocket-Extensions: "...)
+		resp = append(resp, compressionResponse...)
+		resp = append(resp, "\r\n"...)
+	}
 	resp = append(resp, "\r\n"...)
 	if _, err := netConn.Write(resp); err != nil {
 		_ = netConn.Close()
@@ -145,6 +162,7 @@ func (u *Upgrader) Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error
 		subprotocol:     subprotocol,
 		writeBufferSize: u.WriteBufferSize,
 		maxMessageSize:  u.maxMessageSize(),
+		compression:     compressionResponse != "",
 	}), nil
 }
 

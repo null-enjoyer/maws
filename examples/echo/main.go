@@ -25,6 +25,9 @@ func echo(w http.ResponseWriter, r *http.Request) {
 		// Allow any origin: the conformance driver connects without a browser
 		// same-origin guarantee.
 		OriginPatterns: []string{"*"},
+		// Negotiate permessage-deflate (RFC 7692) so the Autobahn §12/§13 cases
+		// exercise the compression path; uncompressed clients are unaffected.
+		Compression: true,
 	}
 	c, err := u.Upgrade(w, r)
 	if err != nil {

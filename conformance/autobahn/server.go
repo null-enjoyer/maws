@@ -38,7 +38,7 @@ func (e *echoServer) Close() { e.srv.Close() }
 // the close code the library sent. This is a transport-teardown nicety only; it
 // does not change any WebSocket behaviour under test.
 func echoHandler(w http.ResponseWriter, r *http.Request) {
-	u := &ws.Upgrader{OriginPatterns: []string{"*"}}
+	u := &ws.Upgrader{OriginPatterns: []string{"*"}, Compression: true}
 	c, err := u.Upgrade(w, r)
 	if err != nil {
 		return // Upgrade already wrote the HTTP error response.

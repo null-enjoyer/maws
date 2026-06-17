@@ -51,6 +51,10 @@ func encodeHeaderInto(buf []byte, h frame.Header) (int, error) {
 // holds the header in front of the payload, emitted in one transport write — no
 // fragmentation regardless of size. A server does not mask; a client masks in
 // place. Concurrent writers serialize; an open NextWriter is finalized first.
+//
+// When permessage-deflate is negotiated and write compression is enabled, a
+// non-empty text/binary message is deflated (no context takeover) and emitted as
+// a single RSV1=1 frame (RFC 7692 §7.2.3.1); an empty message stays uncompressed.
 func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 	op, err := dataOpcode(typ)
 	if err != nil {
@@ -64,14 +68,32 @@ func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 	if err := c.checkWritable(); err != nil {
 		return err
 	}
-	// One buffer holds header (≤MaxHeaderSize) + payload contiguously, so the
-	// whole frame goes out in a single syscall. Pooled by size class and
-	// returned on the way out — zero steady-state allocation for sizes ≤1 MiB.
+	rsv1 := false
+	if c.shouldCompressData(op, len(data)) {
+		comp, cerr := c.compress(data)
+		if cerr != nil {
+			return cerr
+		}
+		data = comp
+		rsv1 = true
+	}
+	return c.writeDataFrameLocked(op, data, rsv1)
+}
+
+// writeDataFrameLocked emits one complete (FIN) data frame carrying data with the
+// given opcode and RSV1 bit, framed through a single pooled buffer (header in
+// front of the payload) in one transport write — no fragmentation regardless of
+// size. A server does not mask; a client masks a copy in the pooled buffer, never
+// the caller's slice. Callers hold mu.
+func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool) error {
+	if err := c.checkWritable(); err != nil {
+		return err
+	}
 	bufp := pool.Get(frame.MaxHeaderSize + len(data))
 	defer pool.Put(bufp)
 	buf := *bufp
 
-	h := frame.Header{FIN: true, Opcode: op, Length: int64(len(data))}
+	h := frame.Header{FIN: true, RSV1: rsv1, Opcode: op, Length: int64(len(data))}
 	if !c.isServer {
 		h.Masked = true
 		h.MaskKey = c.newMaskKey()
@@ -106,15 +128,23 @@ func (c *Conn) NextWriter(typ MessageType) (io.WriteCloser, error) {
 	if err := c.checkWritable(); err != nil {
 		return nil, err
 	}
-	if c.writeBuf == nil {
-		// Lazily allocate the per-fragment staging buffer; a connection that only
-		// ever calls WriteMessage never pays for it.
-		c.writeBuf = make([]byte, frame.MaxHeaderSize+c.writeBufferSize)
-	}
 	c.writerGen++
 	c.writerOpen = true
 	c.writerOp = op
 	c.writerPos = 0
+	// permessage-deflate (RFC 7692): when compression is negotiated+enabled and
+	// this is a data message, the writer ACCUMULATES the whole body (deflate is
+	// per-message, so it cannot frame incrementally) into writerCompBuf and
+	// compresses it once at Close. The uncompressed path keeps its per-fragment
+	// staging buffer instead.
+	c.writerCompress = c.writeDeflate && c.enableWriteCompression && (op == frame.OpText || op == frame.OpBinary)
+	if c.writerCompress {
+		c.writerCompBuf = c.writerCompBuf[:0]
+	} else if c.writeBuf == nil {
+		// Lazily allocate the per-fragment staging buffer; a connection that only
+		// ever calls WriteMessage (or compresses) never pays for it.
+		c.writeBuf = make([]byte, frame.MaxHeaderSize+c.writeBufferSize)
+	}
 	return &messageWriter{c: c, gen: c.writerGen}, nil
 }
 
@@ -133,7 +163,37 @@ func (c *Conn) closeOpenWriterLocked() error {
 		return nil
 	}
 	c.writerOpen = false
+	return c.finishWriterLocked()
+}
+
+// finishWriterLocked emits the open message writer's final bytes: the staged
+// final frame on the uncompressed path, or — for a negotiated compressed data
+// writer — the deflated accumulated body as one RSV1=1 frame (RFC 7692 §7.2.3.1).
+// Callers hold mu and have already set writerOpen=false.
+func (c *Conn) finishWriterLocked() error {
+	if c.writerCompress {
+		c.writerCompress = false
+		return c.flushCompressedMessageLocked()
+	}
 	return c.flushWriterFrameLocked(true)
+}
+
+// flushCompressedMessageLocked compresses the writer's accumulated message body
+// (writerCompBuf) and puts it on the wire as one frame: a non-empty body becomes
+// a single RSV1=1 deflated frame (no context takeover); an empty body goes out
+// uncompressed (RSV1=0), the compression threshold floor. The opcode is the
+// writer's data opcode (writerOp is never advanced to continuation on this path,
+// since Write accumulates instead of flushing fragments). Callers hold mu.
+func (c *Conn) flushCompressedMessageLocked() error {
+	body := c.writerCompBuf
+	if len(body) == 0 {
+		return c.writeDataFrameLocked(c.writerOp, nil, false)
+	}
+	comp, err := c.compress(body)
+	if err != nil {
+		return err
+	}
+	return c.writeDataFrameLocked(c.writerOp, comp, true)
 }
 
 // flushWriterFrameLocked puts the staged writer payload on the wire as one
@@ -188,6 +248,15 @@ func (w *messageWriter) Write(p []byte) (int, error) {
 	if !w.valid() {
 		return 0, errWriteClosed
 	}
+	if c.writerCompress {
+		// permessage-deflate (RFC 7692): deflate is per-message, so the body
+		// cannot be framed incrementally. Accumulate the whole message into the
+		// conn-owned writerCompBuf (reset in NextWriter, reused across messages)
+		// and compress+emit it as one RSV1=1 frame at Close. No fragment is put on
+		// the wire here, so writerPos/writeBuf stay untouched on this path.
+		c.writerCompBuf = append(c.writerCompBuf, p...)
+		return len(p), nil
+	}
 	total := len(p)
 	for {
 		n := copy(c.writeBuf[frame.MaxHeaderSize+c.writerPos:], p)
@@ -202,7 +271,8 @@ func (w *messageWriter) Write(p []byte) (int, error) {
 	}
 }
 
-// Close flushes the message's final frame. Writes after Close error.
+// Close flushes the message's final frame (or, for a compressed writer, the
+// deflated accumulated body as one RSV1=1 frame). Writes after Close error.
 func (w *messageWriter) Close() error {
 	c := w.c
 	c.lock()
@@ -211,5 +281,5 @@ func (w *messageWriter) Close() error {
 		return errWriteClosed
 	}
 	c.writerOpen = false
-	return c.flushWriterFrameLocked(true)
+	return c.finishWriterLocked()
 }
