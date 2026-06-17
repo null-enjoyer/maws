@@ -107,6 +107,12 @@ type Conn struct {
 	// never disturbs an open message writer's bytes staged in writeBuf.
 	controlBuf [frame.MaxHeaderSize + frame.MaxControlPayload]byte
 
+	// wscratch frames a SMALL data message (header + payload ≤ len(wscratch)) in
+	// place, so WriteMessage on a tiny payload skips the sync.Pool Get/Put pair.
+	// It is a fixed per-conn field (not a per-op heap alloc), used only under mu,
+	// so WriteMessage stays zero-allocation. Larger messages keep the pooled path.
+	wscratch [256]byte
+
 	// Message-writer state for NextWriter, all guarded by mu. The heavy state is
 	// conn-owned; the writer handle carries writerGen so a retained stale handle
 	// errors instead of writing into a later message.

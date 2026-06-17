@@ -413,7 +413,8 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 		return 0, nil, err
 	}
 	// Size the initial buffer from the first frame's claimed length, capped so a
-	// hostile length cannot pre-allocate; grow by doubling as real bytes arrive.
+	// hostile length cannot pre-allocate; grow geometrically (bounded by bytes
+	// that can still arrive) as real bytes arrive.
 	ahead := c.readRemaining
 	if ahead > maxReadAheadAlloc {
 		ahead = maxReadAheadAlloc
@@ -421,7 +422,21 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	buf := make([]byte, 0, ahead)
 	for {
 		if len(buf) == cap(buf) {
-			buf = growReadBuf(buf)
+			// Hint the grower with the current frame's unread payload so the
+			// geometric step is clamped DOWN to what can actually still arrive
+			// (len(buf)+knownRemaining), never up. The hint is trusted ONLY on the
+			// FINAL frame: there readRemaining is the whole message's remaining, so
+			// the buffer is sized exactly. On a non-final fragment readRemaining is
+			// just that fragment's tail — clamping to it would grow the buffer one
+			// fragment at a time (realloc+copy per fragment, O(n^2)), so pass none and
+			// let the geometric step amortize. A compressed message's readRemaining
+			// counts COMPRESSED input bytes (not decompressed output), so it is never
+			// a valid hint either.
+			var knownRemaining int64
+			if c.readFinal && !c.readCompressed {
+				knownRemaining = c.readRemaining
+			}
+			buf = growReadBuf(buf, knownRemaining)
 		}
 		n, rerr := r.Read(buf[len(buf):cap(buf)])
 		buf = buf[:len(buf)+n]
@@ -434,14 +449,34 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	}
 }
 
-// growReadBuf grows a full ReadMessage buffer, doubling from a small floor so
-// reallocation is amortized O(n). The growth is bounded by bytes that actually
-// arrived (the message reader only delivers real payload), so it cannot be
-// driven past the true message size by a hostile frame-length claim.
-func growReadBuf(buf []byte) []byte {
-	n := cap(buf) * 2
+// growReadBuf grows a full ReadMessage buffer geometrically (factor 8 from a
+// small floor) so reallocation is amortized O(n) with far fewer copies than
+// doubling. knownRemaining is the unread payload the reader still owes for the
+// current frame:
+//
+//   - When it is known (> 0), `total = len + knownRemaining` is the current
+//     frame's full size. Once the geometric step reaches that total the capacity
+//     is sized to exactly total+1 — clamped DOWN from the 8x ceiling (so a hostile
+//     frame-length claim can never inflate allocation past bytes that actually
+//     arrived), with the +1 spare byte holding the message-end EOF probe read so
+//     the whole buffer is never reallocated+copied one final time after it fills.
+//   - When it is unknown (== 0, e.g. between fragments of a multi-frame message,
+//     or a compressed message whose readRemaining counts compressed input) it
+//     falls back to plain DOUBLING, so the greedy 8x can never over-allocate where
+//     there is no declared remaining to clamp against.
+func growReadBuf(buf []byte, knownRemaining int64) []byte {
+	factor := 8
+	if knownRemaining <= 0 {
+		factor = 2
+	}
+	n := cap(buf) * factor
 	if n < 512 {
 		n = 512
+	}
+	if knownRemaining > 0 {
+		if total := int64(len(buf)) + knownRemaining; int64(n) >= total {
+			n = int(total) + 1
+		}
 	}
 	grown := make([]byte, len(buf), n)
 	copy(grown, buf)
