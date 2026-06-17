@@ -15,8 +15,10 @@
 // incoming close surfaces to the caller as a read error whose code can be read
 // with CloseStatus.
 //
-// permessage-deflate (RFC 7692) is not negotiated in this milestone (M2); the
-// Upgrader.Compression knob is accepted but inert until M3.
+// permessage-deflate (RFC 7692) is supported when Upgrader.Compression is set:
+// the server negotiates the extension with no context takeover in either
+// direction, decompresses inbound RSV1 messages, and compresses outbound
+// text/binary messages (see compress.go).
 package ws
 
 import (

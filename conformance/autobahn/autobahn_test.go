@@ -6,20 +6,24 @@ import (
 	"testing"
 )
 
-// TestAutobahn runs the Go-native Autobahn fuzzingclient reproduction (sections
-// 1-10, 301 cases) against the in-process maws echo server. Every
-// non-informational case must conform; informational cases always pass. A
-// per-section summary table is printed at the end.
+// TestAutobahn runs the Go-native Autobahn fuzzingclient reproduction against
+// the in-process maws echo server: §1-10 (301 cases), §12 (90 compressed
+// payloads) and §13 (126 permessage-deflate parameter negotiations). Every
+// non-informational case must conform; informational cases always pass; the 36
+// §13 reduced-server-window cases (13.3.*/13.5.*) are conformantly DECLINED
+// (Autobahn's UNIMPLEMENTED equivalent) and counted in their own column — they
+// must still pass (valid decline + working echo), they are simply not ordinary
+// passes. A per-section summary table is printed at the end.
 //
 // Heavy cases (the 8/16 MiB §9.1/9.2 echoes and the §9.7/9.8 timing group) are
-// skipped under `go test -short`; a full default run exercises all 301.
+// skipped under `go test -short`; a full default run exercises every case.
 func TestAutobahn(t *testing.T) {
 	srv := newEchoServer()
 	defer srv.Close()
 
 	cases := allCases()
 
-	type tally struct{ pass, fail, info, skip, total int }
+	type tally struct{ pass, decl, fail, info, skip, total int }
 	sections := map[int]*tally{}
 	order := []int{}
 	get := func(sec int) *tally {
@@ -46,7 +50,7 @@ func TestAutobahn(t *testing.T) {
 		}
 
 		ok := t.Run(cs.id, func(t *testing.T) {
-			c, err := dial(srv.addr)
+			c, err := dialExt(srv.addr, cs.dialOffer)
 			if err != nil {
 				t.Fatalf("dial/handshake: %v", err)
 			}
@@ -73,34 +77,37 @@ func TestAutobahn(t *testing.T) {
 		switch {
 		case cs.info:
 			tl.info++
-		case ok:
-			tl.pass++
-		default:
+		case !ok:
 			tl.fail++
 			failures = append(failures, cs.id)
+		case cs.declined:
+			tl.decl++
+		default:
+			tl.pass++
 		}
 	}
 
 	sort.Ints(order)
 
-	var grandPass, grandFail, grandInfo, grandSkip, grandTotal int
+	var gPass, gDecl, gFail, gInfo, gSkip, gTotal int
 	t.Log("")
-	t.Log("=== Autobahn conformance summary (Go-native, §1-10) ===")
-	t.Logf("%-8s %6s %6s %6s %6s %6s", "section", "pass", "fail", "info", "skip", "total")
+	t.Log("=== Autobahn conformance summary (Go-native, §1-13) ===")
+	t.Logf("%-8s %6s %6s %6s %6s %6s %6s", "section", "pass", "decl", "fail", "info", "skip", "total")
 	for _, sec := range order {
 		tl := sections[sec]
-		t.Logf("§%-7d %6d %6d %6d %6d %6d", sec, tl.pass, tl.fail, tl.info, tl.skip, tl.total)
-		grandPass += tl.pass
-		grandFail += tl.fail
-		grandInfo += tl.info
-		grandSkip += tl.skip
-		grandTotal += tl.total
+		t.Logf("§%-7d %6d %6d %6d %6d %6d %6d", sec, tl.pass, tl.decl, tl.fail, tl.info, tl.skip, tl.total)
+		gPass += tl.pass
+		gDecl += tl.decl
+		gFail += tl.fail
+		gInfo += tl.info
+		gSkip += tl.skip
+		gTotal += tl.total
 	}
-	t.Logf("%-8s %6d %6d %6d %6d %6d", "TOTAL", grandPass, grandFail, grandInfo, grandSkip, grandTotal)
-	t.Logf("non-informational pass/fail: %d/%d; informational: %d; skipped(heavy): %d",
-		grandPass, grandFail, grandInfo, grandSkip)
+	t.Logf("%-8s %6d %6d %6d %6d %6d %6d", "TOTAL", gPass, gDecl, gFail, gInfo, gSkip, gTotal)
+	t.Logf("pass: %d; declined(conformant): %d; fail: %d; informational: %d; skipped(heavy): %d",
+		gPass, gDecl, gFail, gInfo, gSkip)
 
-	if grandFail > 0 {
+	if gFail > 0 {
 		t.Errorf("FAILED cases: %v", failures)
 	}
 }

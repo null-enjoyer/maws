@@ -149,22 +149,35 @@ type recvFrame struct {
 	payload []byte
 }
 
-// client is a raw RFC 6455 client over a single TCP connection.
+// client is a raw RFC 6455 client over a single TCP connection. When a
+// permessage-deflate offer is sent at handshake time and the server accepts,
+// compressed is set and acceptedExt holds the server's response extension value;
+// the compression send/recv helpers in compress.go then deflate outgoing data
+// frames and inflate incoming RSV1 data frames (RFC 7692, no context takeover).
 type client struct {
 	conn net.Conn
 	br   *bufio.Reader
+
+	compressed  bool   // server accepted permessage-deflate
+	acceptedExt string // raw Sec-WebSocket-Extensions response value (may be "")
 }
 
-// dial opens a TCP connection to addr (host:port) and performs the RFC 6455
-// client opening handshake against path "/", validating the 101 response and
-// Sec-WebSocket-Accept.
-func dial(addr string) (*client, error) {
+// dial opens a TCP connection and performs the RFC 6455 handshake with no
+// extension offer (the §1-10 path).
+func dial(addr string) (*client, error) { return dialExt(addr, "") }
+
+// dialExt opens a TCP connection to addr (host:port) and performs the RFC 6455
+// client opening handshake against path "/", sending extOffer as the
+// Sec-WebSocket-Extensions request header (omitted when empty), validating the
+// 101 response and Sec-WebSocket-Accept, and recording any accepted
+// permessage-deflate response.
+func dialExt(addr, extOffer string) (*client, error) {
 	nc, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	c := &client{conn: nc, br: bufio.NewReaderSize(nc, 1<<16)}
-	if err := c.handshake(addr); err != nil {
+	if err := c.handshake(addr, extOffer); err != nil {
 		nc.Close()
 		return nil, err
 	}
@@ -172,9 +185,10 @@ func dial(addr string) (*client, error) {
 }
 
 // handshake performs the client opening handshake: compute a random key, send
-// the GET upgrade request, parse the response, and verify it is a 101 with the
-// expected Sec-WebSocket-Accept.
-func (c *client) handshake(host string) error {
+// the GET upgrade request (with the optional Sec-WebSocket-Extensions offer),
+// parse the response, verify it is a 101 with the expected Sec-WebSocket-Accept,
+// and record whether the server accepted permessage-deflate.
+func (c *client) handshake(host, extOffer string) error {
 	var keyBytes [16]byte
 	binary.LittleEndian.PutUint64(keyBytes[0:8], mrand.Uint64())
 	binary.LittleEndian.PutUint64(keyBytes[8:16], mrand.Uint64())
@@ -185,8 +199,11 @@ func (c *client) handshake(host string) error {
 		"Upgrade: websocket\r\n" +
 		"Connection: Upgrade\r\n" +
 		"Sec-WebSocket-Key: " + key + "\r\n" +
-		"Sec-WebSocket-Version: 13\r\n" +
-		"\r\n"
+		"Sec-WebSocket-Version: 13\r\n"
+	if extOffer != "" {
+		req += "Sec-WebSocket-Extensions: " + extOffer + "\r\n"
+	}
+	req += "\r\n"
 	if _, err := c.conn.Write([]byte(req)); err != nil {
 		return err
 	}
@@ -206,6 +223,8 @@ func (c *client) handshake(host string) error {
 	if got := resp.Header.Get("Sec-WebSocket-Accept"); got != want {
 		return fmt.Errorf("Sec-WebSocket-Accept = %q, want %q", got, want)
 	}
+	c.acceptedExt = resp.Header.Get("Sec-WebSocket-Extensions")
+	c.compressed = strings.Contains(c.acceptedExt, "permessage-deflate")
 	return nil
 }
 

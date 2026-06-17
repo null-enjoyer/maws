@@ -9,11 +9,20 @@ import (
 // acase is one catalog case: a stable Autobahn id, whether it is informational
 // (always passes), whether it is heavy (skipped under -short), and a closure
 // that drives one fresh connection and returns nil on conformance.
+//
+// dialOffer is the Sec-WebSocket-Extensions value sent at handshake time (empty
+// for the §1-10 path, a permessage-deflate offer for §12/§13). declined marks a
+// §13 case where maws conformantly declines a reduced server_max_window_bits
+// offer (the equivalent of Autobahn's UNIMPLEMENTED): the case must still pass —
+// the decline must be conformant and the connection still echo — but it is
+// counted in its own column, not as an ordinary pass.
 type acase struct {
-	id    string
-	info  bool
-	heavy bool
-	run   func(c *client) error
+	id        string
+	info      bool
+	heavy     bool
+	declined  bool
+	dialOffer string
+	run       func(c *client) error
 }
 
 // sectionOf returns the leading section number of an Autobahn id ("6.4.2" -> 6).
@@ -29,7 +38,8 @@ func sectionOf(id string) int {
 // vss is κόσμε, the Autobahn UTF-8 seed string (CASES.md §6).
 var vss = mustHex("cebae1bdb9cf83cebcceb5")
 
-// allCases assembles the full §1-10 catalog (301 cases) in id order per section.
+// allCases assembles the full catalog (§1-10 = 301 cases, plus §12 = 90 and
+// §13 = 126 permessage-deflate cases) in id order per section.
 func allCases() []acase {
 	var cs []acase
 	cs = append(cs, section1()...)
@@ -41,6 +51,8 @@ func allCases() []acase {
 	cs = append(cs, section7()...)
 	cs = append(cs, section9()...)
 	cs = append(cs, section10()...)
+	cs = append(cs, section12()...)
+	cs = append(cs, section13()...)
 	return cs
 }
 

@@ -83,12 +83,17 @@ func (c *Conn) advanceFrame() error {
 	// connection's message state BEFORE reading the rest of the header, so a
 	// frame whose fixed header is already a violation fails fast (and a
 	// truncated extended length / mask key behind such a header never masks the
-	// real cause). No extension is negotiated in M2, so any RSV bit is illegal
-	// (RFC 6455 §5.2). All of these fail the connection with close 1002.
-	if b0&(frame.RSV1Bit|frame.RSV2Bit|frame.RSV3Bit) != 0 {
+	// real cause). All of these fail the connection with close 1002.
+	//
+	// RSV1 is the permessage-deflate per-message bit (RFC 7692 §7.2.3.1): legal
+	// ONLY on the first frame of a data message when compression was negotiated
+	// (rsv1OK). On a continuation or control frame, or with no negotiation, it is
+	// still a violation. RSV2/RSV3 are never legal — no extension defines them.
+	op := frame.Opcode(b0 & 0x0f)
+	rsv1OK := c.readDeflate && c.readMsgType == 0 && (op == frame.OpText || op == frame.OpBinary)
+	if b0&(frame.RSV2Bit|frame.RSV3Bit) != 0 || (b0&frame.RSV1Bit != 0 && !rsv1OK) {
 		return c.failProtocol("RSV bit set without negotiated extension")
 	}
-	op := frame.Opcode(b0 & 0x0f)
 	masked := b1&frameMaskBit != 0
 	switch {
 	case op.IsReserved():
@@ -149,6 +154,10 @@ func (c *Conn) advanceFrame() error {
 		c.readMsgCount += h.Length
 	} else {
 		c.readMsgCount = h.Length
+		// The first frame's RSV1 marks the whole message compressed (RFC 7692
+		// §7.2.3.1). h.RSV1 is true here only when rsv1OK held above (negotiated +
+		// first data frame), so a non-negotiated RSV1 never reaches this point.
+		c.readCompressed = h.RSV1
 		if h.Opcode == frame.OpText {
 			c.readMsgType = Text
 			c.readUTF8.Reset()
@@ -237,6 +246,15 @@ func (c *Conn) beginMessage() (MessageType, error) {
 		return 0, c.readErr
 	}
 	c.readerGen++ // a retained stale reader handle now reads io.EOF forever
+	// Clear the previous message's decompression-delivery state. readCompressed is
+	// set afresh by advanceFrame when the next first frame is accepted; readInflated
+	// is dropped so the next compressed message inflates into a fresh slice (the
+	// previous one stays owned by whoever a prior read handed it to). readCompBuf
+	// keeps its capacity for reuse.
+	c.readCompressed = false
+	c.readInflateDone = false
+	c.readInflated = nil
+	c.readInflatedPos = 0
 	for c.readMsgType != 0 {
 		if c.readRemaining > 0 {
 			if err := c.discard(c.readRemaining); err != nil {
@@ -316,6 +334,13 @@ func (r *messageReader) Read(p []byte) (int, error) {
 	}
 	if c.readErr != nil {
 		return 0, c.readErr
+	}
+	if c.readCompressed {
+		// Compressed message: the whole body is inflated once and streamed from
+		// readInflated. The per-frame streaming/UTF-8 loop below operates on raw
+		// payload bytes, which for a compressed message are the COMPRESSED bytes
+		// and must not be delivered or UTF-8-validated directly.
+		return c.readInflatedRead(p)
 	}
 	for {
 		if c.readRemaining == 0 {

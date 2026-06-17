@@ -33,6 +33,7 @@ type connOpts struct {
 	subprotocol     string
 	writeBufferSize int   // per-fragment payload capacity for NextWriter
 	maxMessageSize  int64 // inbound read limit; <=0 means "no limit"
+	compression     bool  // permessage-deflate was negotiated for this conn
 }
 
 // Conn is a WebSocket connection. Its read side (ReadMessage/NextReader and the
@@ -85,6 +86,38 @@ type Conn struct {
 	// on server connections. Used only under mu.
 	maskRNG *rand.ChaCha8
 
+	// --- permessage-deflate (RFC 7692), resolved at construction by Upgrade. ---
+	// readDeflate/writeDeflate are set together when the handshake negotiated
+	// permessage-deflate; they gate the read decompression and write compression
+	// paths. enableWriteCompression is the application toggle (default true once
+	// negotiated, matching gorilla); compressionLevel is the flate level applied
+	// to outbound compressed messages. All four are written once before the conn
+	// is handed to the caller, so they race nothing.
+	readDeflate            bool
+	writeDeflate           bool
+	enableWriteCompression bool
+	compressionLevel       int
+
+	// Write-side compression scratch, guarded by mu. writeCompBuf is the reused
+	// per-message compress-output buffer; writerCompBuf accumulates an open
+	// compressed NextWriter's body (deflate is per-message, so the whole body is
+	// buffered and compressed once on Close); writerCompress flags that the open
+	// writer is a compressed data message.
+	writeCompBuf   []byte
+	writerCompBuf  []byte
+	writerCompress bool
+
+	// Read-side compression state, owned by the reading goroutine. readCompressed
+	// marks the current inbound message compressed (RSV1 on its first frame);
+	// readCompBuf is the reused scratch that accumulates the raw compressed body
+	// across fragments; readInflated holds the inflated body and readInflatedPos
+	// the delivery cursor; readInflateDone guards inflating exactly once.
+	readCompressed  bool
+	readCompBuf     []byte
+	readInflated    []byte
+	readInflatedPos int
+	readInflateDone bool
+
 	// --- Read-side state, owned by the single reading goroutine (no lock). ---
 	readErr       error           // sticky first read failure
 	readFinal     bool            // current frame carries FIN
@@ -130,6 +163,9 @@ func newConn(nc net.Conn, br *bufio.Reader, isServer bool, opts connOpts) *Conn 
 			panic("ws: cannot seed masking source: " + err.Error())
 		}
 		c.maskRNG = rand.NewChaCha8(seed)
+	}
+	if opts.compression {
+		c.enableCompression()
 	}
 	return c
 }
