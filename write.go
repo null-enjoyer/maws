@@ -18,13 +18,31 @@ var (
 	errWriteClosed = errors.New("ws: writer closed")
 )
 
-// smallFrameWritevThreshold is the payload ceiling (the future writev payload
-// threshold, 32 KiB) under which a data frame may be framed through the per-conn
-// wscratch buffer instead of a pooled buffer. The wscratch path is additionally
-// gated on MaxHeaderSize+len(data) fitting wscratch, so in practice only payloads
-// far below this bound use it; the constant keeps the boundary explicit and in
-// step with the planned scatter-gather write path.
-const smallFrameWritevThreshold = 32 << 10
+// writevThreshold is the payload boundary (32 KiB, the per-shard read buffer
+// size) that splits the two server framing strategies. BELOW it a data frame is
+// coalesced into a single buffer (the per-conn wscratch when it also fits, else a
+// pooled buffer) and emitted in one transport write — the proven small/mid path,
+// additionally gated on MaxHeaderSize+len(data) fitting wscratch so in practice
+// only payloads far below this bound use the scratch. AT OR ABOVE it a server
+// data frame is emitted zero-copy as [header][payload] via scatter-gather writev
+// (Item 5), eliminating the reassembly→framing payload copy and the fresh >1 MiB
+// framing allocation. Every message this large already pays a reassembly copy, so
+// removing the framing copy is pure win; smaller messages keep the coalesced path.
+const writevThreshold = 32 << 10
+
+// frameWriter is the seam for zero-copy server framing (Item 5): an implementer
+// writes one framed message from TWO source buffers — the header and the payload —
+// without first coalescing them into a single heap buffer, so a large server echo
+// avoids the reassembly→framing payload copy and the per-message framing alloc.
+//
+// It is implemented ONLY by the epoll Engine's engineNetConn (engine_linux.go).
+// The blocking Conn's real net.Conn, the non-Linux Engine fallback's *Conn (a real
+// net.Conn), and the alloc-test in-memory conn do NOT implement it, so those paths
+// stay on the pooled single-buffer framing path — keeping two of the three Autobahn
+// runtimes and the WriteMessage=0 alloc assert byte-identical.
+type frameWriter interface {
+	writeFrame(header, payload []byte) (int, error)
+}
 
 // dataOpcode maps a public message type to its wire opcode. Only the two data
 // opcodes are writable; ping/pong/close are sent internally (auto-pong, Ping,
@@ -108,13 +126,47 @@ func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool) err
 	if err := c.checkWritable(); err != nil {
 		return err
 	}
+	h := frame.Header{FIN: true, RSV1: rsv1, Opcode: op, Length: int64(len(data))}
+	if !c.isServer {
+		h.Masked = true
+		h.MaskKey = c.newMaskKey()
+	}
+
+	// Zero-copy server framing (Item 5): a server data frame at or above the writev
+	// threshold is emitted as [header][payload] via the engine's scatter-gather
+	// writeFrame, skipping the framing buffer entirely — no reassembly→framing copy
+	// of the payload, no fresh >1 MiB framing allocation. A server never masks, so
+	// data is only READ here and is neither modified nor retained (any partial-write
+	// tail is COPIED into the engine queue). Only the Engine's engineNetConn
+	// implements frameWriter; every other conn (the blocking real net.Conn, the
+	// non-Linux fallback, the alloc-test in-memory conn) falls through to the proven
+	// pooled single-buffer path, keeping those byte-identical.
+	if c.isServer && len(data) >= writevThreshold {
+		if fw, ok := c.conn.(frameWriter); ok {
+			// Encode the header into the per-conn wscratch (held under mu, idle on this
+			// path since wscratch only frames sub-threshold payloads). wscratch is a
+			// Conn field — already heap-backed — so handing a slice of it to the
+			// frameWriter interface costs no allocation, unlike a stack array which the
+			// interface call would force to escape.
+			hn, err := frame.EncodeHeader(c.wscratch[:frame.MaxHeaderSize], h)
+			if err != nil {
+				return err
+			}
+			if _, werr := fw.writeFrame(c.wscratch[:hn], data); werr != nil {
+				c.writeErr = werr
+				return werr
+			}
+			return nil
+		}
+	}
+
 	// Small-frame fast path: a tiny message frames into the per-conn wscratch
 	// buffer, skipping the sync.Pool Get/Put pair (a pure CPU win — the pool is
-	// already 0-alloc). The < smallFrameWritevThreshold guard keeps the boundary
-	// aligned with the planned writev path; combined with len(wscratch) it is only
-	// reachable for payloads that fit MaxHeaderSize+len(data) in wscratch.
+	// already 0-alloc). The < writevThreshold guard keeps the boundary aligned with
+	// the writev path; combined with len(wscratch) it is only reachable for payloads
+	// that fit MaxHeaderSize+len(data) in wscratch.
 	var buf []byte
-	if need := frame.MaxHeaderSize + len(data); need <= len(c.wscratch) && len(data) < smallFrameWritevThreshold {
+	if need := frame.MaxHeaderSize + len(data); need <= len(c.wscratch) && len(data) < writevThreshold {
 		buf = c.wscratch[:]
 	} else {
 		bufp := pool.Get(need)
@@ -122,11 +174,6 @@ func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool) err
 		buf = *bufp
 	}
 
-	h := frame.Header{FIN: true, RSV1: rsv1, Opcode: op, Length: int64(len(data))}
-	if !c.isServer {
-		h.Masked = true
-		h.MaskKey = c.newMaskKey()
-	}
 	hn, err := frame.EncodeHeader(buf[:frame.MaxHeaderSize], h)
 	if err != nil {
 		return err
