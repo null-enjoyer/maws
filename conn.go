@@ -28,6 +28,31 @@ const defaultMaxMessageSize = 32 << 20
 // a Close frame has gone out (RFC 6455 §5.5.1: no data frames follow a Close).
 var errCloseSent = errors.New("ws: close frame already sent")
 
+// ErrControlTooLong is returned by Close (reason >123 bytes) and Ping (data >125
+// bytes): a control-frame payload cannot exceed 125 bytes (RFC 6455 §5.5), so the
+// frame is rejected without sending anything. It is an exported sentinel so
+// callers can errors.Is against it without importing an internal package.
+var ErrControlTooLong = errors.New("ws: control frame payload exceeds 125 bytes")
+
+// peakBufThreshold is the capacity above which a per-connection reassembly or
+// compression buffer is RELEASED (rather than retained at len 0) once the message
+// it held has been delivered (M3). A connection that once received or sent one
+// large message would otherwise pin up to ReadLimit bytes for its entire
+// lifetime — N idle connections × that peak is a memory-amplification DoS. The
+// common small-message path keeps its sub-threshold buffer (no realloc, so the
+// allocation-free steady state is preserved); only an oversized buffer is dropped.
+const peakBufThreshold = 64 << 10
+
+// shrinkPeak returns b reset to length 0 for reuse, EXCEPT when its capacity
+// exceeds peakBufThreshold, in which case it returns nil so the large backing
+// array can be garbage-collected (M3). Callers assign the result back.
+func shrinkPeak(b []byte) []byte {
+	if cap(b) > peakBufThreshold {
+		return nil
+	}
+	return b[:0]
+}
+
 // connOpts carries the per-connection configuration the Upgrader (or a future
 // Dialer) resolves at construction. Zero fields take the documented defaults.
 type connOpts struct {
@@ -42,6 +67,12 @@ type connOpts struct {
 // concurrency contract; concurrent reads are not supported. Its write side
 // (WriteMessage/NextWriter/Ping/Close) is serialized internally, so any number
 // of goroutines may write without interleaving frames on the wire.
+//
+// A Conn delivered to a Handler by the epoll Engine is WRITE-ONLY: the Engine
+// drives reads through its own parser, so ReadMessage/NextReader return
+// errEngineRead, Set*Deadline return an error, and SetReadLimit is inert (the
+// limit is fixed at upgrade). The write methods behave identically in both
+// runtimes.
 type Conn struct {
 	conn        net.Conn
 	isServer    bool
@@ -179,22 +210,37 @@ func (c *Conn) Subprotocol() string { return c.subprotocol }
 // NetConn returns the underlying transport. Reading from or writing to it
 // directly corrupts the WebSocket framing; it is exposed for deadline tuning,
 // address inspection, and similar low-level needs.
+//
+// Under the epoll Engine this returns a WRITE-ONLY shim, not a real socket: its
+// Read always errors, its Set*Deadline methods error (the fd is detached from the
+// netpoller), and only LocalAddr/RemoteAddr and the framed write path are usable.
 func (c *Conn) NetConn() net.Conn { return c.conn }
 
 // SetReadDeadline sets the read deadline on the underlying connection. After a
 // read times out the WebSocket state is corrupt and all later reads error. A
 // zero time disables the deadline.
+//
+// Under the epoll Engine this returns an error (the Engine fd has no netpoller
+// deadline): use an app-side idle timer plus CloseNow instead.
 func (c *Conn) SetReadDeadline(t time.Time) error { return c.conn.SetReadDeadline(t) }
 
 // SetWriteDeadline sets the write deadline on the underlying connection. After a
 // write times out the WebSocket state is corrupt and all later writes error. A
 // zero time disables the deadline.
+//
+// Under the epoll Engine this returns an error (the Engine fd has no netpoller
+// deadline): use an app-side idle timer plus CloseNow instead.
 func (c *Conn) SetWriteDeadline(t time.Time) error { return c.conn.SetWriteDeadline(t) }
 
 // SetReadLimit sets the maximum size in bytes of an inbound message. A message
 // exceeding the limit fails the connection with close 1009 and the read returns
 // an error. A non-positive limit disables the check. It overrides the
 // Upgrader.MaxMessageSize default.
+//
+// Under the epoll Engine SetReadLimit has NO EFFECT: the inbound limit is fixed at
+// upgrade by EngineOptions.Upgrader.MaxMessageSize and drives the Engine's parser,
+// which this Conn does not own. (The return type is void, so this cannot fail
+// loud — hence this note.)
 func (c *Conn) SetReadLimit(limit int64) { c.readLimit = limit }
 
 // Close starts a graceful close: it sends a Close frame carrying code and reason
@@ -205,8 +251,8 @@ func (c *Conn) SetReadLimit(limit int64) { c.readLimit = limit }
 // socket.
 //
 // An empty reason with code StatusNormalClosure is the usual graceful close. A
-// reason longer than 123 bytes cannot fit a control frame and yields an error
-// without sending anything.
+// reason longer than 123 bytes cannot fit a control frame and yields
+// ErrControlTooLong without sending anything (2 code bytes + reason must be ≤125).
 func (c *Conn) Close(code StatusCode, reason string) error {
 	err := c.writeControl(frame.OpClose, formatClose(code, reason))
 	if err == errCloseSent {
@@ -264,7 +310,7 @@ func (c *Conn) newMaskKey() [4]byte {
 // and the public Close/Ping surface its result.
 func (c *Conn) writeControl(op frame.Opcode, data []byte) error {
 	if len(data) > frame.MaxControlPayload {
-		return frame.ErrControlLength
+		return ErrControlTooLong
 	}
 	c.lock()
 	defer c.unlock()

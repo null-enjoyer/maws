@@ -55,6 +55,10 @@ func encodeHeaderInto(buf []byte, h frame.Header) (int, error) {
 // When permessage-deflate is negotiated and write compression is enabled, a
 // non-empty text/binary message is deflated (no context takeover) and emitted as
 // a single RSV1=1 frame (RFC 7692 §7.2.3.1); an empty message stays uncompressed.
+//
+// data is NEITHER modified NOR retained after WriteMessage returns: a client
+// masks a copy, never the caller's slice, and compression reads into conn-owned
+// scratch. The caller may reuse or mutate data immediately on return.
 func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 	op, err := dataOpcode(typ)
 	if err != nil {
@@ -77,7 +81,14 @@ func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 		data = comp
 		rsv1 = true
 	}
-	return c.writeDataFrameLocked(op, data, rsv1)
+	err = c.writeDataFrameLocked(op, data, rsv1)
+	if rsv1 {
+		// Release the per-message compression scratch if it grew oversized (M3):
+		// one large compressed message must not pin a big buffer for the conn's
+		// lifetime. A sub-threshold buffer is kept for allocation-free reuse.
+		c.writeCompBuf = shrinkPeak(c.writeCompBuf)
+	}
+	return err
 }
 
 // writeDataFrameLocked emits one complete (FIN) data frame carrying data with the
@@ -115,6 +126,10 @@ func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool) err
 // previous writer as a complete message. The message is fragmented at the write
 // buffer's payload capacity (WriteBufferSize), so an arbitrarily large message
 // streams out without being buffered whole.
+//
+// Bytes passed to the returned writer's Write are NEITHER modified NOR retained
+// after that Write call returns (a client masks a copy; compression copies into
+// conn-owned scratch), so the caller may reuse its buffer immediately.
 func (c *Conn) NextWriter(typ MessageType) (io.WriteCloser, error) {
 	op, err := dataOpcode(typ)
 	if err != nil {
@@ -148,9 +163,10 @@ func (c *Conn) NextWriter(typ MessageType) (io.WriteCloser, error) {
 	return &messageWriter{c: c, gen: c.writerGen}, nil
 }
 
-// Ping sends a ping control frame carrying data (≤125 bytes). Incoming pings are
-// answered automatically on the read path; this is for application-initiated
-// keepalives. Pongs from the peer are ignored.
+// Ping sends a ping control frame carrying data (≤125 bytes; longer data yields
+// ErrControlTooLong without sending). Incoming pings are answered automatically
+// on the read path; this is for application-initiated keepalives. Pongs from the
+// peer are ignored. data is neither modified nor retained after return.
 func (c *Conn) Ping(data []byte) error {
 	return c.writeControl(frame.OpPing, data)
 }
@@ -173,7 +189,12 @@ func (c *Conn) closeOpenWriterLocked() error {
 func (c *Conn) finishWriterLocked() error {
 	if c.writerCompress {
 		c.writerCompress = false
-		return c.flushCompressedMessageLocked()
+		err := c.flushCompressedMessageLocked()
+		// Release the message-body accumulation buffer if it grew oversized (M3):
+		// a streamed multi-MB compressed message must not pin its peak body buffer
+		// for the conn's lifetime. A sub-threshold buffer is kept for reuse.
+		c.writerCompBuf = shrinkPeak(c.writerCompBuf)
+		return err
 	}
 	return c.flushWriterFrameLocked(true)
 }
@@ -193,7 +214,10 @@ func (c *Conn) flushCompressedMessageLocked() error {
 	if err != nil {
 		return err
 	}
-	return c.writeDataFrameLocked(c.writerOp, comp, true)
+	werr := c.writeDataFrameLocked(c.writerOp, comp, true)
+	// Release the compression-output scratch if it grew oversized (M3).
+	c.writeCompBuf = shrinkPeak(c.writeCompBuf)
+	return werr
 }
 
 // flushWriterFrameLocked puts the staged writer payload on the wire as one
@@ -240,7 +264,8 @@ func (w *messageWriter) valid() bool {
 // exactly the payload capacity whenever the buffer fills with more to write
 // (RFC 6455 §5.4). The whole call runs under the write lock, so the staged bytes
 // and any fragment flushes are atomic against other writers; a control frame can
-// still interleave between separate Write calls.
+// still interleave between separate Write calls. p is neither modified nor
+// retained after Write returns, so the caller may reuse it immediately.
 func (w *messageWriter) Write(p []byte) (int, error) {
 	c := w.c
 	c.lock()
