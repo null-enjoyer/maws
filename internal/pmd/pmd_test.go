@@ -125,11 +125,18 @@ func TestCompressStripsSyncFlushTail(t *testing.T) {
 }
 
 func TestStrippedBodyExactlyFourBytesShorter(t *testing.T) {
-	// Cross-check against a hand-built flate sync flush: our stripped body must
-	// be exactly the flate Flush output minus the 4 trailing tail bytes.
+	// Cross-check against a hand-built sync flush from the SAME engine that backs
+	// defaultPool: our stripped body must be exactly that Flush output minus the 4
+	// trailing tail bytes. Driving the reference through defaultPool.f keeps the
+	// invariant engine-agnostic (it holds for klauspost, stdlib, or any factory)
+	// rather than pinning it to one flate implementation's exact bytes.
 	payload := []byte("exactly four fewer bytes than a raw sync flush")
 	var buf bytes.Buffer
-	fw, _ := flate.NewWriter(&buf, flate.DefaultCompression)
+	fw, err := defaultPool.f.NewFlateWriter(flate.DefaultCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fw.Reset(&buf)
 	if _, err := fw.Write(payload); err != nil {
 		t.Fatal(err)
 	}
@@ -138,11 +145,11 @@ func TestStrippedBodyExactlyFourBytesShorter(t *testing.T) {
 	}
 	raw := buf.Bytes()
 	if !bytes.HasSuffix(raw, deflateTail[:]) {
-		t.Fatalf("A3 violated: flate Flush output does not end with 00 00 FF FF: % x", raw)
+		t.Fatalf("A3 violated: engine Flush output does not end with 00 00 FF FF: % x", raw)
 	}
 	comp, _ := Compress(nil, payload, flate.DefaultCompression)
 	if !bytes.Equal(comp, raw[:len(raw)-4]) {
-		t.Fatalf("Compress body != flate Flush minus tail\n got: % x\nwant: % x", comp, raw[:len(raw)-4])
+		t.Fatalf("Compress body != engine Flush minus tail\n got: % x\nwant: % x", comp, raw[:len(raw)-4])
 	}
 }
 

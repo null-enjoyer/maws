@@ -99,6 +99,11 @@ func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 		return err
 	}
 	rsv1 := false
+	// The scatter-gather decision keys on the UNCOMPRESSED length: a big message
+	// whose deflated body happens to land below writevThreshold (e.g. 64 KiB → ~22
+	// KiB) is still "large" and should skip the framing copy. Captured before data
+	// is reassigned to the compressed slice below.
+	rawLen := len(data)
 	if c.shouldCompressData(op, len(data)) {
 		comp, cerr := c.compress(data)
 		if cerr != nil {
@@ -107,7 +112,7 @@ func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 		data = comp
 		rsv1 = true
 	}
-	err = c.writeDataFrameLocked(op, data, rsv1)
+	err = c.writeDataFrameLocked(op, data, rsv1, rawLen)
 	if rsv1 {
 		// Release the per-message compression scratch if it grew oversized (M3):
 		// one large compressed message must not pin a big buffer for the conn's
@@ -122,7 +127,14 @@ func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 // front of the payload) in one transport write — no fragmentation regardless of
 // size. A server does not mask; a client masks a copy in the pooled buffer, never
 // the caller's slice. Callers hold mu.
-func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool) error {
+//
+// rawLen is the UNCOMPRESSED payload length and drives the scatter-gather choice
+// (== len(data) for an uncompressed frame; the pre-deflate body length for an
+// RSV1 frame). Keying on it means a large compressed message whose deflated body
+// dips below writevThreshold still takes the zero-copy writeFrame path, skipping
+// the second copy of the already-staged compressed bytes (they live in the stable
+// conn-owned writeCompBuf, valid until the next compress() under mu).
+func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool, rawLen int) error {
 	if err := c.checkWritable(); err != nil {
 		return err
 	}
@@ -132,16 +144,19 @@ func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool) err
 		h.MaskKey = c.newMaskKey()
 	}
 
-	// Zero-copy server framing (Item 5): a server data frame at or above the writev
-	// threshold is emitted as [header][payload] via the engine's scatter-gather
-	// writeFrame, skipping the framing buffer entirely — no reassembly→framing copy
-	// of the payload, no fresh >1 MiB framing allocation. A server never masks, so
-	// data is only READ here and is neither modified nor retained (any partial-write
-	// tail is COPIED into the engine queue). Only the Engine's engineNetConn
-	// implements frameWriter; every other conn (the blocking real net.Conn, the
-	// non-Linux fallback, the alloc-test in-memory conn) falls through to the proven
-	// pooled single-buffer path, keeping those byte-identical.
-	if c.isServer && len(data) >= writevThreshold {
+	// Zero-copy server framing (Item 5): a server data frame whose UNCOMPRESSED body
+	// is at or above the writev threshold is emitted as [header][payload] via the
+	// engine's scatter-gather writeFrame, skipping the framing buffer entirely — no
+	// reassembly→framing copy of the payload, no fresh >1 MiB framing allocation. For
+	// a compressed (RSV1) frame this also drops the SECOND copy of the deflated body:
+	// it already sits in the stable conn-owned writeCompBuf, so writeFrame reads it
+	// directly instead of pool.Get+copy. A server never masks, so data is only READ
+	// here and is neither modified nor retained (any partial-write tail is COPIED into
+	// the engine queue, so the next compress() reusing writeCompBuf is safe). Only the
+	// Engine's engineNetConn implements frameWriter; every other conn (the blocking
+	// real net.Conn, the non-Linux fallback, the alloc-test in-memory conn) falls
+	// through to the proven pooled single-buffer path, keeping those byte-identical.
+	if c.isServer && rawLen >= writevThreshold {
 		if fw, ok := c.conn.(frameWriter); ok {
 			// Encode the header into the per-conn wscratch (held under mu, idle on this
 			// path since wscratch only frames sub-threshold payloads). wscratch is a
@@ -273,13 +288,13 @@ func (c *Conn) finishWriterLocked() error {
 func (c *Conn) flushCompressedMessageLocked() error {
 	body := c.writerCompBuf
 	if len(body) == 0 {
-		return c.writeDataFrameLocked(c.writerOp, nil, false)
+		return c.writeDataFrameLocked(c.writerOp, nil, false, 0)
 	}
 	comp, err := c.compress(body)
 	if err != nil {
 		return err
 	}
-	werr := c.writeDataFrameLocked(c.writerOp, comp, true)
+	werr := c.writeDataFrameLocked(c.writerOp, comp, true, len(body))
 	// Release the compression-output scratch if it grew oversized (M3).
 	c.writeCompBuf = shrinkPeak(c.writeCompBuf)
 	return werr
