@@ -88,14 +88,22 @@ type EngineOptions struct {
 	// fallback, where a blocking socket write applies natural backpressure instead.
 	WriteQueueLimit int
 
-	// SpinBudget tunes the shard loop's adaptive busy-poll (Linux epoll runtime
-	// only). After handling readiness events the loop polls epoll non-blocking up
-	// to this many empty times before parking in a blocking wait — keeping the
-	// loop goroutine's P hot across a message's brief multi-segment arrival window,
-	// which cuts per-wakeup scheduler latency on latency-bound small/mid-size echo.
-	// It is ADAPTIVE: the budget only refills on real work, so an idle connection
-	// (and a wholly idle server / 1M idle conns) parks with no steady CPU burn.
-	// 0 selects a default tuned for low latency; a NEGATIVE value disables the spin
-	// (the M parks immediately, minimizing CPU at the cost of higher wakeup latency).
+	// SpinBudget tunes the shard loop's busy-poll window (Linux epoll runtime only).
+	// On waking from a park with work the loop polls epoll non-blocking for up to
+	// this many iterations before parking again, keeping the loop goroutine's P hot
+	// across a message's brief multi-segment arrival window — this cuts per-wakeup
+	// scheduler latency and materially improves latency-bound small/mid-size echo
+	// (e.g. 64 KiB) throughput and tail latency.
+	//
+	// Tradeoff (read before changing the default): a WHOLLY IDLE connection/server
+	// parks immediately (no window opens), so the 1M-idle-conn efficiency is intact.
+	// But under SUSTAINED traffic this spends CPU for latency — a busy shard spins
+	// through inter-event gaps and can hold a meaningful fraction of a core. The cost
+	// is BOUNDED (≤ budget polls per park; mid-window work does not re-extend it, so
+	// it cannot be pinned at 100% or weaponized) but it is not free.
+	//
+	// 0 selects a low-latency default (defaultSpinBudget); a NEGATIVE value disables
+	// the busy-poll (park immediately — lowest CPU, highest wakeup latency). Set it
+	// negative for latency-insensitive or strictly CPU-frugal deployments.
 	SpinBudget int
 }

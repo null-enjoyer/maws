@@ -592,19 +592,25 @@ const presizeCap = 64 << 10
 // small-message path stays allocation-free; only an oversized buffer is dropped.
 const peakBufThreshold = 64 << 10
 
-// compressedPeakBufThreshold is the (higher) retention bound for the
-// permessage-deflate accumulation/output buffers (compBuf, inflated). A 64 KiB
-// message that is INCOMPRESSIBLE (e.g. random) deflates to slightly MORE than
-// 64 KiB, so the plain peakBufThreshold would release these buffers after every
-// message and force a fresh grow+copy on the next one — measured as ~1.4s of
-// runtime.growslice memmove on the 64 KiB random/deflate echo, the dominant gap
-// vs gws. Retaining up to this bound keeps the steady-state compressed path
-// realloc-free. Idle connections never allocate these buffers (no traffic ⇒ no
-// compression), so the idle-memory DoS surface is UNCHANGED; only the ceiling for
-// a connection actively running ≥64 KiB compressed messages rises to this value.
-// Buffers larger than this (a genuinely large compressed/inflated body) are still
-// released, preserving the M3 bound for the large-message case.
-const compressedPeakBufThreshold = 256 << 10
+// compressedPeakBufThreshold is the (higher) retention bound for the COMPRESSED
+// permessage-deflate accumulation buffer (compBuf). A 64 KiB message that is
+// INCOMPRESSIBLE (e.g. random) deflates to slightly MORE than 64 KiB, so compBuf
+// grows (via append) to the ~80 KiB size class — just over peakBufThreshold — and
+// the plain shrinkPeak would release it after every message and force a fresh
+// grow+copy on the next (measured as ~1.4s of runtime.growslice memmove on the
+// 64 KiB random/deflate echo, the dominant gap vs gws). 128 KiB retains it while
+// staying as close as practical to the 64 KiB M3 bound. Buffers larger than this
+// (a genuinely large compressed body) are still released.
+//
+// HONEST M3 NOTE: this is NOT free for the idle-memory budget. A connection that
+// processes one >64 KiB compressed message and then goes idle now pins its compBuf
+// at up to this bound (128 KiB) instead of releasing it — i.e. the
+// compressed-then-idle ceiling rises from 64 KiB to 128 KiB per such buffer. A
+// connection that never compressed pins nothing (compBuf stays nil). The
+// DECOMPRESSED output (inflated) is NOT retained here: a 64 KiB body inflates to
+// exactly 65536, already kept by the plain 64 KiB shrinkPeak, so inflated needs no
+// raised bound.
+const compressedPeakBufThreshold = 128 << 10
 
 // shrinkPeak returns b reset to length 0 for reuse, except when its capacity
 // exceeds peakBufThreshold, in which case it returns nil so the large backing
@@ -634,8 +640,8 @@ func (p *Parser) endMessage() {
 	p.canAlias = false
 	p.msgCount = 0
 	p.msgBuf = shrinkPeak(p.msgBuf)
-	p.compBuf = shrinkPeakComp(p.compBuf)
-	p.inflated = shrinkPeakComp(p.inflated)
+	p.compBuf = shrinkPeakComp(p.compBuf) // compressed input: ~80KiB for incompressible 64KiB
+	p.inflated = shrinkPeak(p.inflated)   // decompressed output: ≤64KiB for a 64KiB body, plain bound suffices
 }
 
 // protoErr builds a 1002 framing-violation error.

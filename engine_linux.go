@@ -389,32 +389,33 @@ func (s *shard) runTasks() {
 	}
 }
 
-// loopSpinBudget bounds an adaptive busy-poll on the shard loop: after handling
-// readiness events the loop polls epoll non-blocking (timeout 0) up to this many
-// EMPTY times before parking in a blocking epoll_wait(-1). It keeps the loop
-// goroutine's P hot across the brief multi-segment arrival window of a single
-// message, eliminating the park → kernel-wake → P-reacquire scheduler round-trip
-// (~tens of µs) that a blocking park pays on EVERY readiness transition. That
-// per-wakeup cost is what made the latency-bound mid-size (e.g. 64 KiB) echo
-// round-trip trail a goroutine-per-conn design, whose runtime already keeps Ps
-// hot-spinning in findRunnable.
+// defaultSpinBudget bounds the shard loop's busy-poll window: after WAKING FROM A
+// PARK with work, the loop polls epoll non-blocking (timeout 0) for up to this
+// many iterations before parking again in a blocking epoll_wait(-1). It keeps the
+// loop goroutine's P hot across a single message's brief multi-segment arrival
+// window, eliminating the park → kernel-wake → P-reacquire scheduler round-trip
+// (~tens of µs) a blocking park pays on every readiness transition — the per-wakeup
+// cost that made the latency-bound mid-size (e.g. 64 KiB) echo round-trip trail a
+// goroutine-per-conn design, whose runtime already keeps Ps hot-spinning.
 //
-// It is ADAPTIVE, so the engine's idle-efficiency / 1M-idle-conn design is
-// preserved: the budget is replenished ONLY when a poll returns real work, so a
-// connection's ~tens-of-µs active burst spins, but the ~ms idle gap between
-// messages — and a wholly idle server — winds the budget down to 0 and PARKS, with
-// no steady CPU burn.
-//
-// EngineOptions.SpinBudget selects the per-engine value (0 => this default,
-// negative => disabled). 128 empty non-blocking polls is ~0.2-0.3ms of hot window
-// — enough to absorb a single message's multi-segment arrival on loopback/LAN
-// without spinning into the inter-message idle gap.
+// COST MODEL (honest): the window is opened only by a park→work transition and
+// counts DOWN on every non-blocking poll thereafter (work or empty), so the loop
+// ALWAYS re-parks within `budget` polls. A WHOLLY IDLE connection / server parks
+// immediately (no window is ever opened) — the 1M-idle-conn efficiency is intact.
+// But under SUSTAINED traffic this trades CPU for latency: a shard with a steady
+// flow re-opens its window on each park and spins through the inter-event gaps, so
+// it can hold a meaningful fraction of a core. This is bounded (≤ budget polls per
+// park, and it cannot be pinned at 100% or weaponized by a timed low-rate stream,
+// because the window is NOT re-extended by mid-window work), but it is NOT free.
+// Latency-insensitive / CPU-frugal deployments should set EngineOptions.SpinBudget
+// negative to disable it. 128 polls ≈ 0.2-0.3ms — enough for one message's
+// multi-segment arrival on loopback/LAN without spinning deep into an idle gap.
 const defaultSpinBudget = 128
 
 // loop is the shard's event loop: poll EpollWait (parked when idle, briefly
-// busy-polling after work — see EngineOptions.SpinBudget), drain the task queue,
-// then dispatch each readiness event. It exits on graceful shutdown or a fatal
-// poller error, tearing down all remaining connections first.
+// busy-polling after a park delivers work — see EngineOptions.SpinBudget), drain
+// the task queue, then dispatch each readiness event. It exits on graceful
+// shutdown or a fatal poller error, tearing down all remaining connections first.
 func (s *shard) loop() {
 	defer close(s.done)
 	budget := s.e.spinBudget
@@ -435,13 +436,15 @@ func (s *shard) loop() {
 			s.shutdownConns()
 			return
 		}
-		if n == 0 {
-			if timeout == 0 {
-				spin-- // empty non-blocking poll: wind the spin window down toward parking.
-			}
-			continue
+		// Open a hot window ONLY on a park→work transition; once spinning, count the
+		// window DOWN on every poll (work or empty) so it ALWAYS re-parks within
+		// `budget` polls. Mid-window work does NOT re-extend it — that bounds the
+		// busy-poll (a steady or adversarially-timed stream can't pin it at 100%).
+		if timeout == 0 {
+			spin--
+		} else if n > 0 {
+			spin = budget
 		}
-		spin = budget // got work: stay hot through the imminent trailing segments.
 		for i := 0; i < n; i++ {
 			s.handleReady(s.ready[i])
 		}
