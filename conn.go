@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/nickeodash/maws/internal/frame"
@@ -52,11 +53,14 @@ type Conn struct {
 	// read side); see Upgrade.
 	br *bufio.Reader
 
-	// mu is the write lock: a 1-slot channel held for the full duration of every
-	// write method so concurrent writers serialize at whole-message granularity
-	// and a control frame can only slot in BETWEEN data fragments (RFC 6455
-	// §5.4), never tear one. All write-side state below is guarded by it.
-	mu chan struct{}
+	// mu is the write lock, held for the full duration of every write method so
+	// concurrent writers serialize at whole-message granularity and a control
+	// frame can only slot in BETWEEN data fragments (RFC 6455 §5.4), never tear
+	// one. All write-side state below is guarded by it. A sync.Mutex (not a
+	// channel) because no caller needs a timed/try acquire — and profiling showed
+	// a 1-slot channel's chansend/chanrecv dominate small-message write CPU,
+	// whereas an uncontended sync.Mutex.Lock is a single atomic CAS.
+	mu sync.Mutex
 
 	writeErr  error // sticky first write failure; all later writes return it
 	closeSent bool  // a Close frame has been written (idempotent close, §5.5.1)
@@ -150,7 +154,6 @@ func newConn(nc net.Conn, br *bufio.Reader, isServer bool, opts connOpts) *Conn 
 		isServer:        isServer,
 		subprotocol:     opts.subprotocol,
 		br:              br,
-		mu:              make(chan struct{}, 1),
 		writeBufferSize: wbs,
 		readLimit:       opts.maxMessageSize,
 	}
@@ -218,10 +221,10 @@ func (c *Conn) Close(code StatusCode, reason string) error {
 func (c *Conn) CloseNow() error { return c.conn.Close() }
 
 // lock acquires the write lock, blocking until it is free.
-func (c *Conn) lock() { c.mu <- struct{}{} }
+func (c *Conn) lock() { c.mu.Lock() }
 
 // unlock releases the write lock.
-func (c *Conn) unlock() { <-c.mu }
+func (c *Conn) unlock() { c.mu.Unlock() }
 
 // checkWritable reports the sticky write error, or errCloseSent once a Close
 // frame has gone out. Callers must hold mu.
