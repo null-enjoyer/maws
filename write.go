@@ -18,6 +18,14 @@ var (
 	errWriteClosed = errors.New("ws: writer closed")
 )
 
+// smallFrameWritevThreshold is the payload ceiling (the future writev payload
+// threshold, 32 KiB) under which a data frame may be framed through the per-conn
+// wscratch buffer instead of a pooled buffer. The wscratch path is additionally
+// gated on MaxHeaderSize+len(data) fitting wscratch, so in practice only payloads
+// far below this bound use it; the constant keeps the boundary explicit and in
+// step with the planned scatter-gather write path.
+const smallFrameWritevThreshold = 32 << 10
+
 // dataOpcode maps a public message type to its wire opcode. Only the two data
 // opcodes are writable; ping/pong/close are sent internally (auto-pong, Ping,
 // Close), never through WriteMessage/NextWriter.
@@ -100,9 +108,19 @@ func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool) err
 	if err := c.checkWritable(); err != nil {
 		return err
 	}
-	bufp := pool.Get(frame.MaxHeaderSize + len(data))
-	defer pool.Put(bufp)
-	buf := *bufp
+	// Small-frame fast path: a tiny message frames into the per-conn wscratch
+	// buffer, skipping the sync.Pool Get/Put pair (a pure CPU win — the pool is
+	// already 0-alloc). The < smallFrameWritevThreshold guard keeps the boundary
+	// aligned with the planned writev path; combined with len(wscratch) it is only
+	// reachable for payloads that fit MaxHeaderSize+len(data) in wscratch.
+	var buf []byte
+	if need := frame.MaxHeaderSize + len(data); need <= len(c.wscratch) && len(data) < smallFrameWritevThreshold {
+		buf = c.wscratch[:]
+	} else {
+		bufp := pool.Get(need)
+		defer pool.Put(bufp)
+		buf = *bufp
+	}
 
 	h := frame.Header{FIN: true, RSV1: rsv1, Opcode: op, Length: int64(len(data))}
 	if !c.isServer {

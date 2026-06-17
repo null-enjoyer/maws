@@ -228,6 +228,16 @@ func (p *Parser) beginFrame() error {
 		// the input (no reassembly copy). Multi-frame (FIN=0) or compressed
 		// messages cannot.
 		p.canAlias = h.FIN && !p.compressed
+		// Single complete uncompressed data frame: pre-reserve the reassembly
+		// buffer ONCE from the declared length, bounded by presizeCap so a hostile
+		// 14-byte header cannot force a huge up-front alloc (the rest is committed
+		// geometrically as bytes arrive). Only when the existing buffer is too small,
+		// so the steady-state small path never reallocates. The zero-copy alias fast
+		// path still applies (this leaves len==0), so a frame whose whole payload
+		// arrives in one chunk pays nothing; only a chunked single frame uses it.
+		if p.canAlias && int64(cap(p.msgBuf)) < h.Length && h.Length <= presizeCap {
+			p.msgBuf = make([]byte, 0, h.Length)
+		}
 	}
 	if p.cfg.ReadLimit > 0 && p.msgCount > p.cfg.ReadLimit {
 		return &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
@@ -302,7 +312,34 @@ func (p *Parser) consumeData(src []byte, avail int64, sink Sink) (int, error) {
 	// Buffered path: reassemble into msgBuf (no further aliasing for this message).
 	p.canAlias = false
 	start := len(p.msgBuf)
-	p.msgBuf = append(p.msgBuf, src[:int(take)]...)
+	need := start + int(take)
+	if need > cap(p.msgBuf) {
+		// Geometric growth (factor 8, floor 512) so reassembly is amortized O(n).
+		newcap := cap(p.msgBuf) * 8
+		if newcap < 512 {
+			newcap = 512
+		}
+		// On the FINAL frame (FIN), p.remaining is the message's true remaining, so
+		// clamp the geometric step DOWN to the exact end (start+remaining): the
+		// declared length only ever LOWERS the ceiling, never raises it, so a single
+		// large frame is sized exactly and a hostile claim cannot inflate it. For a
+		// NON-FIN fragment p.remaining is only this fragment's tail; clamping to it
+		// would defeat geometric growth (a realloc+copy per fragment -> O(n^2) over a
+		// many-fragment message), so the geometric step stands.
+		if p.fin {
+			if bound := start + int(p.remaining); bound < newcap {
+				newcap = bound
+			}
+		}
+		if newcap < need {
+			newcap = need
+		}
+		grown := make([]byte, start, newcap)
+		copy(grown, p.msgBuf)
+		p.msgBuf = grown
+	}
+	p.msgBuf = p.msgBuf[:need]
+	copy(p.msgBuf[start:], src[:int(take)])
 	if p.masked {
 		p.maskPos = frame.Mask(p.maskKey, p.maskPos, p.msgBuf[start:])
 	}
@@ -425,6 +462,13 @@ func (p *Parser) endFrame() {
 	p.hdrLen = 0
 	p.hdrNeed = 0
 }
+
+// presizeCap bounds how much of a single uncompressed data frame's DECLARED
+// length beginFrame pre-reserves for the reassembly buffer (mirroring read.go's
+// maxReadAheadAlloc): a 14-byte header can claim up to 2^63-1 payload bytes, so
+// the claim is trusted only up to this cap; everything past it is committed
+// geometrically as bytes actually arrive (consumeData).
+const presizeCap = 64 << 10
 
 // peakBufThreshold is the capacity above which a reassembly/compression buffer is
 // RELEASED (rather than retained at len 0) once its message has been delivered

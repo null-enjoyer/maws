@@ -206,11 +206,14 @@ func (e *Engine) register(netConn net.Conn, br *bufio.Reader, subprotocol string
 
 	s := e.shards[fd%e.nShards]
 	ec := &engineConn{
-		fd:         fd,
-		shard:      s,
-		remoteAddr: raddr,
-		localAddr:  laddr,
-		wqLimit:    e.wqLimit,
+		fd:           fd,
+		shard:        s,
+		handler:      e.handler,
+		openHandler:  e.openHandler,
+		closeHandler: e.closeHandler,
+		remoteAddr:   raddr,
+		localAddr:    laddr,
+		wqLimit:      e.wqLimit,
 		parser: proto.NewParser(proto.Config{
 			IsServer:  true,
 			Deflate:   compressed,
@@ -275,9 +278,16 @@ type shard struct {
 	e      *Engine
 	poller *epoll.Poller
 
-	// conns maps fd -> connection. Owned by the loop goroutine ONLY (single
-	// writer); every lookup nil-checks for a stale/reused fd.
-	conns map[int]*engineConn
+	// nShards is e.nShards cached for the hot fd->slot index math (fd / nShards).
+	nShards int
+
+	// conns indexes fd -> connection by the DENSE per-shard slot fd/nShards: a
+	// shard owns exactly the fds where fd%nShards == its index, so fd/nShards is a
+	// gap-free index into this slice (keeping it ~bytes-per-live-conn, not
+	// ~max-fd). Owned by the loop goroutine ONLY (single writer); the slice grows
+	// in registerConn and a torn-down slot is nil'd in teardown. Every lookup
+	// bounds-checks and nil-checks for a stale/reused fd.
+	conns []*engineConn
 
 	// readBuf is the shared per-shard read buffer; ready is the reusable
 	// EpollWait result slice. Both touched only by the loop goroutine.
@@ -298,7 +308,8 @@ func newShard(e *Engine, p *epoll.Poller) *shard {
 	return &shard{
 		e:       e,
 		poller:  p,
-		conns:   make(map[int]*engineConn),
+		nShards: e.nShards,
+		conns:   make([]*engineConn, 0, 64),
 		readBuf: make([]byte, engineReadBufSize),
 		ready:   make([]epoll.Ready, engineReadyCap),
 		done:    make(chan struct{}),
@@ -308,6 +319,34 @@ func newShard(e *Engine, p *epoll.Poller) *shard {
 // stopNow closes a shard's poller without ever having started its loop (used to
 // unwind a partially-constructed Engine on NewEngine failure).
 func (s *shard) stopNow() { _ = s.poller.Close() }
+
+// setConn installs ec at its dense slot (ec.fd / nShards), growing the registry
+// slice (geometric, so registration stays amortized O(1)) when the slot is past
+// the current length. Loop-goroutine only (single writer).
+func (s *shard) setConn(ec *engineConn) {
+	idx := ec.fd / s.nShards
+	if idx >= len(s.conns) {
+		newLen := idx + 1
+		if grown := 2 * len(s.conns); grown > newLen {
+			newLen = grown
+		}
+		next := make([]*engineConn, newLen)
+		copy(next, s.conns)
+		s.conns = next
+	}
+	s.conns[idx] = ec
+}
+
+// connFor returns the connection registered at fd's dense slot, or nil if the
+// slot is out of range or empty (a stale/reused/never-ours fd). Loop-goroutine
+// only.
+func (s *shard) connFor(fd int) *engineConn {
+	idx := fd / s.nShards
+	if idx < 0 || idx >= len(s.conns) {
+		return nil
+	}
+	return s.conns[idx]
+}
 
 // enqueue schedules f to run on the loop goroutine and wakes the loop.
 func (s *shard) enqueue(f func()) {
@@ -368,7 +407,7 @@ func (s *shard) registerConn(ec *engineConn, pipelined []byte) {
 		_ = syscall.Close(ec.fd)
 		return
 	}
-	s.conns[ec.fd] = ec
+	s.setConn(ec)
 	atomic.AddInt64(&s.count, 1)
 	// HandleOpen and the pipelined-bytes feed run application/parser code (an
 	// OpenHandler callback, and — via the Sink — Handle / control replies). A
@@ -379,8 +418,8 @@ func (s *shard) registerConn(ec *engineConn, pipelined []byte) {
 			s.teardown(ec, fmt.Errorf("ws: handler panic: %v", r))
 		}
 	}()
-	if s.e.openHandler != nil {
-		s.e.openHandler.HandleOpen(ec.conn)
+	if ec.openHandler != nil {
+		ec.openHandler.HandleOpen(ec.conn)
 	}
 	if len(pipelined) > 0 {
 		s.feed(ec, pipelined)
@@ -393,7 +432,7 @@ func (s *shard) registerConn(ec *engineConn, pipelined []byte) {
 // observes EOF/errors and tears the connection down. Every lookup nil-checks for
 // a stale/reused fd.
 func (s *shard) handleReady(r epoll.Ready) {
-	ec := s.conns[r.FD]
+	ec := s.connFor(r.FD)
 	if ec == nil {
 		return // stale/reused fd: already torn down, or never ours.
 	}
@@ -454,6 +493,15 @@ func (s *shard) onReadable(ec *engineConn) {
 		}
 		s.feed(ec, s.readBuf[:n])
 		if ec.tornDown.Load() {
+			return
+		}
+		if n < len(s.readBuf) {
+			// Short read => the socket's receive buffer is drained, so the usual
+			// extra confirmation read (which would just return EAGAIN) is skipped.
+			// Safe because epoll is LEVEL-triggered (internal/epoll never sets
+			// EPOLLET): any bytes that arrive later re-fire on the next EpollWait. A
+			// FULL-buffer read keeps looping below to greedily drain a large burst /
+			// pipelined frames in one wakeup.
 			return
 		}
 		// If feed entered the lingering state, subsequent iterations discard.
@@ -563,18 +611,20 @@ func (s *shard) teardown(ec *engineConn, cause error) {
 	if !ec.tornDown.CompareAndSwap(false, true) {
 		return
 	}
-	delete(s.conns, ec.fd)
+	if idx := ec.fd / s.nShards; idx >= 0 && idx < len(s.conns) {
+		s.conns[idx] = nil
+	}
 	ec.wmu.Lock()
 	ec.closed = true
 	_ = s.poller.Del(ec.fd)
 	_ = syscall.Close(ec.fd)
 	ec.wmu.Unlock()
 	atomic.AddInt64(&s.count, -1)
-	if s.e.closeHandler != nil {
+	if ec.closeHandler != nil {
 		if ec.closeCause != nil {
 			cause = ec.closeCause
 		}
-		s.e.closeHandler.HandleClose(ec.conn, cause)
+		ec.closeHandler.HandleClose(ec.conn, cause)
 	}
 }
 
@@ -583,6 +633,9 @@ func (s *shard) teardown(ec *engineConn, cause error) {
 // permits.
 func (s *shard) shutdownConns() {
 	for _, ec := range s.conns {
+		if ec == nil {
+			continue
+		}
 		s.teardown(ec, errEngineShutdown)
 	}
 }
@@ -596,6 +649,14 @@ type engineConn struct {
 	conn  *Conn
 	// parser is loop-owned (single-goroutine push parse).
 	parser *proto.Parser
+
+	// Resolved handlers cached at registration so the per-message dispatch and
+	// the open/close callbacks reach the application directly (ec.handler.Handle)
+	// instead of chasing ec.shard.e.* pointer hops on every event. openHandler /
+	// closeHandler are nil when the Handler does not implement that interface.
+	handler      Handler
+	openHandler  OpenHandler
+	closeHandler CloseHandler
 
 	remoteAddr net.Addr
 	localAddr  net.Addr
@@ -636,7 +697,7 @@ func (ec *engineConn) Message(typ proto.MessageType, data []byte) error {
 		// rather than silently mis-delivering a future opcode as Text (L9).
 		return fmt.Errorf("ws: internal error: unknown proto message type %d", typ)
 	}
-	return ec.shard.e.handler.Handle(ec.conn, mt, data)
+	return ec.handler.Handle(ec.conn, mt, data)
 }
 
 // Control (proto.Sink) replies to a ping with a pong echoing the payload (routed
