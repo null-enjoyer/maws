@@ -142,7 +142,9 @@ another goroutine (cross-goroutine writes are safe).
   (`internal/proto`) over an epoll loop (`internal/epoll`, stdlib-only). A differential test pins the
   two paths to identical behavior; see `.spec/maws/arch.md` for the full decision record.
 - **Single-buffer, single-syscall framing**; in-place masking; power-of-two size-class buffer pool
-  (`internal/pool`).
+  (`internal/pool`), plus a **bounded shared big-buffer free-list** (`bigpool.go`) that recycles
+  multi-hundred-MiB reassembly buffers across messages (surviving the inter-message GC, unlike
+  `sync.Pool`) under a fixed retained budget independent of connection count.
 - **No `golang.org/x/sys`** — epoll uses the stdlib `syscall` package, so the module stays
   dependency-free.
 
