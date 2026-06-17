@@ -78,7 +78,15 @@ const defaultWriteQueueLimitFloor = 4 << 20
 // the shard, since the loop is single-threaded). Single-frame uncompressed
 // messages are delivered to Handle by aliasing this buffer, valid only for the
 // duration of the synchronous, inline Handle call.
-const engineReadBufSize = 32 << 10
+//
+// It is per-SHARD, not per-connection, so its size is independent of the
+// connection count (≈ this × NumCPU total, a few MiB — the 1M-idle-conn memory
+// goal is unaffected). At 256 KiB it amortizes the read syscall over a large
+// burst: the kernel coalesces a peer's many small frames in its receive buffer,
+// so one read drains up to 256 KiB of pipelined frames instead of looping per
+// 32 KiB — a measured +20–30% on the 64–128 KiB echo path and a few percent at
+// 128 MiB, with no regression on tiny messages (which short-read and return).
+const engineReadBufSize = 256 << 10
 
 // engineReadyCap is the per-shard EpollWait result capacity. The poller grows
 // its kernel-facing buffer to match and then reuses it (no per-Wait alloc).
