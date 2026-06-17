@@ -54,10 +54,12 @@ type HandshakeError struct{ Reason string }
 
 func (e *HandshakeError) Error() string { return "ws: " + e.Reason }
 
-// reject writes an HTTP error response and returns the matching HandshakeError.
-func reject(w http.ResponseWriter, status int, reason string) (*Conn, error) {
+// rejectErr writes an HTTP error response and returns the matching
+// HandshakeError in handshake's 5-value form (raw conn, reader, subprotocol,
+// compression, error).
+func rejectErr(w http.ResponseWriter, status int, reason string) (net.Conn, *bufio.Reader, string, bool, error) {
 	http.Error(w, http.StatusText(status), status)
-	return nil, &HandshakeError{Reason: reason}
+	return nil, nil, "", false, &HandshakeError{Reason: reason}
 }
 
 // Upgrade performs the RFC 6455 §4.2 server handshake: it validates the request,
@@ -67,29 +69,71 @@ func reject(w http.ResponseWriter, status int, reason string) (*Conn, error) {
 //
 // The hijacked bufio.Reader is reused as the connection's read buffer so any
 // bytes a client pipelined immediately after the handshake are not lost.
+//
+// It is a thin wrapper over handshake (shared with the epoll Engine): handshake
+// validates, negotiates, hijacks, and writes the 101; Upgrade then applies the
+// ReadBufferSize policy and constructs the blocking *Conn.
 func (u *Upgrader) Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error) {
+	netConn, br, subprotocol, compressed, err := u.handshake(w, r)
+	if err != nil {
+		return nil, err
+	}
+
+	// Reuse the hijacked reader so any pipelined post-handshake bytes (already
+	// buffered by net/http) reach the read side. When a custom ReadBufferSize is
+	// requested, carry those buffered bytes into a new reader via prefixConn.
+	connForWS := netConn
+	if u.ReadBufferSize > 0 {
+		if n := br.Buffered(); n > 0 {
+			buffered, _ := br.Peek(n) // cannot fail for n == Buffered()
+			connForWS = &prefixConn{Conn: netConn, prefix: append([]byte(nil), buffered...)}
+		}
+		br = bufio.NewReaderSize(connForWS, u.ReadBufferSize)
+	}
+
+	return newConn(connForWS, br, true, connOpts{
+		subprotocol:     subprotocol,
+		writeBufferSize: u.WriteBufferSize,
+		maxMessageSize:  u.maxMessageSize(),
+		compression:     compressed,
+	}), nil
+}
+
+// handshake runs the RFC 6455 §4.2 server handshake up to and including the 101
+// response: it validates the request, checks the origin, negotiates a
+// subprotocol and permessage-deflate, hijacks the connection, and writes the 101.
+// It does NOT construct a *Conn, so both the blocking Upgrade and the event-driven
+// Engine drive the same handshake policy and then build their own connection
+// wrapper over the returned raw transport.
+//
+// On success it returns the raw hijacked transport, the hijacked bufio.Reader
+// (whose Buffered bytes are any frames the client pipelined past the handshake),
+// the negotiated subprotocol, and whether permessage-deflate was accepted. On
+// rejection it writes the HTTP error response and returns a *HandshakeError (or a
+// transport error if the 101 write itself fails).
+func (u *Upgrader) handshake(w http.ResponseWriter, r *http.Request) (net.Conn, *bufio.Reader, string, bool, error) {
 	// Validation order per RFC 6455 §4.2.1: method, Connection token, Upgrade
 	// token, version, origin, key, hijackability.
 	if r.Method != http.MethodGet {
-		return reject(w, http.StatusMethodNotAllowed, "request method is not GET")
+		return rejectErr(w, http.StatusMethodNotAllowed, "request method is not GET")
 	}
 	if !httphead.TokenListContains(r.Header["Connection"], "upgrade") {
-		return reject(w, http.StatusBadRequest, "'Connection' header missing 'upgrade' token")
+		return rejectErr(w, http.StatusBadRequest, "'Connection' header missing 'upgrade' token")
 	}
 	if !httphead.TokenListContains(r.Header["Upgrade"], "websocket") {
-		return reject(w, http.StatusBadRequest, "'Upgrade' header missing 'websocket' token")
+		return rejectErr(w, http.StatusBadRequest, "'Upgrade' header missing 'websocket' token")
 	}
 	if !httphead.TokenListContains(r.Header["Sec-Websocket-Version"], "13") {
 		// Advertise the supported version on a mismatch (RFC 6455 §4.4).
 		w.Header().Set("Sec-WebSocket-Version", "13")
-		return reject(w, http.StatusBadRequest, "unsupported Sec-WebSocket-Version (need 13)")
+		return rejectErr(w, http.StatusBadRequest, "unsupported Sec-WebSocket-Version (need 13)")
 	}
 	if !u.originAllowed(r) {
-		return reject(w, http.StatusForbidden, "request origin not allowed")
+		return rejectErr(w, http.StatusForbidden, "request origin not allowed")
 	}
 	challengeKey := r.Header.Get("Sec-Websocket-Key")
 	if !httphead.IsValidKey(challengeKey) {
-		return reject(w, http.StatusBadRequest, "invalid or missing Sec-WebSocket-Key")
+		return rejectErr(w, http.StatusBadRequest, "invalid or missing Sec-WebSocket-Key")
 	}
 
 	subprotocol := ""
@@ -113,24 +157,11 @@ func (u *Upgrader) Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error
 
 	hj, ok := w.(http.Hijacker)
 	if !ok {
-		return reject(w, http.StatusInternalServerError, "response does not support hijacking")
+		return rejectErr(w, http.StatusInternalServerError, "response does not support hijacking")
 	}
 	netConn, brw, err := hj.Hijack()
 	if err != nil {
-		return reject(w, http.StatusInternalServerError, err.Error())
-	}
-
-	// Reuse the hijacked reader so any pipelined post-handshake bytes (already
-	// buffered by net/http) reach the read side. When a custom ReadBufferSize is
-	// requested, carry those buffered bytes into a new reader via prefixConn.
-	connForWS := netConn
-	br := brw.Reader
-	if u.ReadBufferSize > 0 {
-		if n := br.Buffered(); n > 0 {
-			buffered, _ := br.Peek(n) // cannot fail for n == Buffered()
-			connForWS = &prefixConn{Conn: netConn, prefix: append([]byte(nil), buffered...)}
-		}
-		br = bufio.NewReaderSize(connForWS, u.ReadBufferSize)
+		return rejectErr(w, http.StatusInternalServerError, err.Error())
 	}
 
 	// Write the 101 response directly to the transport (RFC 6455 §4.2.2). The
@@ -155,15 +186,10 @@ func (u *Upgrader) Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error
 	resp = append(resp, "\r\n"...)
 	if _, err := netConn.Write(resp); err != nil {
 		_ = netConn.Close()
-		return nil, err
+		return nil, nil, "", false, err
 	}
 
-	return newConn(connForWS, br, true, connOpts{
-		subprotocol:     subprotocol,
-		writeBufferSize: u.WriteBufferSize,
-		maxMessageSize:  u.maxMessageSize(),
-		compression:     compressionResponse != "",
-	}), nil
+	return netConn, brw.Reader, subprotocol, compressionResponse != "", nil
 }
 
 // maxMessageSize resolves the configured inbound limit, applying the 32 MiB
