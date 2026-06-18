@@ -175,6 +175,13 @@ type Conn struct {
 	writerCompBuf  []byte
 	writerCompress bool
 
+	// writeCompRef owns the pooled writeCompBuf backing when a ≥128 KiB message's
+	// compressed output was pre-sized from the mid pool (pool.GetMid in compress);
+	// nil otherwise. It is returned (pool.PutMid) AFTER writeDataFrameLocked
+	// returns — the write fully drained the body or COPIED its unsent tail into the
+	// engine queue, so no pooled bytes outlive the call. Guarded by mu.
+	writeCompRef *[]byte
+
 	// Read-side compression state, owned by the reading goroutine. readCompressed
 	// marks the current inbound message compressed (RSV1 on its first frame);
 	// readCompBuf is the reused scratch that accumulates the raw compressed body
