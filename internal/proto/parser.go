@@ -71,6 +71,18 @@ type Parser struct {
 // NewParser returns a Parser configured for one connection.
 func NewParser(cfg Config) *Parser { return &Parser{cfg: cfg} }
 
+// InMessage reports whether a data message is still mid-flight after the last
+// Parse call: either a frame's payload is partially consumed (remaining > 0) or a
+// multi-frame message is mid-reassembly awaiting its continuation/FIN frames
+// (msgType != 0 — set on the first data frame, cleared by endMessage on FIN). It
+// is a PURE read-only accessor: it mutates nothing and changes no protocol
+// behavior. The engine's read path uses it to detect a large message still
+// arriving (a 64 KiB WebSocket message is fragmented by the peer into many small
+// frames spread across TCP segments) so it can coalesce the trailing segments
+// into one wakeup instead of one epoll round-trip per segment (see
+// engine_linux.go onReadable).
+func (p *Parser) InMessage() bool { return p.remaining > 0 || p.msgType != 0 }
+
 // Parse consumes as many COMPLETE frames as possible from in, invoking sink
 // callbacks per completed event, and BUFFERS any trailing partial frame for the
 // next call. On success it consumes the ENTIRE input (consumed == len(in)); the

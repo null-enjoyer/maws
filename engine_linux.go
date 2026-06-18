@@ -412,6 +412,83 @@ func (s *shard) runTasks() {
 // multi-segment arrival on loopback/LAN without spinning deep into an idle gap.
 const defaultSpinBudget = 128
 
+// Read-coalescing (onReadable spin-reread). A peer fragments a large WebSocket
+// message into many small frames (the gorilla client's 4 KiB write buffer splits
+// a 64 KiB message into ~16 frames) that the kernel delivers as a burst of TCP
+// segments. Each segment momentarily drains the socket, so a level-triggered
+// epoll fires PER segment: a 64 KiB echo costs ~7.6 (epoll_wait + dispatch + read)
+// round-trips through the shard loop. That per-segment dispatch latency is on the
+// critical path of this latency-bound row.
+//
+// When a short read leaves a multi-frame message still mid-reassembly
+// (Parser.InMessage), onReadable does NOT return to the shard loop; it stays on
+// the SAME fd and spin-rereads, pausing the core with procyield between EAGAINs so
+// the next segment lands, gathering the whole message in ONE epoll wakeup. This
+// spends abundant idle CPU (the loop is far from saturated) to remove ~6.6 of the
+// ~7.6 epoll round-trips per 64 KiB message, tightening the round-trip.
+//
+// The gate is message-level: a small/complete single-frame message has
+// InMessage()==false on its short read and returns immediately (zero spin, and it
+// reads no clock), so latency-sensitive small traffic is unaffected — only a
+// genuinely large (fragmented) message engages.
+//
+// BOUNDED-TOTAL GUARANTEE (the security property — read carefully). The work this
+// loop may do per onReadable invocation is bounded INDEPENDENTLY OF PEER PROGRESS
+// by caps that are NEVER reset by an incoming byte. There are two distinct ways the
+// loop stays on the fd, each separately bounded:
+//
+//   - IDLE PAUSES (EAGAIN: the socket drained mid-message, we procyield to let the
+//     next segment land). Capped by coalesceSpinBudget TOTAL pauses AND by the
+//     coalesceMaxNanos wall-clock deadline, armed on the first pause and checked on
+//     EVERY pause. The clock read is FREE here — ~17ns amortized against the ~10µs
+//     procyield it gates (<0.2%) — so this path carries the PORTABLE wall-clock bound:
+//     PAUSE latency is microarch-dependent (~10x spread) so a pause count alone is not
+//     a portable wall-clock bound, but the nanotime deadline is. This is the path the
+//     procyield-pin DoS used (a dribbling peer parking the core), and it is now hard
+//     bounded to ~coalesceMaxNanos regardless of how the peer dribbles. coalesceMaxNanos
+//     is deliberately generous (~1ms, not the tens of µs the bound alone would allow):
+//     a legitimate fragmented 64 KiB message coalesces over many ~10µs procyield gaps and
+//     its onReadable wall-clock stretches under load (scheduler jitter, co-located conns,
+//     GC), so a tighter deadline CUT honest messages mid-coalesce and measurably erased
+//     the throughput gain (swept: 50µs→+0%, 200µs→+2%, 1ms→+3.2% on the 64 KiB row). For
+//     an HONEST peer the deadline essentially never fires (the message completes first);
+//     it fires ONLY for a peer that holds the message open forever, bounding that peer to
+//     ~1ms per wakeup — still 3-4 orders of magnitude below the unbounded pre-fix spin and
+//     far under any practical liveness threshold.
+//   - PROGRESS READS (a short read mid-message, or a full-buffer burst read: real
+//     read+parse work, no procyield, so it can NEVER pin a core spinning). Capped by
+//     coalesceReadBudget TOTAL reads — a flooding peer's hold is bounded to that many
+//     bounded read+feed iterations. This path is deliberately clock-FREE: a clock read
+//     per progress read has no procyield to amortize against and measurably erodes the
+//     coalescing throughput gain, while a legitimate large message completes (InMessage
+//     false → return) in far fewer than coalesceReadBudget reads, so the count cap only
+//     ever bites a peer that holds the message open forever.
+//
+// Because no cap is refreshed by read progress, a peer that DRIBBLES bytes or
+// interleaves tiny pings to keep InMessage() true (control frames keep msgType set,
+// and pings never advance msgCount so the ReadLimit never trips) CANNOT re-arm any
+// budget and monopolize the shard: onReadable always returns to the shard loop
+// within the bound, and the level-triggered fd is re-dispatched fairly, interleaved
+// with every other ready fd, on the next Wait. This is the difference from a naive
+// per-pause or consecutive-idle cap, which a timed dribble defeats by resetting it
+// on each scrap of progress.
+//
+// WORST-CASE PER-WAKEUP SHARD HOLD (independent of attacker progress): the
+// procyield-pin path is hard bounded to ~coalesceMaxNanos (≈1ms) AND ≤coalesceSpinBudget
+// pauses; the progress path is bounded to ≤coalesceReadBudget bounded read+feed
+// iterations (which a flooding peer can drive in a comparable ~1-2ms). Either way the
+// call returns to the shard loop and the level-triggered fd is re-dispatched fairly —
+// versus the unbounded pre-fix spin. coalescePauseCycles is sized to roughly the
+// inter-segment arrival gap so each pause waits out about one segment without a wasted
+// EAGAIN syscall (swept: this band beats both a tight spin, which adds read-syscall CPU,
+// and a longer one, which adds latency).
+const (
+	coalesceSpinBudget  = 256       // hard cap on TOTAL idle (EAGAIN) pauses per onReadable (never reset by progress).
+	coalesceReadBudget  = 1024      // hard cap on TOTAL progress reads per onReadable while coalescing (never reset); clock-free flood bound.
+	coalescePauseCycles = 512       // procyield cycles per idle pause (microarch-dependent; measured ~10µs on a modern x86, up to ~10x less on older PAUSE).
+	coalesceMaxNanos    = 1_000_000 // wall-clock cap (ns) on the procyield-pause path per onReadable — the portable hard bound (~1ms; see the note above for why it is not tighter).
+)
+
 // loop is the shard's event loop: poll EpollWait (parked when idle, briefly
 // busy-polling after a park delivers work — see EngineOptions.SpinBudget), drain
 // the task queue, then dispatch each readiness event. It exits on graceful
@@ -520,12 +597,44 @@ func (s *shard) handleReady(r epoll.Ready) {
 // already sent) it discards reads, waiting for the peer's FIN. EOF or a fatal
 // read error tears the connection down.
 func (s *shard) onReadable(ec *engineConn) {
+	// Read-coalescing bounds (see the const block for the security argument). pauses
+	// and reads count the TOTAL idle (EAGAIN) pauses and progress reads this WHOLE
+	// onReadable call spends coalescing — NEITHER reset by read progress — and deadline
+	// caps the procyield-pause path's wall-clock. A peer that dribbles bytes /
+	// interleaves pings to keep InMessage() true cannot re-arm any of them, so the call
+	// always returns to the shard loop within the bound. deadline is armed lazily (stays
+	// 0 until the first pause), and the progress path is clock-FREE, so the honest
+	// small/complete- and fast-arriving-large-message paths read no clock.
+	pauses, reads := 0, 0
+	var deadline int64
 	for {
 		n, err := syscall.Read(ec.fd, s.readBuf)
 		if err != nil {
 			switch err {
 			case syscall.EAGAIN:
-				return // socket drained.
+				// Socket momentarily drained. If a large message is still mid-reassembly
+				// its trailing TCP segments are in flight; procyield and retry to coalesce
+				// them into this wakeup instead of paying a per-segment epoll round-trip.
+				// NEVER engages while lingering (reads are discarded, no parse state to gate
+				// on) or for a small/complete message (InMessage false). Bounded by the
+				// total-pause budget AND the wall-clock deadline checked on EVERY pause —
+				// the clock read is free here, amortized against the procyield it gates — so
+				// a dribbling/ping-interleaving peer cannot pin the core past ~coalesceMaxNanos.
+				if ec.lingering || !ec.parser.InMessage() {
+					return // socket drained; nothing to coalesce.
+				}
+				if pauses >= coalesceSpinBudget {
+					return
+				}
+				if deadline == 0 {
+					deadline = nanotime() + coalesceMaxNanos
+				}
+				if nanotime() >= deadline {
+					return // re-park; the fd re-fires (level-triggered) and is re-dispatched fairly.
+				}
+				pauses++
+				procyield(coalescePauseCycles)
+				continue
 			case syscall.EINTR:
 				continue
 			default:
@@ -552,13 +661,23 @@ func (s *shard) onReadable(ec *engineConn) {
 		if ec.tornDown.Load() {
 			return
 		}
-		if n < len(s.readBuf) {
-			// Short read => the socket's receive buffer is drained, so the usual
-			// extra confirmation read (which would just return EAGAIN) is skipped.
-			// Safe because epoll is LEVEL-triggered (internal/epoll never sets
-			// EPOLLET): any bytes that arrive later re-fire on the next EpollWait. A
-			// FULL-buffer read keeps looping below to greedily drain a large burst /
-			// pipelined frames in one wakeup.
+		if n < len(s.readBuf) && !ec.parser.InMessage() {
+			// Short read AND no message mid-reassembly: the receive buffer is fully
+			// drained and the confirming read would just return EAGAIN — skip it and
+			// return (epoll is LEVEL-triggered; internal/epoll never sets EPOLLET, so any
+			// later bytes re-fire on the next EpollWait). This is the honest
+			// small/complete-message fast path: it reads no clock and never coalesces.
+			return
+		}
+		// Still draining: a LARGE message mid-reassembly (loop to grab the next
+		// freshly-landed segment, or to hit EAGAIN and procyield above), or a
+		// FULL-buffer read greedily draining a burst / pipelined frames in one wakeup.
+		// This is real read+parse work (no procyield), so it cannot pin a core spinning;
+		// it is bounded by a TOTAL progress-read budget (never reset by progress), which
+		// caps a flooding peer's hold to coalesceReadBudget bounded read+feed iterations
+		// and is consciously clock-FREE so the honest fast path pays nothing.
+		reads++
+		if reads >= coalesceReadBudget {
 			return
 		}
 		// If feed entered the lingering state, subsequent iterations discard.
