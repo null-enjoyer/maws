@@ -987,3 +987,198 @@ func TestDeflateStalledMidBodyBoundedPin(t *testing.T) {
 	}
 	runtime.KeepAlive(parsers)
 }
+
+// --- Phase 3: fragmented-compressed compBuf pre-size (compHint) --------------
+//
+// Real clients fragment a compressed message into many small frames (gorilla's
+// ~4 KB write buffer turns a 128 KiB body into ~33 frames), so every message's
+// FIRST frame carries FIN=0 and the OLD pre-size gate (h.FIN) never fired —
+// compBuf rode the per-message append ramp (512B→~128 KiB, ~10 reallocs). Phase
+// 3 sources the pre-size from a per-conn compHint (the prior same-size message's
+// realized compressed length) so a fragmented message pre-sizes compBuf in ONE
+// pooled GetMid. These tests pin: (1) the ramp is gone (alloc parity with the
+// single-frame path), (2) the stale-SMALL hint grow path stays correct and
+// leak-free, (3) the won <=64 KiB band stays OFF the pool.
+
+// discardSink delivers nothing downstream and allocates nothing, so an
+// AllocsPerRun closure measures only the parser/codec/pool cost (recSink would
+// add a per-message copy that masks the buffer-pool floor).
+type discardSink struct{}
+
+func (discardSink) Message(MessageType, []byte) error { return nil }
+func (discardSink) Control(Opcode, []byte) error      { return nil }
+
+// fragmentedCompressed splits an already-deflated body into nFrags masked frames
+// — the first FIN=0 RSV1 binary frame, the rest FIN=0 continuations, the last
+// FIN=1 — mirroring a client whose write buffer fragments one compressed message.
+// permessage-deflate reconstructs the stream by concatenating frame payloads, so
+// splitting at arbitrary byte boundaries is valid and is exactly what the parser
+// reassembles into compBuf.
+func fragmentedCompressed(comp []byte, nFrags int) []byte {
+	if nFrags < 1 {
+		nFrags = 1
+	}
+	chunk := (len(comp) + nFrags - 1) / nFrags
+	if chunk < 1 {
+		chunk = 1
+	}
+	var out []byte
+	first := true
+	for i := 0; i < len(comp); i += chunk {
+		end := i + chunk
+		if end > len(comp) {
+			end = len(comp)
+		}
+		f := wireFrame{fin: end >= len(comp), masked: true, payload: comp[i:end]}
+		if first {
+			f.opcode = opBinary
+			f.rsv1 = true
+			first = false
+		} else {
+			f.opcode = opCont
+		}
+		out = append(out, f.encode()...)
+	}
+	return out
+}
+
+// TestDeflateFragmentedCompBufAllocs is the TEST-FIDELITY fix: the single-FIN-frame
+// alloc tests could not see the compBuf append ramp because the FIN-gated pre-size
+// hid it. Here a 128 KiB body is fed as ~33 FIN=0 frames + a FIN=1 frame (a
+// fragmenting client). Phase 3 must make the fragmented path pay the SAME pooled
+// floor as the single-frame path; pre-Phase-3 it paid that floor PLUS ~10 compBuf
+// reallocs. The assertion is RELATIVE (parity with the single-frame baseline) so it
+// does not hinge on the codec's absolute alloc floor — only on the ramp being gone.
+func TestDeflateFragmentedCompBufAllocs(t *testing.T) {
+	if raceEnabled {
+		t.Skip("AllocsPerRun is unreliable under -race; the alloc gate runs without -race")
+	}
+	const size = 128 << 10
+	payload := randPayload(size)
+	comp := deflateBody(payload)
+	single := wireFrame{fin: true, rsv1: true, opcode: opBinary, payload: comp, masked: true}.encode()
+	frag := fragmentedCompressed(comp, 33) // ~4 KB/frame, like gorilla's write buffer
+	sink := discardSink{}
+
+	// The compressed path copies each frame's payload into compBuf BEFORE unmasking,
+	// so the input stream is never mutated and can be reused across iterations without
+	// a per-iteration copy that would pollute the alloc count.
+	measure := func(stream []byte) float64 {
+		p := NewParser(Config{IsServer: true, Deflate: true})
+		for i := 0; i < 3; i++ { // prime compHint + inflatedHint and leave warm pooled buffers
+			if _, err := p.Parse(stream, sink); err != nil {
+				t.Fatalf("warmup: %v", err)
+			}
+		}
+		return testing.AllocsPerRun(200, func() {
+			if _, err := p.Parse(stream, sink); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	singleAllocs := measure(single)
+	fragAllocs := measure(frag)
+	t.Logf("128 KiB compressed: single-frame %.2f allocs/op, fragmented(33 frames) %.2f allocs/op", singleAllocs, fragAllocs)
+	if fragAllocs > singleAllocs+1 {
+		t.Fatalf("fragmented %.2f allocs/op vs single-frame %.2f: compBuf append ramp not eliminated (expected parity)", fragAllocs, singleAllocs)
+	}
+}
+
+// TestDeflateFragmentedStaleSmallCompHint exercises the documented stale-SMALL
+// hazard: when the prior message was SMALLER than the current one, the fragmented
+// first frame pre-sizes compBuf from a too-small compHint, so append grows compBuf
+// past the pooled buffer's cap to a NEW backing while compRef still points at the
+// original. The unconditional PutMid(compRef) must return the ORIGINAL (now
+// unreferenced) buffer and the grown backing must drop to GC — the message must
+// still decompress correctly and the pool must not be corrupted.
+func TestDeflateFragmentedStaleSmallCompHint(t *testing.T) {
+	cfg := Config{IsServer: true, Deflate: true, ReadLimit: 16 << 20}
+	smallPayload := randPayload(130 << 10) // ~130 KiB compressed -> pools (>= MinMid), compHint small
+	bigPayload := randPayload(600 << 10)   // ~600 KiB compressed -> exceeds the stale-small pooled cap
+	smallComp := deflateBody(smallPayload)
+	bigComp := deflateBody(bigPayload)
+	if len(smallComp) < pool.MinMid {
+		t.Fatalf("setup: small compressed body %d < MinMid %d (would not pool, no stale hint)", len(smallComp), pool.MinMid)
+	}
+	if len(bigComp) <= len(smallComp) {
+		t.Fatalf("setup: big compressed body %d not > small %d (no grow forced)", len(bigComp), len(smallComp))
+	}
+	p := NewParser(cfg)
+
+	// 1) Small fragmented message primes compHint to the SMALL realized length.
+	s1 := &recSink{}
+	if _, err := p.Parse(fragmentedCompressed(smallComp, 16), s1); err != nil {
+		t.Fatalf("small parse: %v", err)
+	}
+	if len(s1.events) != 1 || !bytes.Equal(s1.events[0].data, smallPayload) {
+		t.Fatalf("small message mis-delivered")
+	}
+	if p.compHint != len(smallComp) {
+		t.Fatalf("compHint = %d after small message, want %d", p.compHint, len(smallComp))
+	}
+
+	// 2) Big fragmented message: its first (FIN=0) frame pre-sizes compBuf from the
+	// stale-SMALL compHint, so append grows it past the pooled cap to a new backing.
+	s2 := &recSink{}
+	if _, err := p.Parse(fragmentedCompressed(bigComp, 64), s2); err != nil {
+		t.Fatalf("big parse (stale-small hint): %v", err)
+	}
+	if len(s2.events) != 1 || !bytes.Equal(s2.events[0].data, bigPayload) {
+		t.Fatalf("big message mis-delivered after stale-small pre-size (grown compBuf corrupted)")
+	}
+	if p.compHint != len(bigComp) {
+		t.Fatalf("compHint = %d after big message, want self-correct to %d", p.compHint, len(bigComp))
+	}
+
+	// 3) Pool integrity: the ORIGINAL pooled buffer (not the grown backing) was
+	// returned, and compHint self-corrected, so a repeat big message (now warm-sized)
+	// still delivers correctly.
+	s3 := &recSink{}
+	if _, err := p.Parse(fragmentedCompressed(bigComp, 64), s3); err != nil {
+		t.Fatalf("repeat big parse: %v", err)
+	}
+	if len(s3.events) != 1 || !bytes.Equal(s3.events[0].data, bigPayload) {
+		t.Fatalf("repeat big message mis-delivered (pool corrupted by a grown-backing Put)")
+	}
+}
+
+// TestDeflateFragmentedWonBandStaysOffPool proves the won <=64 KiB band is
+// unchanged: a 64 KiB incompressible body's compressed length is < MinMid, so in
+// steady state compHint stays < MinMid and the fragmented first frame's pre-size
+// gate (size >= MinMid) is false — compBuf never leaves the zero-pool per-conn
+// append path (compRef stays nil even while a message is in flight).
+func TestDeflateFragmentedWonBandStaysOffPool(t *testing.T) {
+	cfg := Config{IsServer: true, Deflate: true, ReadLimit: 16 << 20}
+	payload := randPayload(64 << 10) // 64 KiB incompressible -> compressed ~64 KiB < MinMid
+	comp := deflateBody(payload)
+	if len(comp) >= pool.MinMid {
+		t.Fatalf("setup: 64 KiB compressed body %d >= MinMid %d (would pool)", len(comp), pool.MinMid)
+	}
+	stream := fragmentedCompressed(comp, 16)
+	p := NewParser(cfg)
+	for i := 0; i < 3; i++ { // converge compHint to the won-band realized length
+		s := &recSink{}
+		if _, err := p.Parse(append([]byte(nil), stream...), s); err != nil {
+			t.Fatalf("warmup %d: %v", i, err)
+		}
+		if len(s.events) != 1 || !bytes.Equal(s.events[0].data, payload) {
+			t.Fatalf("warmup %d mis-delivered", i)
+		}
+	}
+	if p.compHint >= pool.MinMid {
+		t.Fatalf("won-band compHint %d >= MinMid %d: steady state would force the pool", p.compHint, pool.MinMid)
+	}
+	// STALL mid-message (drop the last payload byte) so the in-flight compBuf is
+	// observable: with compHint < MinMid the gate is false, so compRef must be nil.
+	partial := stream[:len(stream)-1]
+	s := &recSink{}
+	if _, err := p.Parse(append([]byte(nil), partial...), s); err != nil {
+		t.Fatalf("stalled parse: %v", err)
+	}
+	if !p.InMessage() {
+		t.Fatalf("expected the message to be in-flight (stalled), but it completed")
+	}
+	if p.compRef != nil {
+		t.Fatalf("won-band fragmented message pooled compBuf (compRef != nil): off-pool invariant broken")
+	}
+}
