@@ -5,6 +5,7 @@ import (
 	"compress/flate"
 	"io"
 	"math/rand"
+	"runtime"
 	"testing"
 )
 
@@ -435,6 +436,59 @@ func TestConcurrentPoolUse(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatalf("concurrent round-trip failed: %v", err)
 		}
+	}
+}
+
+// TestCodecPoolSurvivesGC is the distinguishing property of the GC-surviving
+// codec free-list versus the sync.Pool it replaces: a codec returned to the
+// pool is still cached for reuse after a GC. A sync.Pool would have evicted it,
+// forcing a full klauspost rebuild on the next message (the ~5 allocs/op
+// residual under the GC-heavy large-deflate echo workload).
+func TestCodecPoolSurvivesGC(t *testing.T) {
+	var wp codecPool[*Writer]
+	w, err := newWriter(klauspostFactory{}, flate.DefaultCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wp.put(w)
+	runtime.GC()
+	runtime.GC()
+	got, ok := wp.get()
+	if !ok || got != w {
+		t.Fatalf("codec pool did not survive GC: ok=%v sameWriter=%v", ok, got == w)
+	}
+
+	var rp codecPool[*Reader]
+	r := newReader(klauspostFactory{})
+	rp.put(r)
+	runtime.GC()
+	if got, ok := rp.get(); !ok || got != r {
+		t.Fatalf("reader pool did not survive GC: ok=%v sameReader=%v", ok, got == r)
+	}
+}
+
+// TestCodecPoolCapAndMiss verifies the fixed, N-independent retention bound: an
+// empty pool misses (cold build), and Put past codecShards×codecSlotsPerCell
+// drops the excess so a drain returns exactly the cap.
+func TestCodecPoolCapAndMiss(t *testing.T) {
+	var p codecPool[*Reader]
+	if _, ok := p.get(); ok {
+		t.Fatal("get on empty pool returned ok=true")
+	}
+	total := codecShards * codecSlotsPerCell
+	for i := 0; i < total+10; i++ {
+		p.put(newReader(klauspostFactory{}))
+	}
+	got := 0
+	for {
+		if _, ok := p.get(); ok {
+			got++
+		} else {
+			break
+		}
+	}
+	if got != total {
+		t.Fatalf("pool retained %d codecs, want exactly %d (cap = codecShards×codecSlotsPerCell)", got, total)
 	}
 }
 

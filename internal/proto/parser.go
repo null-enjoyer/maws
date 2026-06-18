@@ -63,6 +63,30 @@ type Parser struct {
 	// big bytes (the big buffers live only in the shared, budget-capped free-list).
 	peakHint int
 
+	// --- mid-band deflate buffer pooling (internal/pool midpool) ---
+	// compRef owns the pooled compBuf backing when the compressed body was
+	// pre-sized straight from the mid pool (pool.GetMid in beginFrame); nil
+	// otherwise. It is returned (pool.PutMid) the instant Decompress consumes
+	// compBuf, BEFORE delivery (compBuf is never aliased downstream).
+	compRef *[]byte
+	// inflatedRef owns the pooled inflated backing handed to Decompress as the
+	// destination; nil when inflated is unpooled. Because `inflated` is delivered
+	// to sink.Message AFTER endMessage (the ordering hazard), it is detached then
+	// returned (pool.PutMid) ONLY after sink.Message returns — mirroring bigRef.
+	inflatedRef *[]byte
+	// inflatedHint remembers the last realized decompressed length so the next
+	// echo of the same size pre-sizes inflated exactly and Decompress never ramps
+	// in steady state. A plain int (8 bytes, not amplifiable) — mirrors peakHint;
+	// per-conn retention of decompressed bytes stays zero.
+	inflatedHint int
+	// compHint remembers the last realized COMPRESSED body length so a FRAGMENTED
+	// compressed message (whose first frame's declared length is only the first
+	// fragment, useless for sizing) can pre-size compBuf from the mid pool in one
+	// shot instead of riding the per-message append ramp. Mirrors inflatedHint: a
+	// plain int (8 bytes, not amplifiable); the pooled compBuf itself lives only in
+	// the shared budget-capped free-list, so per-conn retention stays zero.
+	compHint int
+
 	// --- control-frame payload accumulation (payload <=125) ---
 	ctlBuf [frame.MaxControlPayload]byte
 	ctlLen int
@@ -252,6 +276,51 @@ func (p *Parser) beginFrame() error {
 		}
 		p.msgBuf = p.msgBuf[:0]
 		p.compBuf = p.compBuf[:0]
+		// Pre-size the compressed accumulation buffer from the mid pool. Single FIN
+		// frame: the declared length is exact. FRAGMENTED (first frame FIN=0): the
+		// frame length is only this fragment, so size from the per-conn compHint (the
+		// prior identical-size message's realized compressed length) — without this,
+		// real clients that fragment (gorilla's 4KB writes → ~33 frames/128KiB) never
+		// pre-size and pay the ~11× TCP-read append ramp (the dominant 128KiB/random
+		// alloc cost). Pre-sizing kills BOTH compBuf's per-message threshold-release
+		// AND that ramp (the append in consumeCompressed then never grows).
+		//
+		// Gate >= MinMid keeps the won <=64KiB band on the per-conn append path (a
+		// <=64KiB body's compressed length, and hence its compHint, is < MinMid). The
+		// ReadLimit gate keeps this reject-before-allocate: the pool is consulted ONLY
+		// for a size the server would actually accept (<= ReadLimit), so a declared
+		// length over the limit allocates nothing and is rejected at the ReadLimit
+		// check that follows — no GetMid, hence no compRef to leak. With the gate in
+		// place the pooled compBuf pins at most min(ReadLimit, MaxMid=2MiB) per
+		// actively-receiving connection — bounded, operator-controllable, returned
+		// (PutMid) the instant Decompress consumes it, so an idle conn pins zero.
+		// Invariant: compRef is nil here — the prior message's consumeCompressed
+		// returned it before this new message's first frame begins, and only the
+		// first frame Gets one (this is the NEW-MESSAGE branch, not the continuation
+		// branch), so a continuation frame never re-Gets/overwrites compRef. A
+		// stale-SMALL compHint (prior msg smaller than current) is SAFE: append grows
+		// compBuf past the pooled cap to a new backing; Decompress reads the grown
+		// buffer; the unconditional PutMid(compRef) returns the ORIGINAL (now
+		// unreferenced) mid buffer; the grown backing drops to GC; compHint
+		// self-corrects to the realized size next message.
+		var size int
+		if h.FIN {
+			// Narrow h.Length (int64) to int only after bounding it by MaxMid, so a
+			// 32-bit GOARCH cannot truncate a hostile >2^31 single-frame length into
+			// the [MinMid,MaxMid] window: an over-MaxMid length leaves size==0, which
+			// fails the size>=MinMid gate just as the untruncated value failed
+			// size<=MaxMid. Byte-identical on amd64, where int==int64 never truncates.
+			if h.Length <= int64(pool.MaxMid) {
+				size = int(h.Length)
+			}
+		} else {
+			size = p.compHint // fragmented: already an int, no truncation risk.
+		}
+		if p.compressed && size >= pool.MinMid && size <= pool.MaxMid &&
+			(p.cfg.ReadLimit <= 0 || int64(size) <= p.cfg.ReadLimit) {
+			p.compRef = pool.GetMid(size)
+			p.compBuf = (*p.compRef)[:0]
+		}
 		// A single-frame uncompressed data message can be delivered by aliasing
 		// the input (no reassembly copy). Multi-frame (FIN=0) or compressed
 		// messages cannot.
@@ -509,6 +578,17 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 	if len(p.compBuf) > capLimit {
 		// DEFLATE cannot expand, so a compressed body past the decompressed cap
 		// would exceed it once inflated: surface as 1009, like collectCompressed.
+		// Reachable with compRef live for a FRAGMENTED compressed body whose
+		// accumulation crosses capLimit across frames: with ReadLimit unset
+		// capLimit defaults to 32MiB while compRef's cap is bounded by
+		// MaxMid=2MiB, so compBuf can grow past capLimit while the pooled compRef
+		// is still pinned. The PutMid here returns that pooled buffer (no leak,
+		// no double-free) before surfacing the overflow.
+		if p.compRef != nil {
+			pool.PutMid(p.compRef)
+			p.compRef = nil
+			p.compBuf = nil
+		}
 		return int(take), &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
 	}
 	start := len(p.compBuf)
@@ -524,26 +604,81 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 		p.endFrame() // more compressed fragments follow
 		return int(take), nil
 	}
-	// FIN: inflate the whole body.
-	out, derr := pmd.PoolFor(nil).Decompress(p.inflated[:0], p.compBuf, capLimit)
+	// FIN: the whole compressed body is now present in compBuf. Record its realized
+	// length BEFORE Decompress consumes/recycles compBuf, so the NEXT same-size
+	// message's first (FIN=0) fragment can pre-size compBuf in one GetMid (beginFrame
+	// reads compHint). len(compBuf) is the true body length even on the stale-SMALL
+	// grown path (compBuf reallocated past the pooled cap) — exactly what the next
+	// pre-size wants.
+	p.compHint = len(p.compBuf)
+	// FIN: inflate the whole body. Pre-size the destination from the connection's
+	// last realized inflated size (warm streaming skips the geometric ramp); the
+	// pooled buffer is recycled fleet-wide, so an idle conn pins zero inflated bytes.
+	dst := p.inflated[:0]
+	if p.inflatedHint >= pool.MinMid && p.inflatedHint <= pool.MaxMid {
+		p.inflatedRef = pool.GetMid(p.inflatedHint)
+		dst = (*p.inflatedRef)[:0]
+	}
+	out, derr := pmd.PoolFor(nil).Decompress(dst, p.compBuf, capLimit)
+	// compBuf is dead the instant Decompress returns (it read the whole body and
+	// only appended the 4-byte sync-flush tail into spare cap, never re-reading):
+	// recycle it BEFORE delivery — never aliased downstream, and this also covers
+	// the error path below so a failed inflate leaks no pooled buffer.
+	if p.compRef != nil {
+		pool.PutMid(p.compRef)
+		p.compRef = nil
+		p.compBuf = nil
+	}
 	if derr != nil {
+		if p.inflatedRef != nil {
+			pool.PutMid(p.inflatedRef)
+			p.inflatedRef = nil
+		}
 		if derr == pmd.ErrTooLarge {
 			return int(take), &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
 		}
 		return int(take), &ProtocolError{Status: StatusProtocolError, Reason: "invalid compressed data"}
 	}
-	p.inflated = out // retain grown capacity for reuse
+	p.inflatedHint = len(out) // realized size for the next echo (plain int)
 	if p.msgType == Text {
 		// UTF-8 applies to the DECOMPRESSED bytes (RFC 6455 §8.1 over RFC 7692).
 		p.utf8.Reset()
 		if !p.utf8.Feed(out) || !p.utf8.Done() {
+			if p.inflatedRef != nil {
+				pool.PutMid(p.inflatedRef)
+				p.inflatedRef = nil
+			}
 			return int(take), &ProtocolError{Status: StatusInvalidPayload, Reason: "invalid UTF-8 in text message"}
 		}
 	}
 	mt := p.msgType
 	p.endFrame()
+	// Detach the pooled inflated ref BEFORE delivery; recycle it only AFTER
+	// sink.Message returns (the inline echo write has by then consumed or COPIED
+	// out). cap-identity (A5): GetMid returns cap == class(hint) and Decompress only
+	// changes cap by doubling, so cap(out) == cap(*ref) IFF out is the
+	// un-reallocated pooled buffer — preventing a double-Put (out==ref) and a slot
+	// leak (Decompress grew). This mirrors consumeData's bigRef detach-then-defer.
+	ref := p.inflatedRef
+	p.inflatedRef = nil
+	if ref != nil && cap(out) == cap(*ref) {
+		*ref = out       // out IS the pooled buffer → deferred PutMid after delivery
+		p.inflated = nil // do not retain a pooled buffer per-conn (idle pins 0)
+	} else {
+		if ref != nil {
+			// Decompress grew (hint too small): the pooled buffer is abandoned, its
+			// bytes already copied into out, so recycle it NOW; out is fresh-make.
+			pool.PutMid(ref)
+			ref = nil
+		}
+		p.inflated = out // unpooled / grown: today's retain (endMessage drops if >64KiB)
+	}
 	p.endMessage()
-	return int(take), sink.Message(mt, out)
+	err := sink.Message(mt, out)
+	if ref != nil {
+		pool.PutMid(ref) // SAFE ONLY here: the echo write consumed/copied out
+	}
+	return int(take), err
 }
 
 // handleClose parses a received Close payload and applies the RFC 6455 §5.5.1

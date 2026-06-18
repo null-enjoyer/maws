@@ -14,8 +14,8 @@
 // that explicitly wants stdlib (or its own engine) selects it via FlateFactory.
 //
 // Clean-room: written from RFC 7692 and the compress/flate public godoc only.
-// This file is stdlib-only (compress/flate, fmt, io, sync); the klauspost import
-// is confined to klauspost.go.
+// This file is stdlib-only (compress/flate, fmt, io, sync, sync/atomic); the
+// klauspost import is confined to klauspost.go.
 package pmd
 
 import (
@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 )
 
 // FlateWriter is the deflate-compressor shape the codec drives: it is bound to a
@@ -96,13 +97,117 @@ func (stdlibFactory) NewFlateReader() FlateReader {
 	return r
 }
 
+// Codec free-list (GC-surviving, sharded, fixed-count) -------------------------
+//
+// The per-engine codec cache is a struct of fixed slots guarded by a sync.Mutex,
+// mirroring the PROVEN internal/pool/bigpool.go / midpool.go free-lists — NOT a
+// sync.Pool. Rationale: a sync.Pool is cleared on EVERY GC, and the large-deflate
+// echo workload (128 KiB+ messages under concurrent load) produces enough churn
+// to fire a GC every few messages, so a pooled *Writer / *Reader is evicted
+// before the next message reuses it. Each miss then pays a full codec rebuild —
+// klauspost NewFlateWriter ≈ 12 allocs/486 KB, NewFlateReader ≈ 6 allocs/40 KB —
+// which is the ~5 allocs/op residual the steady-state alloc tests cannot see
+// (they never trigger GC between iterations, so the sync.Pool survived there).
+// A mutex-guarded fixed-slot stack survives GC, so a warm codec is still cached
+// for the next message regardless of GC rate.
+//
+// # Sharding (won-band contention)
+//
+// sync.Pool served the high-frequency won-band small-message path lock-free
+// (per-P). A single global mutex per ring would serialize that path (one
+// getWriter+putWriter and one getReader+putReader per message, across the
+// Engine's nShards loop goroutines all at the same level). The free-list is
+// therefore sharded across codecShards mutex-guarded cells, selected round-robin
+// by an atomic counter, so arrivals spread across cells instead of colliding on
+// one lock. A miss (empty cell) or a full Put falls through to scan the other
+// cells; in steady state a checkout finds its cell non-empty and a return finds
+// it non-full on the first probe.
+//
+// # N-independent retention (R3 / M3)
+//
+// Total retained codecs per level (writers) and for readers are bounded by
+// codecShards × codecSlotsPerCell, a fixed compile-time constant INDEPENDENT of
+// connection count N — excess codecs are dropped on Put (left to GC). Idle
+// connections pin nothing here: the no-context-takeover Compress/Decompress
+// checks a codec out and returns it within one synchronous call, so a codec is
+// never held across messages or by an idle conn.
+
+const (
+	// codecShards spreads the codec free-list across this many mutex-guarded
+	// cells. A small power of two ≥ the per-machine GOMAXPROCS / typical shard
+	// count keeps lock collisions rare on the hot won-band path.
+	codecShards = 8
+	// codecSlotsPerCell caps the codecs retained per cell. codecShards ×
+	// codecSlotsPerCell = 64 total per writer level and 64 readers — a small
+	// multiple of GOMAXPROCS for the benchmarked machines (≤ 32), enough to keep
+	// every shard-loop goroutine warm while the retained codec count stays fixed
+	// and N-independent. Excess codecs are dropped on Put.
+	codecSlotsPerCell = 8
+)
+
+// codecCell is one mutex-guarded fixed-slot stack of pooled codecs of type T.
+type codecCell[T any] struct {
+	mu  sync.Mutex
+	buf [codecSlotsPerCell]T
+	n   int
+}
+
+// codecPool is a GC-surviving, sharded, fixed-count free-list of pooled codecs
+// of type T (*Writer or *Reader). It replaces the per-engine sync.Pool while
+// preserving the exact getWriter/putWriter/getReader/putReader seam.
+type codecPool[T any] struct {
+	next  atomic.Uint32
+	cells [codecShards]codecCell[T]
+}
+
+// get returns a cached codec and true, or the zero value and false when every
+// cell is empty (the cold path — the caller then builds a fresh codec).
+func (p *codecPool[T]) get() (T, bool) {
+	start := p.next.Add(1)
+	for i := uint32(0); i < codecShards; i++ {
+		c := &p.cells[(start+i)%codecShards]
+		c.mu.Lock()
+		if c.n > 0 {
+			c.n--
+			v := c.buf[c.n]
+			var zero T
+			c.buf[c.n] = zero // drop the slot's reference so the pool pins nothing extra
+			c.mu.Unlock()
+			return v, true
+		}
+		c.mu.Unlock()
+	}
+	var zero T
+	return zero, false
+}
+
+// put returns a codec to the free-list. When every cell is full the codec is
+// dropped (left to GC), so the retained count never exceeds codecShards ×
+// codecSlotsPerCell regardless of connection count.
+func (p *codecPool[T]) put(v T) {
+	start := p.next.Add(1)
+	for i := uint32(0); i < codecShards; i++ {
+		c := &p.cells[(start+i)%codecShards]
+		c.mu.Lock()
+		if c.n < codecSlotsPerCell {
+			c.buf[c.n] = v
+			c.n++
+			c.mu.Unlock()
+			return
+		}
+		c.mu.Unlock()
+	}
+	// All cells full: drop v.
+}
+
 // Pool holds the per-engine reusable codec state for one FlateFactory: one
-// sync.Pool of *Writer per flate level plus one shared sync.Pool of *Reader. All
-// pooled codecs are built from the pool's factory, so a pool never mixes engines.
+// GC-surviving codec free-list of *Writer per flate level plus one shared
+// free-list of *Reader. All pooled codecs are built from the pool's factory, so
+// a pool never mixes engines.
 type Pool struct {
 	f           FlateFactory
-	writerPools [maxLevel - minLevel + 1]sync.Pool
-	readerPool  sync.Pool
+	writerPools [maxLevel - minLevel + 1]codecPool[*Writer]
+	readerPool  codecPool[*Reader]
 }
 
 // newPool returns a Pool whose codecs are built from f.
@@ -141,27 +246,27 @@ func PoolFor(f FlateFactory) *Pool {
 //
 // flate.Writer is per-level state; flate.Reader has no level. Writers are pooled
 // per level; readers share one pool. Reset-reuse keeps per-message allocations
-// below gorilla's baseline.
+// below gorilla's baseline. The codecPool free-lists survive GC (see above), so
+// reuse holds even under the GC-heavy large-deflate echo churn.
 
 func (p *Pool) getWriter(level int) (*Writer, error) {
 	if level < minLevel || level > maxLevel {
 		return nil, fmt.Errorf("pmd: invalid compression level %d (want %d..%d)", level, minLevel, maxLevel)
 	}
-	pl := &p.writerPools[level-minLevel]
-	if v := pl.Get(); v != nil {
-		return v.(*Writer), nil
+	if w, ok := p.writerPools[level-minLevel].get(); ok {
+		return w, nil
 	}
 	return newWriter(p.f, level)
 }
 
 func (p *Pool) putWriter(w *Writer) {
-	w.aw.buf = nil
-	p.writerPools[w.level-minLevel].Put(w)
+	w.aw.buf = nil // no context takeover: never pin the caller's destination buffer
+	p.writerPools[w.level-minLevel].put(w)
 }
 
 func (p *Pool) getReader() *Reader {
-	if v := p.readerPool.Get(); v != nil {
-		return v.(*Reader)
+	if r, ok := p.readerPool.get(); ok {
+		return r
 	}
 	return newReader(p.f)
 }
@@ -169,7 +274,7 @@ func (p *Pool) getReader() *Reader {
 func (p *Pool) putReader(r *Reader) {
 	r.tr.reset(nil)
 	r.br.Reset(nil) // drop the src‖tail backing array so a pooled Reader pins no buffer
-	p.readerPool.Put(r)
+	p.readerPool.put(r)
 }
 
 // Compress compresses src at the given level using a pooled Writer built from the
