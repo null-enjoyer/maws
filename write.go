@@ -114,10 +114,19 @@ func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 	}
 	err = c.writeDataFrameLocked(op, data, rsv1, rawLen)
 	if rsv1 {
-		// Release the per-message compression scratch if it grew oversized (M3):
-		// one large compressed message must not pin a big buffer for the conn's
-		// lifetime. A sub-threshold buffer is kept for allocation-free reuse.
-		c.writeCompBuf = shrinkPeakComp(c.writeCompBuf)
+		// Recycle the per-message compression scratch. When it was pre-sized from the
+		// mid pool (≥128 KiB message) return it to the shared free-list — the write
+		// has fully drained the body or COPIED its unsent tail into the engine queue,
+		// so no pooled bytes outlive this point, and an idle conn pins 0 mid bytes.
+		// Otherwise fall back to the per-conn shrinkPeakComp retain path (a
+		// sub-threshold buffer is kept for allocation-free reuse; M3).
+		if c.writeCompRef != nil {
+			pool.PutMid(c.writeCompRef)
+			c.writeCompRef = nil
+			c.writeCompBuf = nil
+		} else {
+			c.writeCompBuf = shrinkPeakComp(c.writeCompBuf)
+		}
 	}
 	return err
 }
@@ -297,8 +306,16 @@ func (c *Conn) flushCompressedMessageLocked() error {
 		return err
 	}
 	werr := c.writeDataFrameLocked(c.writerOp, comp, true, len(body))
-	// Release the compression-output scratch if it grew oversized (M3).
-	c.writeCompBuf = shrinkPeakComp(c.writeCompBuf)
+	// Recycle the compression-output scratch: return a mid-pool buffer to the shared
+	// free-list (the write drained/copied the body, so nothing pooled outlives this),
+	// else fall back to the per-conn shrinkPeakComp retain path (M3).
+	if c.writeCompRef != nil {
+		pool.PutMid(c.writeCompRef)
+		c.writeCompRef = nil
+		c.writeCompBuf = nil
+	} else {
+		c.writeCompBuf = shrinkPeakComp(c.writeCompBuf)
+	}
 	return werr
 }
 

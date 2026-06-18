@@ -7,6 +7,7 @@ import (
 	"github.com/nickeodash/maws/internal/frame"
 	"github.com/nickeodash/maws/internal/httphead"
 	"github.com/nickeodash/maws/internal/pmd"
+	"github.com/nickeodash/maws/internal/pool"
 )
 
 // permessage-deflate (RFC 7692) wiring. maws v1 uses NO context takeover in
@@ -98,11 +99,35 @@ func (c *Conn) decompressCap() int {
 // and returns the RFC 7692 §7.2.1 message body (sync-flush tail stripped) using
 // the no-context-takeover pooled deflate codec. Callers hold mu.
 func (c *Conn) compress(src []byte) ([]byte, error) {
-	out, err := pmd.PoolFor(nil).Compress(c.writeCompBuf[:0], src, c.compressionLevel)
+	dst := c.writeCompBuf[:0]
+	// A raw message ≥128 KiB pushes the deflated body across
+	// compressedPeakBufThreshold (incompressible → STORED, ~src bytes) OR dribbles
+	// out in many small huffman chunks (compressible) — both make writeCompBuf churn
+	// every message. Pre-size from an upper bound on the STORED-block output
+	// (src + ~5 B/64 KiB + 4 B sync-flush tail) so the appendWriter never grows the
+	// pooled buffer. Out-of-range (>2 MiB margin) falls through to today's path.
+	if len(src) >= pool.MinMid {
+		if n := len(src) + len(src)>>6 + 64; n <= pool.MaxMid {
+			c.writeCompRef = pool.GetMid(n)
+			dst = (*c.writeCompRef)[:0]
+		}
+	}
+	out, err := pmd.PoolFor(nil).Compress(dst, src, c.compressionLevel)
 	if err != nil {
+		if c.writeCompRef != nil {
+			pool.PutMid(c.writeCompRef)
+			c.writeCompRef = nil
+		}
 		return nil, err
 	}
-	c.writeCompBuf = out // retain grown capacity for reuse
+	if c.writeCompRef != nil && cap(out) != cap(*c.writeCompRef) {
+		// Margin defied (defensive): Compress grew past the pooled class → out is a
+		// fresh-make, the pooled buffer abandoned. Recycle it now; the post-write hook
+		// then sees writeCompRef==nil and falls back to shrinkPeakComp.
+		pool.PutMid(c.writeCompRef)
+		c.writeCompRef = nil
+	}
+	c.writeCompBuf = out // retain grown capacity for reuse (unchanged when unpooled)
 	return out, nil
 }
 
