@@ -31,6 +31,7 @@
 package pmd
 
 import (
+	"bytes"
 	"compress/flate"
 	"errors"
 	"io"
@@ -183,8 +184,9 @@ func (t *tailReader) ReadByte() (byte, error) {
 // replaces the former separate flate reader + Resetter).
 type Reader struct {
 	fr      FlateReader
-	tr      tailReader
-	scratch [1]byte // EOF-probe byte; a Reader field so the probe never allocates
+	br      bytes.Reader // src‖tail view fed to the inflater's fast *bytes.Reader path; reused per message
+	tr      tailReader   // fallback tail-appender for the rare src with <4 bytes spare capacity
+	scratch [1]byte      // EOF-probe byte; a Reader field so the probe never allocates
 }
 
 // newReader returns a Reader whose inflater is built by f and Reset-reused per
@@ -212,8 +214,21 @@ func NewReader() *Reader {
 // On any error dst is returned at its original length (no partial output).
 func (r *Reader) Decompress(dst, src []byte, maxSize int) ([]byte, error) {
 	start := len(dst)
-	r.tr.reset(src)
-	if err := r.fr.Reset(&r.tr, nil); err != nil {
+	// klauspost's inflater picks its decode routine by a concrete-type switch on
+	// the source: only *bytes.Reader reaches the fast inlined decoder; a custom
+	// Reader falls to the slow per-byte generic path. Feed a *bytes.Reader over a
+	// contiguous body‖sync-flush-tail slice. With >=4 bytes spare the 4-byte tail
+	// appends in place (zero alloc); with no spare, fall back to tailReader, which
+	// streams the tail without forcing a realloc.
+	var err error
+	if cap(src)-len(src) >= len(deflateTail) {
+		r.br.Reset(append(src, deflateTail[:]...))
+		err = r.fr.Reset(&r.br, nil)
+	} else {
+		r.tr.reset(src)
+		err = r.fr.Reset(&r.tr, nil)
+	}
+	if err != nil {
 		return dst[:start], err
 	}
 	return inflateLoop(r.fr, &r.scratch, dst, start, maxSize)
