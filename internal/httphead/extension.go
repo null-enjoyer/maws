@@ -458,12 +458,72 @@ func acceptDeflate(offer DeflateOffer, cfg DeflateConfig) DeflateParams {
 	return p
 }
 
+// OfferDeflate renders a client's permessage-deflate offer (the
+// Sec-WebSocket-Extensions request value) from the parameters the client wants
+// to advertise. The wire form is identical to the server response renderer —
+// permessage-deflate offers and accepting responses share the RFC 7692 §5.1
+// grammar — so for maws's no-context-takeover client (both
+// ServerNoContextTakeover and ClientNoContextTakeover set, no window bits) it
+// produces, byte-for-byte,
+//
+//	permessage-deflate; server_no_context_takeover; client_no_context_takeover
+//
+// matching gorilla/websocket's offer. Rendering through the shared builder keeps
+// the offer and the server's accepting response from drifting apart.
+func OfferDeflate(p DeflateParams) string { return buildDeflateResponse(p) }
+
+// AcceptDeflateResponse validates the SERVER'S permessage-deflate response to a
+// client offer (RFC 7692 §5.1, response direction) and returns the agreed
+// parameters with ok=true. There is no offer-side fallback here: a client made a
+// single offer, so the response must be exactly one well-formed permessage-deflate
+// element that maws's codec can honor, or the whole handshake is rejected.
+//
+// exts is the parsed Sec-WebSocket-Extensions response (from ParseExtensions). It
+// returns ok=false (the client must fail the connection) when:
+//
+//   - the response is not exactly one extension element, or its name is not
+//     "permessage-deflate";
+//   - the element violates the permessage-deflate parameter grammar (unknown or
+//     duplicated parameter, malformed window-bits) — reusing ParseDeflateOffer;
+//   - server_no_context_takeover is ABSENT: maws's inflater resets a nil
+//     dictionary per message, so without it the inbound stream would assume
+//     cross-message context the decoder does not keep and corrupt from message 2;
+//   - client_max_window_bits is present: it would ask the client to compress with
+//     a window below 32 KiB, which stdlib compress/flate cannot emit (ADR-0002).
+//
+// A server_max_window_bits in 8..15 is accepted: the inflater decodes any window
+// the server chose, so a reduced server->client window is harmless to the client.
+func AcceptDeflateResponse(exts []Extension) (DeflateParams, bool) {
+	if len(exts) != 1 || exts[0].Name != DeflateExtension {
+		return DeflateParams{}, false
+	}
+	// ParseDeflateOffer enforces the shared parameter grammar (no unknown or
+	// duplicated parameters, valid window-bits); the offer/response parameter
+	// grammar is identical, so it doubles as the response validator here.
+	offer, ok := ParseDeflateOffer(exts[0])
+	if !ok {
+		return DeflateParams{}, false
+	}
+	if !offer.ServerNoContextTakeover {
+		return DeflateParams{}, false
+	}
+	if offer.ClientMaxWindowBitsPresent {
+		return DeflateParams{}, false
+	}
+	return DeflateParams{
+		ServerNoContextTakeover: offer.ServerNoContextTakeover,
+		ClientNoContextTakeover: offer.ClientNoContextTakeover,
+		ServerMaxWindowBits:     offer.ServerMaxWindowBits,
+	}, true
+}
+
 // buildDeflateResponse renders the Sec-WebSocket-Extensions response value for
 // the agreed parameters, in the RFC 7692 §5.1 form. The parameter order
 // (server_no_context_takeover, client_no_context_takeover, server_max_window_bits,
 // client_max_window_bits) and the "; " joiner match gorilla/websocket v1.5.3's
 // response wire (probe-pinned) so the no-context-takeover default is
-// byte-identical.
+// byte-identical. It also renders the client OFFER (see OfferDeflate): the offer
+// and accepting-response grammars are identical.
 func buildDeflateResponse(p DeflateParams) string {
 	var b strings.Builder
 	b.WriteString(DeflateExtension)
