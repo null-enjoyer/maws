@@ -1,8 +1,18 @@
-# Autobahn conformance — maws echo server
+# Autobahn conformance — maws server & client
 
 This directory holds two independent ways to run the Autobahn Testsuite
 `fuzzingclient` (server role) against the maws echo server, plus the
 byte-exact case catalog (`CASES.md`) both are checked against.
+
+It also runs the **client-direction gate** (`TestAutobahnClient`): the same
+catalog inverted (§1–10 + §12 = 391 cases) is driven by a raw RFC 6455
+*fuzzingserver* peer (`acceptPeer`) against the maws `Dialer`, which echoes as
+the system under test. §13 (permessage-deflate offer negotiation) is excluded —
+the client emits a single fixed offer, so there is no offer matrix to fuzz; its
+response handling is covered by `httphead.AcceptDeflateResponse` unit tests. The
+inverted gate reuses the catalog because every case closure speaks role-agnostic
+frame primitives; only the mask bit (`maskSends`) and the handshake direction
+differ.
 
 1. **`go test ./conformance/autobahn/`** — a stdlib-only, Go-native
    reproduction of the fuzzingclient that runs entirely in-process (no Docker).

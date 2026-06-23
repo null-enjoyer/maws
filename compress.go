@@ -55,6 +55,40 @@ func negotiateCompression(extHeaders []string) (responseValue string, ok bool) {
 	return resp, ok
 }
 
+// clientDeflateOffer returns the Sec-WebSocket-Extensions request value a Dialer
+// advertises when Dialer.Compression is set: maws's no-context-takeover offer,
+//
+//	permessage-deflate; server_no_context_takeover; client_no_context_takeover
+//
+// rendered through httphead.OfferDeflate so the offer cannot drift from the
+// server-side response renderer (gorilla parity, probe-pinned). v1 offers no
+// window-bits parameters — the codec uses the full 32 KiB (15-bit) window in both
+// directions.
+func clientDeflateOffer() string {
+	return httphead.OfferDeflate(httphead.DeflateParams{
+		ServerNoContextTakeover: true,
+		ClientNoContextTakeover: true,
+	})
+}
+
+// applyDeflateResponse runs the client-side permessage-deflate decision from the
+// server's Sec-WebSocket-Extensions RESPONSE header value lines (never the
+// offer). It returns true ONLY when the server accepted a single valid
+// permessage-deflate element that maws's codec can honor: the header parses
+// (RFC 6455 §9.1) and clears httphead.AcceptDeflateResponse (server_no_context_
+// takeover required, client_max_window_bits rejected; see that function). A
+// malformed header, an unsolicited or invalid response, or no permessage-deflate
+// element returns false and the connection runs uncompressed — the mirror of the
+// server's negotiateCompression.
+func applyDeflateResponse(extHeaders []string) bool {
+	exts, err := httphead.ParseExtensions(extHeaders)
+	if err != nil {
+		return false
+	}
+	_, ok := httphead.AcceptDeflateResponse(exts)
+	return ok
+}
+
 // enableCompression activates negotiated permessage-deflate on the connection:
 // read-side decompression and write-side compression both turn on, write
 // compression defaults enabled (gorilla parity), and the flate level defaults to
