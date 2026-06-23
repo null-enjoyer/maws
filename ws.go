@@ -1,6 +1,10 @@
-// Package ws is a fast, low-allocation WebSocket server library implementing
-// RFC 6455. It ships TWO runtimes over one shared, allocation-free leaf codec
-// (internal/{frame,utf8x,httphead,pool,pmd}):
+// Package ws is a fast, low-allocation WebSocket library implementing RFC 6455.
+// It is primarily a server library (two server runtimes, below) and also ships a
+// client: a Dialer performs the RFC 6455 §4.1 handshake and returns the same
+// *Conn the server side uses, with masking flipped to the client direction (it
+// masks its writes and requires unmasked server frames). Dial (over the package
+// DefaultDialer) is the convenience entry point. Everything below runs over one
+// shared, allocation-free leaf codec (internal/{frame,utf8x,httphead,pool,pmd}):
 //
 //   - The blocking runtime (default): an Upgrader turns an *http.Request into a
 //     *Conn, and you drive it from a per-connection goroutine. Conn.NextReader

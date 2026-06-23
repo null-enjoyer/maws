@@ -158,7 +158,14 @@ type client struct {
 	conn net.Conn
 	br   *bufio.Reader
 
-	compressed  bool   // server accepted permessage-deflate
+	// maskSends controls whether outbound frames are masked. The fuzzingclient
+	// role (the default, dialing the maws SERVER) masks every frame per
+	// RFC 6455 §5.1. The fuzzingserver role (acceptPeer, driving the maws
+	// CLIENT) leaves frames unmasked, as a server must. readFrame already
+	// unmasks either direction, so the case catalog is shared by both roles.
+	maskSends bool
+
+	compressed  bool   // peer negotiated permessage-deflate
 	acceptedExt string // raw Sec-WebSocket-Extensions response value (may be "")
 }
 
@@ -176,7 +183,7 @@ func dialExt(addr, extOffer string) (*client, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &client{conn: nc, br: bufio.NewReaderSize(nc, 1<<16)}
+	c := &client{conn: nc, br: bufio.NewReaderSize(nc, 1<<16), maskSends: true}
 	if err := c.handshake(addr, extOffer); err != nil {
 		nc.Close()
 		return nil, err
@@ -263,10 +270,11 @@ func (c *client) writeBytes(b []byte, chopsize int) error {
 	return nil
 }
 
-// send marks a frame as masked (client frames must be masked) and writes it,
-// optionally chopped at the TCP level.
+// send sets the frame's mask bit per the peer's role (masked for the
+// fuzzingclient driving a server, unmasked for the fuzzingserver driving a
+// client) and writes it, optionally chopped at the TCP level.
 func (c *client) send(f rawFrame, chopsize int) error {
-	f.masked = true
+	f.masked = c.maskSends
 	return c.writeBytes(encodeFrame(f), chopsize)
 }
 

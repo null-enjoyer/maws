@@ -80,8 +80,9 @@ func shrinkPeakComp(b []byte) []byte {
 	return b[:0]
 }
 
-// connOpts carries the per-connection configuration the Upgrader (or a future
-// Dialer) resolves at construction. Zero fields take the documented defaults.
+// connOpts carries the per-connection configuration the Upgrader (server) or
+// Dialer (client) resolves at construction. Zero fields take the documented
+// defaults.
 type connOpts struct {
 	subprotocol     string
 	writeBufferSize int   // per-fragment payload capacity for NextWriter
