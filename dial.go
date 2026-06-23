@@ -122,42 +122,9 @@ func Dial(ctx context.Context, urlStr string) (*Conn, *http.Response, error) {
 // (RFC 6455 §5.3) and it requires the server's frames to be unmasked, rejecting a
 // masked server frame with close 1002.
 func (d *Dialer) Dial(ctx context.Context, urlStr string) (*Conn, *http.Response, error) {
-	u, err := url.Parse(urlStr)
+	addr, hostname, hostHeader, requestURI, secure, err := d.parseDialURL(urlStr)
 	if err != nil {
-		return nil, nil, fmt.Errorf("ws: invalid url: %w", err)
-	}
-	var secure bool
-	var defaultPort string
-	switch u.Scheme {
-	case "ws":
-		secure, defaultPort = false, "80"
-	case "wss":
-		secure, defaultPort = true, "443"
-	default:
-		return nil, nil, fmt.Errorf("ws: unsupported URL scheme %q (want ws or wss)", u.Scheme)
-	}
-
-	hostname := u.Hostname()
-	port := u.Port()
-	if port == "" {
-		port = defaultPort
-	}
-	addr := net.JoinHostPort(hostname, port)
-
-	// Host header: omit the port when it is the scheme default (RFC 7230 §5.4),
-	// else carry it (with IPv6 brackets via JoinHostPort).
-	hostHeader := hostname
-	if port != defaultPort {
-		hostHeader = net.JoinHostPort(hostname, port)
-	}
-
-	// Request-URI: origin-form (RFC 7230 §5.3.1), defaulting to "/".
-	requestURI := u.EscapedPath()
-	if requestURI == "" {
-		requestURI = "/"
-	}
-	if u.RawQuery != "" {
-		requestURI += "?" + u.RawQuery
+		return nil, nil, err
 	}
 
 	// Resolve the effective deadline: a ctx deadline wins; otherwise apply
@@ -175,8 +142,73 @@ func (d *Dialer) Dial(ctx context.Context, urlStr string) (*Conn, *http.Response
 		return nil, nil, err
 	}
 
-	// Apply the handshake deadline to the request write and response read. The
-	// dial and TLS handshake above already observed ctx; this covers the rest.
+	return d.handshakeOver(transport, requestURI, hostHeader, deadline, hasDeadline)
+}
+
+// DialConn performs the RFC 6455 §4.1 client handshake over an already-established
+// transport nc that the CALLER owns: no TCP dial or TLS wrap is done, so for a
+// "wss" urlStr the caller must pass an already-TLS-wrapped connection. urlStr
+// supplies the Host header and request-URI and its scheme is validated. This is
+// the entry point behind compatibility shims that expose a "dial over an existing
+// net.Conn" API (e.g. gorilla's NewClient, gws's NewClientFromConn). On any
+// handshake failure nc is closed and the *http.Response (when read) is returned.
+func (d *Dialer) DialConn(ctx context.Context, nc net.Conn, urlStr string) (*Conn, *http.Response, error) {
+	_, _, hostHeader, requestURI, _, err := d.parseDialURL(urlStr)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline && d.HandshakeTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, d.HandshakeTimeout)
+		defer cancel()
+	}
+	deadline, hasDeadline := ctx.Deadline()
+	return d.handshakeOver(nc, requestURI, hostHeader, deadline, hasDeadline)
+}
+
+// parseDialURL validates urlStr's scheme and derives the dial address, the TLS
+// SNI hostname, the Host header (omitting a scheme-default port per RFC 7230
+// §5.4), and the origin-form request-URI (RFC 7230 §5.3.1, defaulting to "/").
+func (d *Dialer) parseDialURL(urlStr string) (addr, hostname, hostHeader, requestURI string, secure bool, err error) {
+	u, err := url.Parse(urlStr)
+	if err != nil {
+		return "", "", "", "", false, fmt.Errorf("ws: invalid url: %w", err)
+	}
+	var defaultPort string
+	switch u.Scheme {
+	case "ws":
+		secure, defaultPort = false, "80"
+	case "wss":
+		secure, defaultPort = true, "443"
+	default:
+		return "", "", "", "", false, fmt.Errorf("ws: unsupported URL scheme %q (want ws or wss)", u.Scheme)
+	}
+	hostname = u.Hostname()
+	port := u.Port()
+	if port == "" {
+		port = defaultPort
+	}
+	addr = net.JoinHostPort(hostname, port)
+	hostHeader = hostname
+	if port != defaultPort {
+		hostHeader = net.JoinHostPort(hostname, port)
+	}
+	requestURI = u.EscapedPath()
+	if requestURI == "" {
+		requestURI = "/"
+	}
+	if u.RawQuery != "" {
+		requestURI += "?" + u.RawQuery
+	}
+	return addr, hostname, hostHeader, requestURI, secure, nil
+}
+
+// handshakeOver performs the client handshake — request write, response read, and
+// RFC 6455 §4.1 validation — over an already-established transport, returning the
+// live client *Conn on success. The transport is closed on any failure. deadline
+// (when hasDeadline) bounds the write and read and is cleared from the transport
+// before the live Conn is returned, so it never bleeds into application I/O.
+func (d *Dialer) handshakeOver(transport net.Conn, requestURI, hostHeader string, deadline time.Time, hasDeadline bool) (*Conn, *http.Response, error) {
 	if hasDeadline {
 		_ = transport.SetDeadline(deadline)
 	}
