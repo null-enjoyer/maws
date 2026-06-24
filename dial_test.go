@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickeodash/maws/internal/frame"
-	"github.com/nickeodash/maws/internal/httphead"
+	"github.com/null-enjoyer/maws/internal/frame"
+	"github.com/null-enjoyer/maws/internal/httphead"
 )
 
 // httpToWS rewrites an httptest "http://host" base URL to its "ws://host" form.

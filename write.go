@@ -4,8 +4,8 @@ import (
 	"errors"
 	"io"
 
-	"github.com/nickeodash/maws/internal/frame"
-	"github.com/nickeodash/maws/internal/pool"
+	"github.com/null-enjoyer/maws/internal/frame"
+	"github.com/null-enjoyer/maws/internal/pool"
 )
 
 // Write-path sentinel errors.
@@ -19,27 +19,23 @@ var (
 )
 
 // writevThreshold is the payload boundary (32 KiB) that splits the two server
-// framing strategies. BELOW it a data frame is
-// coalesced into a single buffer (the per-conn wscratch when it also fits, else a
-// pooled buffer) and emitted in one transport write — the proven small/mid path,
-// additionally gated on MaxHeaderSize+len(data) fitting wscratch so in practice
-// only payloads far below this bound use the scratch. AT OR ABOVE it a server
-// data frame is emitted zero-copy as [header][payload] via scatter-gather writev
-// (Item 5), eliminating the reassembly→framing payload copy and the fresh >1 MiB
-// framing allocation. Every message this large already pays a reassembly copy, so
-// removing the framing copy is pure win; smaller messages keep the coalesced path.
+// framing strategies. Below it a data frame is coalesced into a single buffer (the
+// per-conn wscratch when it fits, else a pooled buffer) and emitted in one transport
+// write. At or above it a server data frame is emitted zero-copy as [header][payload]
+// via scatter-gather writev, eliminating the reassembly→framing payload copy and the
+// fresh framing allocation; such a message already pays a reassembly copy, so this is
+// pure win.
 const writevThreshold = 32 << 10
 
-// frameWriter is the seam for zero-copy server framing (Item 5): an implementer
-// writes one framed message from TWO source buffers — the header and the payload —
-// without first coalescing them into a single heap buffer, so a large server echo
-// avoids the reassembly→framing payload copy and the per-message framing alloc.
+// frameWriter is the seam for zero-copy server framing: an implementer writes one
+// framed message from two source buffers (header and payload) without coalescing
+// them into a single heap buffer, so a large server echo avoids the
+// reassembly→framing payload copy and the per-message framing alloc.
 //
-// It is implemented ONLY by the epoll Engine's engineNetConn (engine_linux.go).
-// The blocking Conn's real net.Conn, the non-Linux Engine fallback's *Conn (a real
-// net.Conn), and the alloc-test in-memory conn do NOT implement it, so those paths
-// stay on the pooled single-buffer framing path — keeping two of the three Autobahn
-// runtimes and the WriteMessage=0 alloc assert byte-identical.
+// It is implemented only by the epoll Engine's engineNetConn (engine_linux.go); the
+// blocking Conn's real net.Conn, the non-Linux Engine fallback, and the alloc-test
+// in-memory conn do not, so those paths stay on the pooled single-buffer framing
+// path.
 type frameWriter interface {
 	writeFrame(header, payload []byte) (int, error)
 }
@@ -99,10 +95,9 @@ func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 		return err
 	}
 	rsv1 := false
-	// The scatter-gather decision keys on the UNCOMPRESSED length: a big message
-	// whose deflated body happens to land below writevThreshold (e.g. 64 KiB → ~22
-	// KiB) is still "large" and should skip the framing copy. Captured before data
-	// is reassigned to the compressed slice below.
+	// The scatter-gather decision keys on the uncompressed length: a big message whose
+	// deflated body lands below writevThreshold is still "large" and should skip the
+	// framing copy. Captured before data is reassigned to the compressed slice below.
 	rawLen := len(data)
 	if c.shouldCompressData(op, len(data)) {
 		comp, cerr := c.compress(data)
@@ -114,12 +109,10 @@ func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 	}
 	err = c.writeDataFrameLocked(op, data, rsv1, rawLen)
 	if rsv1 {
-		// Recycle the per-message compression scratch. When it was pre-sized from the
-		// mid pool (≥128 KiB message) return it to the shared free-list — the write
-		// has fully drained the body or COPIED its unsent tail into the engine queue,
-		// so no pooled bytes outlive this point, and an idle conn pins 0 mid bytes.
-		// Otherwise fall back to the per-conn shrinkPeakComp retain path (a
-		// sub-threshold buffer is kept for allocation-free reuse; M3).
+		// Recycle the per-message compression scratch. If it was pre-sized from the mid
+		// pool (≥128 KiB message) return it to the shared free-list, so an idle conn pins
+		// 0 mid bytes; otherwise fall back to the per-conn shrinkPeakComp retain path
+		// (a sub-threshold buffer is kept for allocation-free reuse).
 		if c.writeCompRef != nil {
 			pool.PutMid(c.writeCompRef)
 			c.writeCompRef = nil
@@ -137,12 +130,10 @@ func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 // size. A server does not mask; a client masks a copy in the pooled buffer, never
 // the caller's slice. Callers hold mu.
 //
-// rawLen is the UNCOMPRESSED payload length and drives the scatter-gather choice
-// (== len(data) for an uncompressed frame; the pre-deflate body length for an
-// RSV1 frame). Keying on it means a large compressed message whose deflated body
-// dips below writevThreshold still takes the zero-copy writeFrame path, skipping
-// the second copy of the already-staged compressed bytes (they live in the stable
-// conn-owned writeCompBuf, valid until the next compress() under mu).
+// rawLen is the uncompressed payload length and drives the scatter-gather choice
+// (== len(data) for an uncompressed frame; the pre-deflate body length for an RSV1
+// frame), so a large compressed message whose deflated body dips below
+// writevThreshold still takes the zero-copy writeFrame path.
 func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool, rawLen int) error {
 	if err := c.checkWritable(); err != nil {
 		return err
@@ -153,25 +144,20 @@ func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool, raw
 		h.MaskKey = c.newMaskKey()
 	}
 
-	// Zero-copy server framing (Item 5): a server data frame whose UNCOMPRESSED body
-	// is at or above the writev threshold is emitted as [header][payload] via the
-	// engine's scatter-gather writeFrame, skipping the framing buffer entirely — no
-	// reassembly→framing copy of the payload, no fresh >1 MiB framing allocation. For
-	// a compressed (RSV1) frame this also drops the SECOND copy of the deflated body:
-	// it already sits in the stable conn-owned writeCompBuf, so writeFrame reads it
-	// directly instead of pool.Get+copy. A server never masks, so data is only READ
-	// here and is neither modified nor retained (any partial-write tail is COPIED into
-	// the engine queue, so the next compress() reusing writeCompBuf is safe). Only the
-	// Engine's engineNetConn implements frameWriter; every other conn (the blocking
-	// real net.Conn, the non-Linux fallback, the alloc-test in-memory conn) falls
-	// through to the proven pooled single-buffer path, keeping those byte-identical.
+	// Zero-copy server framing: a server data frame whose uncompressed body is at or
+	// above the writev threshold is emitted as [header][payload] via the engine's
+	// scatter-gather writeFrame, skipping the framing buffer entirely. For a compressed
+	// (RSV1) frame this also drops the second copy of the deflated body, which already
+	// sits in the stable conn-owned writeCompBuf. A server never masks, so data is only
+	// read here and is neither modified nor retained (a partial-write tail is copied
+	// into the engine queue). Only engineNetConn implements frameWriter; every other
+	// conn falls through to the pooled single-buffer path.
 	if c.isServer && rawLen >= writevThreshold {
 		if fw, ok := c.conn.(frameWriter); ok {
 			// Encode the header into the per-conn wscratch (held under mu, idle on this
-			// path since wscratch only frames sub-threshold payloads). wscratch is a
-			// Conn field — already heap-backed — so handing a slice of it to the
-			// frameWriter interface costs no allocation, unlike a stack array which the
-			// interface call would force to escape.
+			// path). wscratch is a Conn field — already heap-backed — so handing a slice
+			// of it to the frameWriter interface costs no allocation, unlike a stack
+			// array which the interface call would force to escape.
 			hn, err := frame.EncodeHeader(c.wscratch[:frame.MaxHeaderSize], h)
 			if err != nil {
 				return err
@@ -279,11 +265,10 @@ func (c *Conn) finishWriterLocked() error {
 	if c.writerCompress {
 		c.writerCompress = false
 		err := c.flushCompressedMessageLocked()
-		// Release the message-body accumulation buffer if it grew oversized (M3):
-		// a streamed multi-MB compressed message must not pin its peak body buffer
-		// for the conn's lifetime. writerCompBuf holds the UNCOMPRESSED body (≤64KiB
-		// for a 64KiB message → exactly 65536, retained by the plain bound), so it
-		// keeps the 64KiB shrinkPeak, not the raised compressed bound.
+		// Release the message-body accumulation buffer if it grew oversized, so a
+		// streamed multi-MB compressed message does not pin its peak body buffer for the
+		// conn's lifetime. writerCompBuf holds the uncompressed body, so it keeps the
+		// plain shrinkPeak, not the raised compressed bound.
 		c.writerCompBuf = shrinkPeak(c.writerCompBuf)
 		return err
 	}
@@ -307,8 +292,7 @@ func (c *Conn) flushCompressedMessageLocked() error {
 	}
 	werr := c.writeDataFrameLocked(c.writerOp, comp, true, len(body))
 	// Recycle the compression-output scratch: return a mid-pool buffer to the shared
-	// free-list (the write drained/copied the body, so nothing pooled outlives this),
-	// else fall back to the per-conn shrinkPeakComp retain path (M3).
+	// free-list, else fall back to the per-conn shrinkPeakComp retain path.
 	if c.writeCompRef != nil {
 		pool.PutMid(c.writeCompRef)
 		c.writeCompRef = nil

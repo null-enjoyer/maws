@@ -25,8 +25,8 @@ var errNotSyscallConn = errors.New("epoll: net.Conn does not implement syscall.C
 //
 // WHY level-triggered (never EPOLLET): on EPOLLIN the owning loop reads until
 // EAGAIN, on EPOLLOUT it drains the queued write tail. Level-triggered is the
-// simplest model that cannot drop a readiness edge, and it is exactly what the
-// spike proved. Edge-triggered is a deliberate post-v1 opt-in.
+// simplest model that cannot drop a readiness edge. Edge-triggered is a
+// deliberate post-v1 opt-in.
 //
 // Concurrency contract: Wait is single-consumer — only the one loop goroutine
 // that owns this Poller may call it, because Wait reuses the internal `events`
@@ -249,7 +249,7 @@ func fromEpoll(ev uint32) Event {
 // DupConnFD extracts the underlying kernel fd from a net.Conn and dups it so
 // the dup is owned by the Engine, detached from the Go runtime netpoller.
 //
-// The pattern (proven by the spike): reach the fd via SyscallConn().Control,
+// The pattern: reach the fd via SyscallConn().Control,
 // syscall.Dup it (a new fd onto the SAME open file description), then set
 // close-on-exec on the dup.
 //

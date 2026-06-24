@@ -10,8 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nickeodash/maws/internal/frame"
-	"github.com/nickeodash/maws/internal/utf8x"
+	"github.com/null-enjoyer/maws/internal/frame"
+	"github.com/null-enjoyer/maws/internal/pmd"
+	"github.com/null-enjoyer/maws/internal/utf8x"
 )
 
 // defaultWriteBufferSize is the per-fragment payload capacity used by NextWriter
@@ -20,8 +21,8 @@ import (
 const defaultWriteBufferSize = 4096
 
 // defaultMaxMessageSize is the inbound read limit applied when MaxMessageSize is
-// left zero (32 MiB, also the default zip-bomb cap for M3). A message exceeding
-// the limit fails with close 1009.
+// left zero (32 MiB, also the default zip-bomb cap). A message exceeding the limit
+// fails with close 1009.
 const defaultMaxMessageSize = 32 << 20
 
 // errCloseSent is the sticky write error returned by every write attempted after
@@ -35,35 +36,26 @@ var errCloseSent = errors.New("ws: close frame already sent")
 var ErrControlTooLong = errors.New("ws: control frame payload exceeds 125 bytes")
 
 // peakBufThreshold is the capacity above which a per-connection reassembly or
-// compression buffer is RELEASED (rather than retained at len 0) once the message
-// it held has been delivered (M3). A connection that once received or sent one
-// large message would otherwise pin up to ReadLimit bytes for its entire
-// lifetime — N idle connections × that peak is a memory-amplification DoS. The
-// common small-message path keeps its sub-threshold buffer (no realloc, so the
-// allocation-free steady state is preserved); only an oversized buffer is dropped.
+// compression buffer is released (rather than retained at len 0) once its message
+// has been delivered. Otherwise a connection that once handled one large message
+// would pin up to ReadLimit bytes for its lifetime — N idle connections × that
+// peak is a memory-amplification DoS. The common small-message path keeps its
+// sub-threshold buffer, preserving the allocation-free steady state.
 const peakBufThreshold = 64 << 10
 
-// compressedPeakBufThreshold is the (higher) retention bound for the COMPRESSED-
+// compressedPeakBufThreshold is the higher retention bound for the compressed-
 // output permessage-deflate scratch buffers (writeCompBuf, readCompBuf). An
-// INCOMPRESSIBLE 64 KiB message deflates to slightly MORE than 64 KiB, so these
-// grow to the ~80 KiB size class — just over peakBufThreshold — and the plain
-// shrinkPeak would release them every message and force a fresh grow+copy on the
-// next (the dominant cost on the 64 KiB random/deflate echo). 128 KiB retains them
-// while staying as close as practical to the 64 KiB M3 bound; larger bodies are
-// still released.
-//
-// HONEST M3 NOTE: this is NOT free for the idle-memory budget. A connection that
-// processes one >64 KiB compressed message then idles pins these buffers at up to
-// 128 KiB each (vs released before) — the compressed-then-idle ceiling rises from
-// 64 KiB to 128 KiB per such buffer. A connection that never compressed pins
-// nothing. The UNCOMPRESSED accumulation (writerCompBuf) and DECOMPRESSED output
-// (readInflated) stay on the plain 64 KiB bound: a 64 KiB body is exactly 65536,
-// already retained by shrinkPeak, so they need no raised bound.
+// incompressible 64 KiB message deflates to ~80 KiB — just over peakBufThreshold —
+// so the plain shrinkPeak would release these every message and force a fresh
+// grow+copy on the next. 128 KiB retains them; larger bodies are still released.
+// Tradeoff: a connection that compressed one >64 KiB message then idles pins up to
+// 128 KiB per buffer. The uncompressed/decompressed buffers stay on the plain
+// bound (a 64 KiB body fits it exactly).
 const compressedPeakBufThreshold = 128 << 10
 
-// shrinkPeak returns b reset to length 0 for reuse, EXCEPT when its capacity
+// shrinkPeak returns b reset to length 0 for reuse, except when its capacity
 // exceeds peakBufThreshold, in which case it returns nil so the large backing
-// array can be garbage-collected (M3). Callers assign the result back.
+// array can be garbage-collected. Callers assign the result back.
 func shrinkPeak(b []byte) []byte {
 	if cap(b) > peakBufThreshold {
 		return nil
@@ -85,9 +77,10 @@ func shrinkPeakComp(b []byte) []byte {
 // defaults.
 type connOpts struct {
 	subprotocol     string
-	writeBufferSize int   // per-fragment payload capacity for NextWriter
-	maxMessageSize  int64 // inbound read limit; <=0 means "no limit"
-	compression     bool  // permessage-deflate was negotiated for this conn
+	writeBufferSize int              // per-fragment payload capacity for NextWriter
+	maxMessageSize  int64            // inbound read limit; <=0 means "no limit"
+	compression     bool             // permessage-deflate was negotiated for this conn
+	flateFactory    pmd.FlateFactory // deflate engine; nil selects the stdlib default
 }
 
 // Conn is a WebSocket connection. Its read side (ReadMessage/NextReader and the
@@ -101,6 +94,11 @@ type connOpts struct {
 // errEngineRead, Set*Deadline return an error, and SetReadLimit is inert (the
 // limit is fixed at upgrade). The write methods behave identically in both
 // runtimes.
+//
+// Closing: Close(code, reason) starts the graceful WebSocket close handshake
+// (sends a Close frame; the transport is released later); CloseNow drops the
+// transport immediately. The two take different arguments, so *Conn deliberately
+// does not implement io.Closer — there is no single argument-free Close.
 type Conn struct {
 	conn        net.Conn
 	isServer    bool
@@ -114,11 +112,10 @@ type Conn struct {
 
 	// mu is the write lock, held for the full duration of every write method so
 	// concurrent writers serialize at whole-message granularity and a control
-	// frame can only slot in BETWEEN data fragments (RFC 6455 §5.4), never tear
+	// frame can only slot in between data fragments (RFC 6455 §5.4), never tear
 	// one. All write-side state below is guarded by it. A sync.Mutex (not a
-	// channel) because no caller needs a timed/try acquire — and profiling showed
-	// a 1-slot channel's chansend/chanrecv dominate small-message write CPU,
-	// whereas an uncontended sync.Mutex.Lock is a single atomic CAS.
+	// channel): no caller needs a timed/try acquire, and an uncontended Lock is a
+	// single atomic CAS where a 1-slot channel's chansend/chanrecv dominated CPU.
 	mu sync.Mutex
 
 	writeErr  error // sticky first write failure; all later writes return it
@@ -135,10 +132,9 @@ type Conn struct {
 	// never disturbs an open message writer's bytes staged in writeBuf.
 	controlBuf [frame.MaxHeaderSize + frame.MaxControlPayload]byte
 
-	// wscratch frames a SMALL data message (header + payload ≤ len(wscratch)) in
-	// place, so WriteMessage on a tiny payload skips the sync.Pool Get/Put pair.
-	// It is a fixed per-conn field (not a per-op heap alloc), used only under mu,
-	// so WriteMessage stays zero-allocation. Larger messages keep the pooled path.
+	// wscratch frames a small data message (header + payload ≤ len(wscratch)) in
+	// place, so WriteMessage on a tiny payload skips the sync.Pool Get/Put pair and
+	// stays zero-allocation. Larger messages keep the pooled path.
 	wscratch [256]byte
 
 	// Message-writer state for NextWriter, all guarded by mu. The heavy state is
@@ -156,16 +152,20 @@ type Conn struct {
 	maskRNG *rand.ChaCha8
 
 	// --- permessage-deflate (RFC 7692), resolved at construction by Upgrade. ---
-	// readDeflate/writeDeflate are set together when the handshake negotiated
-	// permessage-deflate; they gate the read decompression and write compression
-	// paths. enableWriteCompression is the application toggle (default true once
-	// negotiated, matching gorilla); compressionLevel is the flate level applied
-	// to outbound compressed messages. All four are written once before the conn
-	// is handed to the caller, so they race nothing.
+	// readDeflate/writeDeflate gate the read-decompression and write-compression
+	// paths, set together when the handshake negotiated permessage-deflate.
+	// enableWriteCompression is the application toggle (default true once
+	// negotiated); compressionLevel is the flate level for outbound messages. All
+	// four are written once before the conn is handed to the caller.
 	readDeflate            bool
 	writeDeflate           bool
 	enableWriteCompression bool
 	compressionLevel       int
+
+	// flateFactory selects the permessage-deflate engine for this connection's
+	// compress/decompress pools. nil selects the stdlib default (pmd.PoolFor(nil)).
+	// Resolved once at construction from Upgrader/Dialer.FlateFactory.
+	flateFactory pmd.FlateFactory
 
 	// Write-side compression scratch, guarded by mu. writeCompBuf is the reused
 	// per-message compress-output buffer; writerCompBuf accumulates an open
@@ -178,9 +178,8 @@ type Conn struct {
 
 	// writeCompRef owns the pooled writeCompBuf backing when a ≥128 KiB message's
 	// compressed output was pre-sized from the mid pool (pool.GetMid in compress);
-	// nil otherwise. It is returned (pool.PutMid) AFTER writeDataFrameLocked
-	// returns — the write fully drained the body or COPIED its unsent tail into the
-	// engine queue, so no pooled bytes outlive the call. Guarded by mu.
+	// nil otherwise. It is returned (pool.PutMid) after writeDataFrameLocked
+	// returns, by which point no pooled bytes outlive the call. Guarded by mu.
 	writeCompRef *[]byte
 
 	// Read-side compression state, owned by the reading goroutine. readCompressed
@@ -228,6 +227,7 @@ func newConn(nc net.Conn, br *bufio.Reader, isServer bool, opts connOpts) *Conn 
 		br:              br,
 		writeBufferSize: wbs,
 		readLimit:       opts.maxMessageSize,
+		flateFactory:    opts.flateFactory,
 	}
 	if !isServer {
 		// A client masks every frame (RFC 6455 §5.3). crypto/rand seeds the
@@ -307,10 +307,7 @@ func (c *Conn) Close(code StatusCode, reason string) error {
 // stuck read or write.
 func (c *Conn) CloseNow() error { return c.conn.Close() }
 
-// lock acquires the write lock, blocking until it is free.
-func (c *Conn) lock() { c.mu.Lock() }
-
-// unlock releases the write lock.
+func (c *Conn) lock()   { c.mu.Lock() }
 func (c *Conn) unlock() { c.mu.Unlock() }
 
 // checkWritable reports the sticky write error, or errCloseSent once a Close

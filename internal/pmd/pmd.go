@@ -214,12 +214,13 @@ func NewReader() *Reader {
 // On any error dst is returned at its original length (no partial output).
 func (r *Reader) Decompress(dst, src []byte, maxSize int) ([]byte, error) {
 	start := len(dst)
-	// klauspost's inflater picks its decode routine by a concrete-type switch on
-	// the source: only *bytes.Reader reaches the fast inlined decoder; a custom
-	// Reader falls to the slow per-byte generic path. Feed a *bytes.Reader over a
-	// contiguous body‖sync-flush-tail slice. With >=4 bytes spare the 4-byte tail
-	// appends in place (zero alloc); with no spare, fall back to tailReader, which
-	// streams the tail without forcing a realloc.
+	// Feed the inflater a *bytes.Reader over a contiguous body‖sync-flush-tail
+	// slice: a *bytes.Reader is an io.ByteReader, so flate skips the allocating
+	// bufio.Reader wrap, and engines that fast-path a concrete *bytes.Reader source
+	// (e.g. the klauspost submodule's inlined decoder) reach it instead of the slow
+	// per-byte generic path. With >=4 bytes spare the 4-byte tail appends in place
+	// (zero alloc); with no spare, fall back to tailReader, which streams the tail
+	// without forcing a realloc.
 	var err error
 	if cap(src)-len(src) >= len(deflateTail) {
 		r.br.Reset(append(src, deflateTail[:]...))

@@ -8,7 +8,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/nickeodash/maws/internal/httphead"
+	"github.com/null-enjoyer/maws/internal/httphead"
 )
 
 // Upgrader holds the server handshake policy. Its zero value is usable: it
@@ -40,12 +40,20 @@ type Upgrader struct {
 	// Compression enables permessage-deflate negotiation (RFC 7692). When set and
 	// the client offers a valid permessage-deflate extension, the server accepts
 	// it with no context takeover in either direction (declining any reduced
-	// server_max_window_bits, which stdlib compress/flate cannot emit). Inbound
+	// server_max_window_bits, which the deflate codec cannot emit). Inbound
 	// compressed messages are decompressed transparently and outbound text/binary
 	// messages are compressed; an empty message is sent uncompressed.
 	Compression bool
 
-	// MaxMessageSize caps inbound messages (and is the M3 zip-bomb cap). A
+	// FlateFactory selects the permessage-deflate engine used once Compression is
+	// negotiated. nil (the default) uses the in-tree, dependency-free stdlib
+	// compress/flate engine. Supply a factory for a faster engine — e.g.
+	// klauspost.Factory{} from github.com/null-enjoyer/maws/compress/klauspost.
+	// The factory chooses only the engine that produces raw DEFLATE bytes; it has
+	// no effect on negotiation or safety, so Compression's behavior is unchanged.
+	FlateFactory FlateFactory
+
+	// MaxMessageSize caps inbound messages (and is the zip-bomb cap). A
 	// message exceeding it fails with close 1009. 0 selects the 32 MiB default.
 	MaxMessageSize int64
 
@@ -60,6 +68,7 @@ type Upgrader struct {
 // already written the corresponding HTTP error response when it returns one.
 type HandshakeError struct{ Reason string }
 
+// Error returns the rejection reason, prefixed with "ws: ".
 func (e *HandshakeError) Error() string { return "ws: " + e.Reason }
 
 // rejectErr writes an HTTP error response and returns the matching
@@ -104,6 +113,7 @@ func (u *Upgrader) Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error
 		writeBufferSize: u.WriteBufferSize,
 		maxMessageSize:  u.maxMessageSize(),
 		compression:     compressed,
+		flateFactory:    u.FlateFactory,
 	}), nil
 }
 
@@ -150,12 +160,11 @@ func (u *Upgrader) handshake(w http.ResponseWriter, r *http.Request) (net.Conn, 
 		subprotocol = httphead.SelectSubprotocol(u.Subprotocols, offered)
 	}
 
-	// permessage-deflate negotiation (RFC 7692). When Compression is set, accept
-	// the first valid permessage-deflate offer, forcing no-context-takeover both
-	// directions and declining any reduced server_max_window_bits (stdlib flate
-	// cannot emit a reduced compress window — declining is conformant, RFC 7692
-	// §7.1.2). A malformed header or no acceptable offer leaves the connection
-	// uncompressed (unchanged M2 behavior).
+	// permessage-deflate negotiation (RFC 7692). When Compression is set, accept the
+	// first valid offer, forcing no-context-takeover both directions and declining any
+	// reduced server_max_window_bits (the flate codec cannot emit a reduced compress
+	// window — declining is conformant, RFC 7692 §7.1.2). A malformed header or no
+	// acceptable offer leaves the connection uncompressed.
 	compressionResponse := ""
 	if u.Compression {
 		if resp, ok := negotiateCompression(r.Header.Values("Sec-WebSocket-Extensions")); ok {

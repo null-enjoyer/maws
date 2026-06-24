@@ -312,9 +312,9 @@ func TestDecompressGarbageErrorsNoPanic(t *testing.T) {
 	}
 }
 
-// --- Criterion 5: pooled reuse + allocs strictly below gorilla M0 ------------
+// --- Criterion 5: pooled reuse + allocs strictly below gorilla ------------
 
-// gorilla v1.5.3 M0 baselines (internal/spike/gorillabench/RESULTS.txt),
+// gorilla v1.5.3 baselines,
 // deflate allocs/op at 125B / 1KB / 64KB. The codec must be strictly below
 // these. These are full WriteMessage/ReadMessage paths; the pure codec is a
 // subset, so the comparison is conservative.
@@ -442,11 +442,11 @@ func TestConcurrentPoolUse(t *testing.T) {
 // TestCodecPoolSurvivesGC is the distinguishing property of the GC-surviving
 // codec free-list versus the sync.Pool it replaces: a codec returned to the
 // pool is still cached for reuse after a GC. A sync.Pool would have evicted it,
-// forcing a full klauspost rebuild on the next message (the ~5 allocs/op
+// forcing a full codec rebuild on the next message (the ~5 allocs/op
 // residual under the GC-heavy large-deflate echo workload).
 func TestCodecPoolSurvivesGC(t *testing.T) {
 	var wp codecPool[*Writer]
-	w, err := newWriter(klauspostFactory{}, flate.DefaultCompression)
+	w, err := newWriter(stdlibFactory{}, flate.DefaultCompression)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +459,7 @@ func TestCodecPoolSurvivesGC(t *testing.T) {
 	}
 
 	var rp codecPool[*Reader]
-	r := newReader(klauspostFactory{})
+	r := newReader(stdlibFactory{})
 	rp.put(r)
 	runtime.GC()
 	if got, ok := rp.get(); !ok || got != r {
@@ -477,7 +477,7 @@ func TestCodecPoolCapAndMiss(t *testing.T) {
 	}
 	total := codecShards * codecSlotsPerCell
 	for i := 0; i < total+10; i++ {
-		p.put(newReader(klauspostFactory{}))
+		p.put(newReader(stdlibFactory{}))
 	}
 	got := 0
 	for {
@@ -501,11 +501,58 @@ func TestInvalidLevelRejected(t *testing.T) {
 	}
 }
 
+// --- Pluggable-engine seam (PoolFor with a non-default factory) ---------------
+
+// fakeFactory is a tiny in-test FlateFactory that delegates to stdlib
+// compress/flate. It stands in for an out-of-tree engine (e.g. the klauspost
+// submodule) so the seam — PoolFor(factory) routing through a SUPPLIED engine
+// rather than the default stdlib defaultPool — is exercised without taking a
+// third-party dependency in the dependency-free root module. It is a distinct,
+// comparable zero-size type, so PoolFor maps it to its own shared pool.
+type fakeFactory struct{}
+
+func (fakeFactory) NewFlateWriter(level int) (FlateWriter, error) {
+	return flate.NewWriter(io.Discard, level)
+}
+
+func (fakeFactory) NewFlateReader() FlateReader {
+	return flate.NewReader(nil).(FlateReader)
+}
+
+func TestPoolForSuppliedFactory(t *testing.T) {
+	p := PoolFor(fakeFactory{})
+	if p == nil {
+		t.Fatal("PoolFor(fakeFactory{}) returned nil")
+	}
+	// A supplied factory must NOT collapse onto the default stdlib pool: a non-nil
+	// comparable factory gets its own shared pool (Decision 3).
+	if p == PoolFor(nil) {
+		t.Fatal("supplied factory shares the default pool; PoolFor must give it its own")
+	}
+	// The same factory value always yields the same pool, process-wide.
+	if p != PoolFor(fakeFactory{}) {
+		t.Fatal("PoolFor(fakeFactory{}) returned different pools for equal factory values")
+	}
+	// And it round-trips: the seam carries compression behavior end to end.
+	payload := bytes.Repeat([]byte("pluggable engine seam "), 256)
+	comp, err := p.Compress(nil, payload, flate.DefaultCompression)
+	if err != nil {
+		t.Fatalf("Compress via supplied factory: %v", err)
+	}
+	got, err := p.Decompress(nil, comp, len(payload)+1024)
+	if err != nil {
+		t.Fatalf("Decompress via supplied factory: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("supplied-factory round-trip mismatch: %d vs %d bytes", len(got), len(payload))
+	}
+}
+
 // --- Assumption probes (A1, A3) ----------------------------------------------
 
 // TestFlateResetterSupportsDictionary validates assumption A1: the stdlib flate
-// reader implements flate.Resetter and Reset accepts a preset dictionary. S3.4
-// (context takeover) depends on this. If this fails, S3.4 must be re-planned.
+// reader implements flate.Resetter and Reset accepts a preset dictionary;
+// context takeover depends on this.
 func TestFlateResetterSupportsDictionary(t *testing.T) {
 	dict := []byte("the quick brown fox jumps over the lazy dog ")
 	msg := []byte("the quick brown fox is quick and brown")

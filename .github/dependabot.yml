@@ -1,0 +1,25 @@
+version: 2
+updates:
+  # Root library module
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+
+  # Benchmark module (competitor deps live here, not in the library)
+  - package-ecosystem: gomod
+    directory: /bench
+    schedule:
+      interval: weekly
+
+  # Klauspost compression sub-module
+  - package-ecosystem: gomod
+    directory: /compress/klauspost
+    schedule:
+      interval: weekly
+
+  # GitHub Actions
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

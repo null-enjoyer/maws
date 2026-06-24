@@ -4,19 +4,18 @@ import (
 	"errors"
 	"io"
 
-	"github.com/nickeodash/maws/internal/frame"
-	"github.com/nickeodash/maws/internal/httphead"
-	"github.com/nickeodash/maws/internal/pmd"
-	"github.com/nickeodash/maws/internal/pool"
+	"github.com/null-enjoyer/maws/internal/frame"
+	"github.com/null-enjoyer/maws/internal/httphead"
+	"github.com/null-enjoyer/maws/internal/pmd"
+	"github.com/null-enjoyer/maws/internal/pool"
 )
 
-// permessage-deflate (RFC 7692) wiring. maws v1 uses NO context takeover in
-// either direction: every message is compressed and decompressed independently
-// with a per-message dictionary reset, served by the pooled deflate codec in
-// internal/pmd (klauspost by default; pluggable via FlateFactory). The handshake
-// negotiation lives in negotiateCompression; the
-// per-connection read/write codec helpers live here and are driven from read.go
-// and write.go.
+// permessage-deflate (RFC 7692) wiring. maws uses no context takeover in either
+// direction: every message is compressed and decompressed independently with a
+// per-message dictionary reset, served by the pooled deflate codec in internal/pmd
+// (stdlib compress/flate by default; pluggable via FlateFactory). The handshake
+// negotiation lives in negotiateCompression; the per-connection read/write codec
+// helpers live here and are driven from read.go and write.go.
 
 // defaultCompressionLevel is the flate level used for outbound compressed
 // messages once permessage-deflate is negotiated. Level 1 (flate.BestSpeed)
@@ -35,8 +34,9 @@ var errInvalidDeflate = errors.New("ws: invalid compressed message")
 // client_no_context_takeover (maws v1 retains no cross-message dictionary in
 // either direction) and DECLINES any offer that requests a reduced
 // server->client LZ77 window: the deflate codec emits a full 32 KiB (15-bit)
-// window (true for both the default klauspost engine and stdlib compress/flate),
-// so agreeing to a smaller one would put a non-compliant stream on the wire —
+// window (true for the default stdlib compress/flate engine and any pluggable
+// FlateFactory), so agreeing to a smaller one would put a non-compliant stream on
+// the wire —
 // declining such an offer is conformant (RFC 7692 §7.1.2).
 //
 // It returns the response Sec-WebSocket-Extensions value and ok=true when a
@@ -61,7 +61,7 @@ func negotiateCompression(extHeaders []string) (responseValue string, ok bool) {
 //	permessage-deflate; server_no_context_takeover; client_no_context_takeover
 //
 // rendered through httphead.OfferDeflate so the offer cannot drift from the
-// server-side response renderer (gorilla parity, probe-pinned). v1 offers no
+// server-side response renderer (gorilla-compatible on the wire). v1 offers no
 // window-bits parameters — the codec uses the full 32 KiB (15-bit) window in both
 // directions.
 func clientDeflateOffer() string {
@@ -134,19 +134,17 @@ func (c *Conn) decompressCap() int {
 // the no-context-takeover pooled deflate codec. Callers hold mu.
 func (c *Conn) compress(src []byte) ([]byte, error) {
 	dst := c.writeCompBuf[:0]
-	// A raw message ≥128 KiB pushes the deflated body across
-	// compressedPeakBufThreshold (incompressible → STORED, ~src bytes) OR dribbles
-	// out in many small huffman chunks (compressible) — both make writeCompBuf churn
-	// every message. Pre-size from an upper bound on the STORED-block output
-	// (src + ~5 B/64 KiB + 4 B sync-flush tail) so the appendWriter never grows the
-	// pooled buffer. Out-of-range (>2 MiB margin) falls through to today's path.
+	// A raw message ≥128 KiB pushes the deflated body across compressedPeakBufThreshold,
+	// making writeCompBuf churn every message. Pre-size from an upper bound on the
+	// stored-block output (src + ~5 B/64 KiB + 4 B sync-flush tail) so the appendWriter
+	// never grows the pooled buffer. Out-of-range falls through to the per-conn path.
 	if len(src) >= pool.MinMid {
 		if n := len(src) + len(src)>>6 + 64; n <= pool.MaxMid {
 			c.writeCompRef = pool.GetMid(n)
 			dst = (*c.writeCompRef)[:0]
 		}
 	}
-	out, err := pmd.PoolFor(nil).Compress(dst, src, c.compressionLevel)
+	out, err := pmd.PoolFor(c.flateFactory).Compress(dst, src, c.compressionLevel)
 	if err != nil {
 		if c.writeCompRef != nil {
 			pool.PutMid(c.writeCompRef)
@@ -155,9 +153,9 @@ func (c *Conn) compress(src []byte) ([]byte, error) {
 		return nil, err
 	}
 	if c.writeCompRef != nil && cap(out) != cap(*c.writeCompRef) {
-		// Margin defied (defensive): Compress grew past the pooled class → out is a
-		// fresh-make, the pooled buffer abandoned. Recycle it now; the post-write hook
-		// then sees writeCompRef==nil and falls back to shrinkPeakComp.
+		// Defensive: Compress grew past the pooled class, so out is a fresh make and the
+		// pooled buffer is abandoned. Recycle it now; the post-write hook then sees
+		// writeCompRef==nil and falls back to shrinkPeakComp.
 		pool.PutMid(c.writeCompRef)
 		c.writeCompRef = nil
 	}
@@ -169,7 +167,7 @@ func (c *Conn) compress(src []byte) ([]byte, error) {
 // tail is re-appended by the codec) into a fresh, caller-owned slice bounded by
 // decompressCap. Owned by the reading goroutine.
 func (c *Conn) decompress(comp []byte) ([]byte, error) {
-	return pmd.PoolFor(nil).Decompress(nil, comp, c.decompressCap())
+	return pmd.PoolFor(c.flateFactory).Decompress(nil, comp, c.decompressCap())
 }
 
 // collectCompressed reads the entire current compressed message — every frame
@@ -296,11 +294,11 @@ func (c *Conn) readInflatedRead(p []byte) (int, error) {
 	if c.readInflatedPos >= len(c.readInflated) {
 		c.readMsgType = 0 // fully delivered: end of message
 		// Release the compressed-body and inflated-body scratch if either grew
-		// oversized (M3): an idle connection that once received one large
-		// compressed message must not pin its peak buffers (up to ReadLimit) for
-		// the rest of its life. Sub-threshold buffers are kept for reuse.
-		c.readCompBuf = shrinkPeakComp(c.readCompBuf) // compressed input: ~80KiB for incompressible 64KiB
-		c.readInflated = shrinkPeak(c.readInflated)   // decompressed output: ≤64KiB, plain bound suffices
+		// oversized, so an idle connection that once received one large compressed
+		// message does not pin its peak buffers (up to ReadLimit). Sub-threshold
+		// buffers are kept for reuse.
+		c.readCompBuf = shrinkPeakComp(c.readCompBuf) // compressed input
+		c.readInflated = shrinkPeak(c.readInflated)   // decompressed output
 		return 0, io.EOF
 	}
 	if len(p) == 0 {

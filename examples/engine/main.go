@@ -7,10 +7,16 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
-	ws "github.com/nickeodash/maws"
+	ws "github.com/null-enjoyer/maws"
 )
 
 // echoHandler echoes every complete inbound message. It also implements the
@@ -57,10 +63,27 @@ func main() {
 	if err != nil {
 		log.Fatalf("NewEngine: %v", err)
 	}
-	defer eng.Close()
+
+	// Shut down cleanly on Ctrl-C or SIGTERM: drain the HTTP listener first,
+	// then close the Engine so connections already upgraded finish their close
+	// handshakes before the process exits.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	addr := ":9002"
-	http.Handle("/", eng.Handler())
+	srv := &http.Server{Addr: addr, Handler: eng.Handler()}
+
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+		_ = eng.Close()
+	}()
+
 	log.Printf("maws engine echo server listening on %s", addr)
-	log.Fatal(http.ListenAndServe(addr, nil))
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatalf("ListenAndServe: %v", err)
+	}
+	log.Println("server stopped")
 }

@@ -62,11 +62,14 @@ type CloseHandler interface {
 }
 
 // EngineOptions configures NewEngine. It embeds Upgrader so the handshake policy
-// (Subprotocols, OriginPatterns, Compression, MaxMessageSize, buffer sizes) is
-// configured exactly as for the blocking server.
+// (Subprotocols, OriginPatterns, Compression, FlateFactory, MaxMessageSize,
+// buffer sizes) is configured exactly as for the blocking server.
 type EngineOptions struct {
 	// Upgrader is the embedded handshake policy applied to every upgrade the
-	// Engine's Handler serves.
+	// Engine's Handler serves. Its FlateFactory selects the permessage-deflate
+	// engine for every connection the Engine drives (nil = the dependency-free
+	// stdlib default); set it via EngineOptions{Upgrader: ws.Upgrader{...}}, the
+	// same way Compression and the other handshake fields are configured.
 	Upgrader
 
 	// Workers is the number of epoll shards (Linux) / has no effect on the

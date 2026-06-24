@@ -4,10 +4,10 @@ import (
 	"encoding/binary"
 	"math/bits"
 
-	"github.com/nickeodash/maws/internal/frame"
-	"github.com/nickeodash/maws/internal/pmd"
-	"github.com/nickeodash/maws/internal/pool"
-	"github.com/nickeodash/maws/internal/utf8x"
+	"github.com/null-enjoyer/maws/internal/frame"
+	"github.com/null-enjoyer/maws/internal/pmd"
+	"github.com/null-enjoyer/maws/internal/pool"
+	"github.com/null-enjoyer/maws/internal/utf8x"
 )
 
 // Fixed-header wire bits (RFC 6455 §5.2), mirrored from read.go so the fail-fast
@@ -49,7 +49,7 @@ type Parser struct {
 	inflated   []byte          // reused decompression-output buffer
 	utf8       utf8x.Validator // incremental UTF-8 validation of text payloads
 
-	// --- huge-message reassembly (Phase 3) ---
+	// --- huge-message reassembly ---
 	// bigRef owns the current reassembly buffer when it was drawn from the shared
 	// big-buffer free-list (pool.GetBig); nil for small/aliased/compressed
 	// messages. It is returned to the free-list (pool.PutBig) ONLY after
@@ -280,29 +280,21 @@ func (p *Parser) beginFrame() error {
 		// frame: the declared length is exact. FRAGMENTED (first frame FIN=0): the
 		// frame length is only this fragment, so size from the per-conn compHint (the
 		// prior identical-size message's realized compressed length) — without this,
-		// real clients that fragment (gorilla's 4KB writes → ~33 frames/128KiB) never
-		// pre-size and pay the ~11× TCP-read append ramp (the dominant 128KiB/random
-		// alloc cost). Pre-sizing kills BOTH compBuf's per-message threshold-release
-		// AND that ramp (the append in consumeCompressed then never grows).
+		// a fragmenting client never pre-sizes and pays the per-segment append ramp.
+		// Pre-sizing kills both compBuf's per-message threshold-release and that ramp.
 		//
-		// Gate >= MinMid keeps the won <=64KiB band on the per-conn append path (a
-		// <=64KiB body's compressed length, and hence its compHint, is < MinMid). The
-		// ReadLimit gate keeps this reject-before-allocate: the pool is consulted ONLY
-		// for a size the server would actually accept (<= ReadLimit), so a declared
-		// length over the limit allocates nothing and is rejected at the ReadLimit
-		// check that follows — no GetMid, hence no compRef to leak. With the gate in
-		// place the pooled compBuf pins at most min(ReadLimit, MaxMid=2MiB) per
-		// actively-receiving connection — bounded, operator-controllable, returned
-		// (PutMid) the instant Decompress consumes it, so an idle conn pins zero.
-		// Invariant: compRef is nil here — the prior message's consumeCompressed
-		// returned it before this new message's first frame begins, and only the
-		// first frame Gets one (this is the NEW-MESSAGE branch, not the continuation
-		// branch), so a continuation frame never re-Gets/overwrites compRef. A
-		// stale-SMALL compHint (prior msg smaller than current) is SAFE: append grows
-		// compBuf past the pooled cap to a new backing; Decompress reads the grown
-		// buffer; the unconditional PutMid(compRef) returns the ORIGINAL (now
-		// unreferenced) mid buffer; the grown backing drops to GC; compHint
-		// self-corrects to the realized size next message.
+		// The >= MinMid gate keeps the <=64KiB band on the per-conn append path. The
+		// ReadLimit gate keeps this reject-before-allocate: the pool is consulted only
+		// for a size the server would accept (<= ReadLimit), so an over-limit length
+		// allocates nothing and is rejected at the ReadLimit check that follows. The
+		// pooled compBuf then pins at most min(ReadLimit, MaxMid) per actively-receiving
+		// connection, returned (PutMid) the instant Decompress consumes it, so an idle
+		// conn pins zero. Invariant: compRef is nil here — the prior message's
+		// consumeCompressed returned it before this first frame, and only the first
+		// frame (this new-message branch) Gets one, so a continuation never overwrites
+		// compRef. A stale-small compHint is safe: append grows compBuf to a new backing,
+		// PutMid returns the original (now unreferenced) buffer, and compHint self-
+		// corrects next message.
 		var size int
 		if h.FIN {
 			// Narrow h.Length (int64) to int only after bounding it by MaxMid, so a
@@ -519,12 +511,9 @@ func nextPow2(n int) int {
 func (p *Parser) growMsgBuf(start, need int) {
 	if need <= bigEngageThreshold {
 		// Tightest power-of-two ≥ need (floor 512). Geometric (factor 2) so growth
-		// stays amortized O(n), but — unlike the prior factor-8 ramp — it never
-		// overshoots: a 64 KiB reassembly lands at EXACTLY 65536 == peakBufThreshold
-		// instead of 262144, so shrinkPeak RETAINS it (cap > threshold is false) and
-		// the steady-state fragmented-message path becomes allocation-free. The
-		// factor-8 ramp overshot to 256 KiB and was released every message (M3),
-		// giving zero reuse and ~299 KB/op of churn on the won 64 KiB echo band.
+		// stays amortized O(n) without overshooting: a 64 KiB reassembly lands at
+		// exactly 65536 == peakBufThreshold, so shrinkPeak retains it (cap > threshold
+		// is false) and the steady-state fragmented-message path is allocation-free.
 		newcap := nextPow2(need)
 		if newcap < 512 {
 			newcap = 512
@@ -619,7 +608,7 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 		p.inflatedRef = pool.GetMid(p.inflatedHint)
 		dst = (*p.inflatedRef)[:0]
 	}
-	out, derr := pmd.PoolFor(nil).Decompress(dst, p.compBuf, capLimit)
+	out, derr := pmd.PoolFor(p.cfg.FlateFactory).Decompress(dst, p.compBuf, capLimit)
 	// compBuf is dead the instant Decompress returns (it read the whole body and
 	// only appended the 4-byte sync-flush tail into spare cap, never re-reading):
 	// recycle it BEFORE delivery — never aliased downstream, and this also covers
@@ -732,36 +721,25 @@ func (p *Parser) endFrame() {
 const presizeCap = 64 << 10
 
 // peakBufThreshold is the capacity above which a reassembly/compression buffer is
-// RELEASED (rather than retained at len 0) once its message has been delivered
-// (M3): a connection that once received one large message must not pin its peak
-// buffers (up to ReadLimit) for its whole lifetime — N idle connections × that
-// peak is a memory-amplification DoS. Sub-threshold buffers are kept so the common
-// small-message path stays allocation-free; only an oversized buffer is dropped.
+// released (rather than retained at len 0) once its message has been delivered.
+// Otherwise a connection that once received one large message would pin its peak
+// buffers (up to ReadLimit) for its whole lifetime — N idle connections × that peak
+// is a memory-amplification DoS. Sub-threshold buffers are kept so the common
+// small-message path stays allocation-free.
 const peakBufThreshold = 64 << 10
 
-// compressedPeakBufThreshold is the (higher) retention bound for the COMPRESSED
-// permessage-deflate accumulation buffer (compBuf). A 64 KiB message that is
-// INCOMPRESSIBLE (e.g. random) deflates to slightly MORE than 64 KiB, so compBuf
-// grows (via append) to the ~80 KiB size class — just over peakBufThreshold — and
-// the plain shrinkPeak would release it after every message and force a fresh
-// grow+copy on the next (measured as ~1.4s of runtime.growslice memmove on the
-// 64 KiB random/deflate echo, the dominant gap vs gws). 128 KiB retains it while
-// staying as close as practical to the 64 KiB M3 bound. Buffers larger than this
-// (a genuinely large compressed body) are still released.
-//
-// HONEST M3 NOTE: this is NOT free for the idle-memory budget. A connection that
-// processes one >64 KiB compressed message and then goes idle now pins its compBuf
-// at up to this bound (128 KiB) instead of releasing it — i.e. the
-// compressed-then-idle ceiling rises from 64 KiB to 128 KiB per such buffer. A
-// connection that never compressed pins nothing (compBuf stays nil). The
-// DECOMPRESSED output (inflated) is NOT retained here: a 64 KiB body inflates to
-// exactly 65536, already kept by the plain 64 KiB shrinkPeak, so inflated needs no
-// raised bound.
+// compressedPeakBufThreshold is the higher retention bound for the compressed
+// permessage-deflate accumulation buffer (compBuf). An incompressible 64 KiB message
+// deflates to ~80 KiB — just over peakBufThreshold — so the plain shrinkPeak would
+// release it every message and force a fresh grow+copy on the next. 128 KiB retains
+// it; larger compressed bodies are still released. Tradeoff: a connection that
+// compressed one >64 KiB message then idles pins compBuf at up to 128 KiB. The
+// decompressed output (inflated) stays on the plain bound (a 64 KiB body fits it).
 const compressedPeakBufThreshold = 128 << 10
 
 // shrinkPeak returns b reset to length 0 for reuse, except when its capacity
 // exceeds peakBufThreshold, in which case it returns nil so the large backing
-// array can be garbage-collected (M3).
+// array can be garbage-collected.
 func shrinkPeak(b []byte) []byte {
 	if cap(b) > peakBufThreshold {
 		return nil
@@ -779,16 +757,16 @@ func shrinkPeakComp(b []byte) []byte {
 }
 
 // endMessage clears the message-reassembly state after a complete data message is
-// delivered, retaining sub-threshold buffers' capacity for reuse and releasing
-// any that grew oversized so an idle connection does not pin peak memory (M3).
+// delivered, retaining sub-threshold buffers' capacity for reuse and releasing any
+// that grew oversized so an idle connection does not pin peak memory.
 func (p *Parser) endMessage() {
 	p.msgType = 0
 	p.compressed = false
 	p.canAlias = false
 	p.msgCount = 0
 	p.msgBuf = shrinkPeak(p.msgBuf)
-	p.compBuf = shrinkPeakComp(p.compBuf) // compressed input: ~80KiB for incompressible 64KiB
-	p.inflated = shrinkPeak(p.inflated)   // decompressed output: ≤64KiB for a 64KiB body, plain bound suffices
+	p.compBuf = shrinkPeakComp(p.compBuf) // compressed input
+	p.inflated = shrinkPeak(p.inflated)   // decompressed output
 }
 
 // protoErr builds a 1002 framing-violation error.

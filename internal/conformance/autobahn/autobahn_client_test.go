@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	ws "github.com/nickeodash/maws"
+	ws "github.com/null-enjoyer/maws"
 )
 
 // TestAutobahnClient is the CLIENT-direction conformance gate: the maws client

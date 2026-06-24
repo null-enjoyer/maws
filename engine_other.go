@@ -11,9 +11,8 @@ import (
 
 // errEngineShutdown is the HandleClose cause reported when Engine.Close tears a
 // connection down during graceful shutdown — parity with the Linux engine's
-// errEngineShutdown sentinel (L5), so a portable CloseHandler sees the same
-// "engine shutting down" cause on every platform instead of a raw
-// use-of-closed-connection transport error.
+// sentinel, so a portable CloseHandler sees the same "engine shutting down" cause
+// on every platform instead of a raw use-of-closed-connection transport error.
 var errEngineShutdown = errors.New("ws: engine shutting down")
 
 // engine_other.go is the non-Linux fallback for the event-driven runtime: epoll
@@ -84,11 +83,11 @@ func (e *Engine) Handler() http.Handler {
 // complete message to Handle until a read error or a Handler error, then
 // HandleClose and release the socket.
 //
-// An application panic in HandleOpen or Handle is RECOVERED (H1): it becomes the
-// close cause and the connection is torn down alone, rather than crashing the
-// whole process (an unrecovered panic on any goroutine kills the program). The
-// HandleClose call is likewise guarded so a panic there cannot crash the process.
-// The cleanup (CloseNow + registry removal) runs via defer so it always happens.
+// An application panic in HandleOpen or Handle is recovered: it becomes the close
+// cause and the connection is torn down alone, rather than crashing the whole
+// process (an unrecovered panic on any goroutine kills the program). The HandleClose
+// call is likewise guarded. The cleanup (CloseNow + registry removal) runs via defer
+// so it always happens.
 func (e *Engine) serve(c *Conn) {
 	defer e.wg.Done()
 	defer func() {
@@ -110,18 +109,18 @@ func (e *Engine) serve(c *Conn) {
 		if e.openHandler != nil {
 			e.openHandler.HandleOpen(c)
 		}
-		// scratch mirrors the Linux engine's aliasing contract (H4): Handle is
-		// handed a slice the loop REUSES across messages, so a handler that retains
-		// data without copying is corrupted on EVERY platform (not just Linux),
-		// making the bug visible in dev/CI off Linux. It starts non-nil so an empty
-		// message is delivered as a non-nil zero-length slice, matching the engine.
+		// scratch mirrors the Linux engine's aliasing contract: Handle is handed a
+		// slice the loop reuses across messages, so a handler that retains data
+		// without copying is corrupted on every platform, making the bug visible in
+		// dev/CI off Linux. It starts non-nil so an empty message is delivered as a
+		// non-nil zero-length slice, matching the engine.
 		scratch := []byte{}
 		for {
 			mt, data, err := c.ReadMessage()
 			if err != nil {
 				// During graceful shutdown the read was unblocked by Close's
-				// CloseNow; report the explicit shutdown sentinel (L5 parity) rather
-				// than the raw use-of-closed-connection transport error.
+				// CloseNow; report the explicit shutdown sentinel rather than the raw
+				// use-of-closed-connection transport error.
 				if e.shuttingDown() {
 					err = errEngineShutdown
 				}

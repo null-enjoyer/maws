@@ -13,19 +13,18 @@
 // This is handshake-time code (once per connection), not hot-path: it favours
 // clarity and robustness, but avoids gratuitous allocation (token values alias
 // the input string; duplicate detection uses booleans, not a map) and takes no
-// interface parameters on the parse path. The conn/handshake wiring lives in
-// S3.3; this file is the parser + negotiator only, with no codec.
+// interface parameters on the parse path. This file is the parser + negotiator
+// only, with no codec; the conn/handshake wiring lives elsewhere.
 //
-// Cross-checked against gorilla/websocket v1.5.3 (clean-room, black-box probes
-// in internal/spike/gorillabench/probe_deflate_*_test.go): gorilla's client
-// offer and its accepting server response are both, verbatim,
+// Cross-checked against gorilla/websocket v1.5.3 (black-box probes): gorilla's
+// client offer and its accepting server response are both, verbatim,
 //
 //	permessage-deflate; server_no_context_takeover; client_no_context_takeover
 //
 // NegotiateDeflate produces exactly that string for the gorilla-compatible
 // configuration (DeflateConfig forcing both no-context-takeover, no window
 // bits). maws intentionally supports more than gorilla (window bits and
-// context takeover, SPEC §4 / delta 2) and, unlike gorilla, validates offers
+// context takeover) and, unlike gorilla, validates offers
 // per RFC 7692 §7 instead of ignoring all parameters.
 package httphead
 
@@ -342,8 +341,8 @@ func parseWindowBits(s string) (int, bool) {
 //
 // NOTE (window bits): these fields are negotiation mechanism only. Whether the
 // codec can actually honor a reduced window is a codec-capability question
-// decided in S3.4 (stdlib compress/flate always compresses with a 32 KiB
-// window; see ADR-0002). A server that cannot emit a reduced server->client
+// decided by codec capability (stdlib compress/flate always compresses with a
+// 32 KiB window). A server that cannot emit a reduced server->client
 // window must set DeclineReducedServerWindow so NegotiateDeflate skips any
 // offer that would constrain it, rather than advertising a window it would
 // then violate (RFC 7692 §7.1.2).
@@ -368,7 +367,7 @@ type DeflateConfig struct {
 	// server_max_window_bits requests a server->client window below 15 bits.
 	// maws sets this because stdlib compress/flate cannot emit a
 	// reduced-window stream: agreeing to a smaller server window would put a
-	// non-compliant stream on the wire (RFC 7692 §7.1.2 / ADR-0002). An offer
+	// non-compliant stream on the wire (RFC 7692 §7.1.2). An offer
 	// of server_max_window_bits=15 (or no server_max_window_bits at all) is
 	// always honorable and is not declined.
 	DeclineReducedServerWindow bool
@@ -404,7 +403,7 @@ func NegotiateDeflate(offers []Extension, cfg DeflateConfig) (DeflateParams, str
 			continue // invalid permessage-deflate offer — fall back to the next
 		}
 		// Decline an offer that requests a server->client window the server
-		// cannot honor (RFC 7692 §7.1.2 / ADR-0002): rather than respond with a
+		// cannot honor (RFC 7692 §7.1.2): rather than respond with a
 		// window it would violate, fall through to the next offer (and, if none
 		// is acceptable, decline permessage-deflate entirely).
 		if cfg.DeclineReducedServerWindow && offer.ServerMaxWindowBits != 0 && offer.ServerMaxWindowBits < 15 {
@@ -489,7 +488,7 @@ func OfferDeflate(p DeflateParams) string { return buildDeflateResponse(p) }
 //     dictionary per message, so without it the inbound stream would assume
 //     cross-message context the decoder does not keep and corrupt from message 2;
 //   - client_max_window_bits is present: it would ask the client to compress with
-//     a window below 32 KiB, which stdlib compress/flate cannot emit (ADR-0002).
+//     a window below 32 KiB, which stdlib compress/flate cannot emit.
 //
 // A server_max_window_bits in 8..15 is accepted: the inflater decodes any window
 // the server chose, so a reduced server->client window is harmless to the client.
@@ -521,9 +520,9 @@ func AcceptDeflateResponse(exts []Extension) (DeflateParams, bool) {
 // the agreed parameters, in the RFC 7692 §5.1 form. The parameter order
 // (server_no_context_takeover, client_no_context_takeover, server_max_window_bits,
 // client_max_window_bits) and the "; " joiner match gorilla/websocket v1.5.3's
-// response wire (probe-pinned) so the no-context-takeover default is
-// byte-identical. It also renders the client OFFER (see OfferDeflate): the offer
-// and accepting-response grammars are identical.
+// response wire so the no-context-takeover default is byte-identical. It also
+// renders the client offer (see OfferDeflate): the offer and accepting-response
+// grammars are identical.
 func buildDeflateResponse(p DeflateParams) string {
 	var b strings.Builder
 	b.WriteString(DeflateExtension)

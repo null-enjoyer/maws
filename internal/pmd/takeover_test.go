@@ -63,7 +63,7 @@ func TestTakeoverCompressionRatio(t *testing.T) {
 	// cross-message gain.)
 	msg := incompressible(2048)
 
-	// The same message standalone under no-context-takeover (the S3.3 per-message
+	// The same message standalone under no-context-takeover (the per-message
 	// reset codec) — the baseline every message pays without takeover. Random
 	// data does not compress, so this stays ~2 KiB.
 	noTakeover, err := Compress(nil, msg, flate.DefaultCompression)
@@ -194,7 +194,7 @@ func TestTakeoverDictIsLoadBearing(t *testing.T) {
 // whose inflater uses a window >= 15 bits can read it. (The complementary fact —
 // that a peer which negotiated a SMALLER inflater window could NOT, which is why
 // maws declines reduced client_max_window_bits — is enforced and proven at
-// the negotiation layer; see the root window-bits decline tests and ADR-0002.)
+// the negotiation layer; see the root window-bits decline tests.)
 func TestTakeoverOutputDecodesWithStdlibFlate(t *testing.T) {
 	msgs := [][]byte{
 		incompressible(4096),

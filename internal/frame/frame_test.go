@@ -1,5 +1,5 @@
 // Spec-driven tests for the frame-header codec. Every test traces to an
-// S1.1 acceptance criterion (RFC 6455 §5.2/§5.5/§7.4 + IANA close codes).
+// Acceptance criteria (RFC 6455 §5.2/§5.5/§7.4 + IANA close codes).
 package frame_test
 
 import (
@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/nickeodash/maws/internal/frame"
+	"github.com/null-enjoyer/maws/internal/frame"
 )
 
 // --- Criterion 1: opcode constants -----------------------------------------
@@ -276,7 +276,7 @@ func TestEncodeErrors(t *testing.T) {
 
 func TestDecodeExposesRSVWithoutRejecting(t *testing.T) {
 	// All three RSV bits set on a text frame: DecodeHeader must succeed
-	// (permessage-deflate arrives in M3; policy belongs to the Conn).
+	// (permessage-deflate policy belongs to the Conn).
 	h, _, err := frame.DecodeHeader([]byte{0xF1, 0x00})
 	if err != nil {
 		t.Fatalf("DecodeHeader rejected RSV bits: %v", err)

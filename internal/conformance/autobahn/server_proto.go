@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	ws "github.com/nickeodash/maws"
-	"github.com/nickeodash/maws/internal/frame"
-	"github.com/nickeodash/maws/internal/httphead"
-	"github.com/nickeodash/maws/internal/pmd"
-	"github.com/nickeodash/maws/internal/proto"
+	ws "github.com/null-enjoyer/maws"
+	"github.com/null-enjoyer/maws/internal/frame"
+	"github.com/null-enjoyer/maws/internal/httphead"
+	"github.com/null-enjoyer/maws/internal/pmd"
+	"github.com/null-enjoyer/maws/internal/proto"
 )
 
 // This file adds a SECOND in-process echo server that drives the PUSH-mode

@@ -100,7 +100,7 @@ func TestPerClassCap(t *testing.T) {
 // TestBudgetCap is the DoS-bound pin: no sequence of PutBigs can drive total
 // retained memory above bigBudget. It cycles distinct large classes (whose
 // per-class*count product far exceeds the budget) and asserts the global byte
-// ceiling holds — this is the M3 invariant that keeps retained memory a fixed
+// ceiling holds — this is the invariant that keeps retained memory a fixed
 // constant independent of connection count.
 func TestBudgetCap(t *testing.T) {
 	resetBigPool()

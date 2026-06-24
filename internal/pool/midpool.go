@@ -35,7 +35,7 @@ import (
 // mutex survives GC, so the buffer is still there for the next message and is
 // handed back WITHOUT re-zeroing.
 //
-// # DoS bound (M3 / R3 invariant)
+// # DoS bound
 //
 // The free-list is a single package-global, NOT per-connection. It retains at most
 // midBudget bytes in total — a fixed compile-time constant, INDEPENDENT of the
@@ -59,12 +59,11 @@ import (
 // every consumer slices the buffer to the exact message length before reading.
 
 const (
-	// midMinBits/midMaxBits bound the pooled mid size classes: 128 KiB up to
-	// 2 MiB. The 128 KiB floor sits STRICTLY ABOVE the 64 KiB won-band shrink cap
-	// (peakBufThreshold), so the pool never holds a buffer the won ≤64 KiB deflate
-	// band would use — every won size stays on the per-conn retain path
-	// byte-identical. The 2 MiB ceiling catches the 1 MiB message's ~1.05 MiB
-	// compressed body. Outside [128 KiB, 2 MiB] buffers are made fresh and dropped.
+	// midMinBits/midMaxBits bound the pooled mid size classes: 128 KiB up to 2 MiB.
+	// The 128 KiB floor sits strictly above the 64 KiB shrink cap (peakBufThreshold),
+	// so the pool never holds a buffer the ≤64 KiB deflate band would use — that band
+	// stays on the per-conn retain path. The 2 MiB ceiling catches a 1 MiB message's
+	// ~1.05 MiB compressed body. Outside [128 KiB, 2 MiB] buffers are made fresh.
 	midMinBits = 17 // 128 KiB
 	midMaxBits = 21 // 2 MiB
 

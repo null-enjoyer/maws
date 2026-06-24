@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickeodash/maws/internal/httphead"
+	"github.com/null-enjoyer/maws/internal/httphead"
 )
 
 // dialWS performs a client handshake against rawURL and returns a client *Conn

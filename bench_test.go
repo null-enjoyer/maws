@@ -31,7 +31,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickeodash/maws/internal/frame"
+	"github.com/null-enjoyer/maws/internal/frame"
 )
 
 // benchSizes are the payload sizes (bytes) exercised by the write/read

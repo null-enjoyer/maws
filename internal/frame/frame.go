@@ -8,10 +8,10 @@
 // Payload masking (the XOR transform over payload bytes) is deliberately NOT
 // in this file; it has separate ownership within the package (mask.go).
 //
-// All functions here are allocation-free and escape-free: headers travel by
-// value, buffers are caller-owned, and every error is a preallocated
-// sentinel (per ADR-0001's M1 hot-path rules: errors.New at call time costs
-// 1 alloc, fmt.Errorf costs 2 — neither appears on any decode/encode path).
+// All functions here are allocation-free and escape-free: headers travel by value,
+// buffers are caller-owned, and every error is a preallocated sentinel (errors.New
+// at call time costs 1 alloc, fmt.Errorf 2 — neither appears on a decode/encode
+// path).
 package frame
 
 import (
@@ -65,8 +65,8 @@ const (
 // reports it for an empty Close payload.
 const CloseNoStatusReceived = 1005
 
-// Preallocated sentinel errors. Decode/encode paths return only these; no
-// error is constructed at call time (ADR-0001 M1 rule).
+// Preallocated sentinel errors. Decode/encode paths return only these; no error is
+// constructed at call time.
 var (
 	// ErrShortHeader reports a decode buffer that does not contain the
 	// complete header. Use HeaderSize after reading the first 2 bytes to
@@ -151,13 +151,12 @@ func (h Header) RSV() byte {
 	return b
 }
 
-// ValidateRSV returns ErrUnexpectedRSV if h carries an RSV bit outside
-// allowed (a mask of RSV1Bit/RSV2Bit/RSV3Bit; pass 0 when no extension is
-// negotiated). DecodeHeader itself never rejects RSV bits — extension
-// negotiation is connection state, so the Conn applies this policy
-// (RFC 6455 §5.2). In v1 only RSV1Bit (permessage-deflate, RFC 7692, M3) is
-// ever legitimately allowed; no extension defines RSV2/RSV3, so callers must
-// not put them in allowed.
+// ValidateRSV returns ErrUnexpectedRSV if h carries an RSV bit outside allowed (a
+// mask of RSV1Bit/RSV2Bit/RSV3Bit; pass 0 when no extension is negotiated).
+// DecodeHeader itself never rejects RSV bits — extension negotiation is connection
+// state, so the Conn applies this policy (RFC 6455 §5.2). Only RSV1Bit
+// (permessage-deflate, RFC 7692) is ever legitimately allowed; no extension defines
+// RSV2/RSV3.
 func ValidateRSV(h Header, allowed byte) error {
 	if h.RSV()&^allowed != 0 {
 		return ErrUnexpectedRSV
@@ -345,14 +344,12 @@ func EncodeHeader(buf []byte, h Header) (int, error) {
 //	         (reserved for this/future protocol revisions), >=5000 (outside
 //	         every range §7.4.2 defines)
 //
-// 1012 (Service Restart) and 1013 (Try Again Later) postdate RFC 6455 §7.4.1
-// but are IANA-registered AND accepted by gorilla v1.5.3 (probe-pinned), so
-// maws accepts them. 1014 (Bad Gateway) is also IANA-registered but gorilla
-// v1.5.3 REJECTS it ("bad close code 1014") — its table predates the
-// registration. As a byte-compatible drop-in (SPEC claim 1, Hyrum's law),
-// maws matches gorilla and rejects 1014: a migrating user must see
-// identical close-handling, and no conformance test (Autobahn predates 1014)
-// requires accepting it. Pinned by TestProbeReadCloseCodeValiditySet.
+// 1012 (Service Restart) and 1013 (Try Again Later) postdate RFC 6455 §7.4.1 but
+// are IANA-registered and accepted by gorilla v1.5.3, so maws accepts them. 1014
+// (Bad Gateway) is also IANA-registered but gorilla v1.5.3 rejects it ("bad close
+// code 1014") — its table predates the registration. As a byte-compatible drop-in
+// maws matches gorilla and rejects 1014, so a migrating user sees identical
+// close-handling; no conformance test requires accepting it.
 func IsValidReceivedCloseCode(code int) bool {
 	return (code >= 1000 && code <= 1003) ||
 		(code >= 1007 && code <= 1013) ||

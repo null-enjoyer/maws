@@ -17,7 +17,7 @@
 // sequence of similar messages compresses dramatically better: the second and
 // later messages back-reference the first instead of re-emitting it. This is
 // maws's headline RFC 7692 superiority over gorilla (which only ever does
-// no-context-takeover; SPEC §4 / delta 2).
+// no-context-takeover).
 //
 // # Flush boundaries (RFC 7692 §7.2.1)
 //

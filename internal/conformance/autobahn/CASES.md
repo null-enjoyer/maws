@@ -3,15 +3,15 @@
 Extracted from `crossbario/autobahn-testsuite` @ `master` (commit `b8a5120`,
 2025-11-15), case files under
 `autobahntestsuite/autobahntestsuite/case/`. This is the byte-exact
-specification the Go-native conformance harness (`conformance/autobahn`,
+specification the Go-native conformance harness (`internal/conformance/autobahn`,
 server/echo role) reproduces, and the catalog the committed report is checked
 against. The official `wstest` Docker run regenerates the same verdict when
 Docker is available.
 
-Server-role totals (per gorillax's green archive, same internals): **517
+Server-role totals: **517
 cases** — §1=16, §2=11, §3=7, §4=10, §5=20, §6=145, §7=37, §9=54, §10=1,
-§12=90, §13=126. (§8 has no cases.) For M2 (no compression) the gate is
-**§1–10 = 301 cases**; §12/13 (pmd) are the M3 gate.
+§12=90, §13=126. (§8 has no cases.) Without compression the gate is
+**§1–10 = 301 cases**; §12/13 (permessage-deflate) cover the rest.
 
 INFORMATIONAL cases (always pass; never gate): **7.1.6, 7.13.1, 7.13.2** (and
 the 9.7/9.8 roundtrip-timing group, performance-only).
@@ -116,5 +116,5 @@ Outcome classes for the driver:
 ## §10 Misc (1)
 - 10.1.1 65536-byte text `"*"`×65536, sender autoFragmentSize=1300 → server echoes full message, clean 1000.
 
-## §12/13 (pmd, M3 gate) — see CASES-pmd notes
+## §12/13 (permessage-deflate gate)
 - §12 (90): permessage-deflate compressed payloads, echo decompressed-then-recompressed. §13 (126): pmd parameter negotiation; reduced `server_max_window_bits` cases (13.3.\*/13.5.\* server role, 36) are conformantly **UNIMPLEMENTED** (declined) with stdlib flate — clean close, not a failure.

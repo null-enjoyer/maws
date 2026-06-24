@@ -123,7 +123,7 @@ func TestParseExtensions(t *testing.T) {
 			},
 		},
 		{
-			// The exact gorilla/websocket v1.5.3 client offer (probe-pinned).
+			// The exact gorilla/websocket v1.5.3 client offer.
 			"gorilla client offer wire",
 			[]string{"permessage-deflate; server_no_context_takeover; client_no_context_takeover"},
 			[]Extension{{Name: "permessage-deflate", Params: []ExtensionParam{
@@ -369,7 +369,7 @@ func TestParseDeflateOffer(t *testing.T) {
 
 // TestNegotiateDeflateGorillaCompat verifies acceptance criterion 3 against the
 // load-bearing A2 cross-check: the gorilla-compatible config + the real gorilla
-// client offer must produce gorilla's exact response wire (probe-pinned).
+// client offer must produce gorilla's exact response wire.
 func TestNegotiateDeflateGorillaCompat(t *testing.T) {
 	const gorillaWire = "permessage-deflate; server_no_context_takeover; client_no_context_takeover"
 	cfg := DeflateConfig{ServerNoContextTakeover: true, ClientNoContextTakeover: true}

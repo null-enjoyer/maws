@@ -1,5 +1,5 @@
 // Package epoll is the Linux epoll event-loop primitive that the event-driven
-// Engine (M4) is built on. It wraps a single epoll instance plus a self-pipe
+// Engine is built on. It wraps a single epoll instance plus a self-pipe
 // waker behind a small, allocation-free API (Add/Mod/Del/Wait/Wake), and a
 // helper (DupConnFD) that extracts a raw kernel fd from a net.Conn so the
 // Engine can drive sockets through epoll instead of the Go runtime netpoller.
@@ -8,7 +8,7 @@
 //
 //   - Level-triggered, never edge-triggered (EPOLLET). On a Readable event the
 //     caller reads until EAGAIN; on Writable it drains the queued tail. LT is
-//     the simplest correct model and matches the spike that proved this pattern.
+//     the simplest correct model that cannot drop a readiness edge.
 //   - A self-pipe (not eventfd — there is no syscall.Eventfd in the stdlib) is
 //     registered in the epoll set so another goroutine can wake a Wait that is
 //     blocked in EpollWait.
