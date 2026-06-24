@@ -411,6 +411,12 @@ func (s *shard) onReadable(ec *engineConn) {
 		if reads >= coalesceReadBudget {
 			return
 		}
+		if deadline == 0 {
+			deadline = nanotime() + coalesceMaxNanos
+		}
+		if nanotime() >= deadline {
+			return
+		}
 	}
 }
 
