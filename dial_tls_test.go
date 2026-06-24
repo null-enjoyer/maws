@@ -10,9 +10,6 @@ import (
 	"testing"
 )
 
-// tlsEchoServer is an httptest TLS server running the maws echo handler; its
-// self-signed certificate is valid for 127.0.0.1 (and localhost), so a Dialer
-// pointed at it with the cert in its RootCAs verifies normally.
 func tlsEchoServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -40,9 +37,6 @@ func wssURL(srv *httptest.Server) string {
 	return "wss://" + strings.TrimPrefix(srv.URL, "https://")
 }
 
-// TestDialWSS exercises the full TLS dial path end to end: a real "wss" handshake
-// with certificate verification (the server cert supplied via RootCAs), then a
-// masked echo round-trip over the TLS connection.
 func TestDialWSS(t *testing.T) {
 	srv := tlsEchoServer(t)
 
@@ -68,13 +62,10 @@ func TestDialWSS(t *testing.T) {
 	}
 }
 
-// TestDialWSSUntrustedFails proves certificate verification is actually enforced:
-// without the server cert in RootCAs (and no InsecureSkipVerify), the TLS
-// handshake must fail rather than silently connecting.
 func TestDialWSSUntrustedFails(t *testing.T) {
 	srv := tlsEchoServer(t)
 
-	d := &Dialer{} // default TLS config does not trust the test's self-signed cert
+	d := &Dialer{}
 	c, _, err := d.Dial(context.Background(), wssURL(srv))
 	if err == nil {
 		_ = c.CloseNow()
@@ -82,8 +73,6 @@ func TestDialWSSUntrustedFails(t *testing.T) {
 	}
 }
 
-// TestDialWSSInsecureSkipVerify covers the common dev/test path: an explicit
-// InsecureSkipVerify TLS config connects to the self-signed server.
 func TestDialWSSInsecureSkipVerify(t *testing.T) {
 	srv := tlsEchoServer(t)
 

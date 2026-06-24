@@ -6,28 +6,12 @@ import (
 	"testing"
 )
 
-// TestAutobahn runs the Go-native Autobahn fuzzingclient reproduction against
-// the in-process maws echo server: §1-10 (301 cases), §12 (90 compressed
-// payloads) and §13 (126 permessage-deflate parameter negotiations). Every
-// non-informational case must conform; informational cases always pass; the 36
-// §13 reduced-server-window cases (13.3.*/13.5.*) are conformantly DECLINED
-// (Autobahn's UNIMPLEMENTED equivalent) and counted in their own column — they
-// must still pass (valid decline + working echo), they are simply not ordinary
-// passes. A per-section summary table is printed at the end.
-//
-// Heavy cases (the 8/16 MiB §9.1/9.2 echoes and the §9.7/9.8 timing group) are
-// skipped under `go test -short`; a full default run exercises every case.
 func TestAutobahn(t *testing.T) {
 	srv := newEchoServer()
 	defer srv.Close()
 	runAutobahnCatalog(t, srv.addr, "Go-native, blocking Conn")
 }
 
-// runAutobahnCatalog runs the full §1-13 catalog against the echo server at addr
-// (host:port) and prints the per-section summary. It is shared by TestAutobahn
-// (the blocking Conn read path) and TestAutobahnProto (the push parser), so both
-// servers are held to the identical 466 pass + 36 conformant declines + 15
-// informational, 0 fail result over the same 517 cases.
 func runAutobahnCatalog(t *testing.T, addr, title string) {
 	cases := allCases()
 

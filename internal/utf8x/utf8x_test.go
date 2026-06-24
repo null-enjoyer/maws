@@ -8,15 +8,8 @@ import (
 	"unicode/utf8"
 )
 
-// corpus returns valid and invalid inputs covering the slice's acceptance
-// criteria: ASCII, 2/3/4-byte code points, U+FFFD, U+10000, the boundary
-// sequences E0 A0 80 / ED 9F BF / EE 80 80 / F4 8F BF BF, surrogates,
-// overlongs, >U+10FFFF, stray continuations, and truncations. Whole-input
-// verdicts are cross-checked against utf8.Valid, so entries need no
-// hand-labelled expectation.
 func corpus() []struct{ name, in string } {
 	return []struct{ name, in string }{
-		// Valid.
 		{"empty", ""},
 		{"ascii", "hello, world"},
 		{"ascii long", strings.Repeat("abcdefghijklmnop", 8)},
@@ -34,14 +27,12 @@ func corpus() []struct{ name, in string } {
 		{"4-byte max F4 8F BF BF (U+10FFFF)", "\xf4\x8f\xbf\xbf"},
 		{"mixed widths", "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80z \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e!"},
 
-		// Invalid: stray/misplaced continuation bytes.
 		{"bare continuation 80", "\x80"},
 		{"bare continuation BF", "\xbf"},
 		{"continuation run", "\x80\x80\x80"},
 		{"continuation after ascii", "abc\x80"},
 		{"continuation after complete 2-byte", "\xc2\xa2\x80"},
 
-		// Invalid: overlong encodings.
 		{"overlong 2-byte C0 80", "\xc0\x80"},
 		{"overlong 2-byte C1 BF", "\xc1\xbf"},
 		{"overlong slash C0 AF", "\xc0\xaf"},
@@ -50,25 +41,21 @@ func corpus() []struct{ name, in string } {
 		{"overlong 4-byte F0 80 80 80", "\xf0\x80\x80\x80"},
 		{"overlong 4-byte F0 8F BF BF", "\xf0\x8f\xbf\xbf"},
 
-		// Invalid: surrogates U+D800..U+DFFF (CESU-8 style).
 		{"surrogate min ED A0 80 (U+D800)", "\xed\xa0\x80"},
 		{"surrogate max ED BF BF (U+DFFF)", "\xed\xbf\xbf"},
 		{"surrogate pair CESU-8", "\xed\xa0\xbd\xed\xb2\xa9"},
 
-		// Invalid: above U+10FFFF.
 		{"above max F4 90 80 80", "\xf4\x90\x80\x80"},
 		{"lead F5", "\xf5\x80\x80\x80"},
 		{"lead FE", "\xfe"},
 		{"lead FF", "\xff"},
 
-		// Invalid: lead byte followed by a non-continuation byte.
 		{"2-byte lead then ascii", "\xc2A"},
 		{"3-byte lead then ascii", "\xe2\x82A"},
 		{"4-byte broken 3rd byte", "\xf0\x90\x28\xbc"},
 		{"valid text then invalid", "hello\xc0\xafworld"},
 		{"invalid then valid tail", "\xed\xa0\x80abcdefgh"},
 
-		// Truncated at end of message: every Feed true, Done false.
 		{"truncated 2-byte", "\xc2"},
 		{"truncated 3-byte after 1", "\xe2"},
 		{"truncated 3-byte after 2", "\xe2\x82"},
@@ -79,7 +66,6 @@ func corpus() []struct{ name, in string } {
 	}
 }
 
-// AC1: zero-value Validator is ready for use.
 func TestZeroValueReady(t *testing.T) {
 	var v Validator
 	if !v.Done() {
@@ -93,7 +79,6 @@ func TestZeroValueReady(t *testing.T) {
 	}
 }
 
-// AC1: Feed(nil)/Feed(empty) are no-ops that preserve state.
 func TestEmptyFeed(t *testing.T) {
 	var v Validator
 	if !v.Feed(nil) || !v.Feed([]byte{}) {
@@ -102,7 +87,6 @@ func TestEmptyFeed(t *testing.T) {
 	if !v.Done() {
 		t.Error("Done() after empty feeds = false, want true")
 	}
-	// Mid-sequence: empty feed must not disturb pending state.
 	if !v.Feed([]byte{0xC3}) {
 		t.Fatal("Feed(C3) = false, want true (incomplete, not invalid)")
 	}
@@ -117,7 +101,6 @@ func TestEmptyFeed(t *testing.T) {
 	}
 }
 
-// AC1: once invalid, the validator stays invalid until Reset.
 func TestStaysInvalidUntilReset(t *testing.T) {
 	var v Validator
 	if v.Feed([]byte{0xFF}) {
@@ -136,7 +119,6 @@ func TestStaysInvalidUntilReset(t *testing.T) {
 	if !v.Feed([]byte("abc")) || !v.Done() {
 		t.Error("Reset did not restore the validator to a working state")
 	}
-	// Reset must also clear a pending (incomplete) sequence.
 	if !v.Feed([]byte{0xF0, 0x90}) {
 		t.Fatal("Feed(F0 90) = false, want true")
 	}
@@ -146,7 +128,6 @@ func TestStaysInvalidUntilReset(t *testing.T) {
 	}
 }
 
-// AC1: Feed performs zero allocations (valid and invalid paths).
 func TestFeedNoAllocs(t *testing.T) {
 	ascii := bytes.Repeat([]byte("abcdefgh"), 128)
 	multi := multibytePayload(1024)
@@ -170,8 +151,6 @@ func TestFeedNoAllocs(t *testing.T) {
 	}
 }
 
-// AC2 + AC3 cross-check: the one-shot verdict (Feed && Done) for every
-// corpus entry must agree with the stdlib oracle utf8.Valid.
 func TestCorpusMatchesStdlib(t *testing.T) {
 	for _, tc := range corpus() {
 		var v Validator
@@ -184,8 +163,6 @@ func TestCorpusMatchesStdlib(t *testing.T) {
 	}
 }
 
-// AC2: the specific RFC 3629 rejection classes, with the Feed/Done split
-// made explicit — invalid bytes fail Feed, truncation fails only Done.
 func TestRejectionClasses(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -219,8 +196,6 @@ func TestRejectionClasses(t *testing.T) {
 	}
 }
 
-// AC3: feeding with a split at every byte boundary (and every 3-way
-// split) yields the identical Feed verdict and Done state as one-shot.
 func TestIncrementalMatchesOneShot(t *testing.T) {
 	for _, tc := range corpus() {
 		in := []byte(tc.in)
@@ -249,20 +224,17 @@ func TestIncrementalMatchesOneShot(t *testing.T) {
 	}
 }
 
-// AC3 (broadened oracle): pseudo-random byte strings — biased toward
-// valid runes and high bytes — must agree with utf8.Valid one-shot, and
-// a random split must agree with one-shot.
 func TestRandomCrossCheck(t *testing.T) {
-	rng := rand.New(rand.NewPCG(0x6f72, 0x696c)) // fixed seed: deterministic
+	rng := rand.New(rand.NewPCG(0x6f72, 0x696c))
 	for iter := 0; iter < 5000; iter++ {
 		var buf []byte
 		for j, n := 0, rng.IntN(24); j < n; j++ {
 			switch rng.IntN(3) {
-			case 0: // any byte
+			case 0:
 				buf = append(buf, byte(rng.IntN(256)))
-			case 1: // a well-formed rune (drives the deep states)
+			case 1:
 				buf = utf8.AppendRune(buf, rune(rng.IntN(0x110000)))
-			case 2: // high byte: lead or continuation
+			case 2:
 				buf = append(buf, byte(0x80+rng.IntN(0x80)))
 			}
 		}
@@ -281,8 +253,6 @@ func TestRandomCrossCheck(t *testing.T) {
 	}
 }
 
-// AC4: an invalid prefix is rejected by Feed immediately, before message
-// end — none of these chunks is a complete message.
 func TestFailFast(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -305,8 +275,6 @@ func TestFailFast(t *testing.T) {
 	}
 }
 
-// AC2/AC3: a sequence truncated by a chunk boundary is pending (Done
-// false), not invalid, and completes when the rest arrives.
 func TestPendingSequenceResumes(t *testing.T) {
 	var v Validator
 	if !v.Feed([]byte{0xF0, 0x90, 0x80}) {
@@ -323,10 +291,6 @@ func TestPendingSequenceResumes(t *testing.T) {
 	}
 }
 
-// --- AC5: informational benchmarks vs the stdlib one-shot validator ---
-
-// multibytePayload builds a valid mixed-width UTF-8 payload of at most
-// size bytes, trimmed back to a code point boundary.
 func multibytePayload(size int) []byte {
 	const unit = "h\xc3\xa9llo w\xc3\xb6rld \xe2\x82\xac\xf0\x9f\x98\x80 \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e "
 	b := []byte(strings.Repeat(unit, size/len(unit)+1))[:size]

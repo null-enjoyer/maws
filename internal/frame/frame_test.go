@@ -1,5 +1,3 @@
-// Spec-driven tests for the frame-header codec. Every test traces to an
-// Acceptance criteria (RFC 6455 §5.2/§5.5/§7.4 + IANA close codes).
 package frame_test
 
 import (
@@ -10,8 +8,6 @@ import (
 
 	"github.com/null-enjoyer/maws/internal/frame"
 )
-
-// --- Criterion 1: opcode constants -----------------------------------------
 
 func TestOpcodeConstants(t *testing.T) {
 	want := map[frame.Opcode]byte{
@@ -46,14 +42,11 @@ func TestOpcodeClassification(t *testing.T) {
 	}
 }
 
-// --- Criterion 2: round-trip across all header shapes ----------------------
-
 var allOpcodes = []frame.Opcode{
 	frame.OpContinuation, frame.OpText, frame.OpBinary,
 	frame.OpClose, frame.OpPing, frame.OpPong,
 }
 
-// Boundary lengths from the acceptance criteria plus interior 16/64-bit values.
 var boundaryLengths = []int64{0, 1, 125, 126, 127, 65535, 65536, 1 << 20, 1<<62 + 12345}
 
 func TestRoundTripAllShapes(t *testing.T) {
@@ -71,7 +64,7 @@ func TestRoundTripAllShapes(t *testing.T) {
 				for _, rsv := range rsvCombos {
 					for _, length := range boundaryLengths {
 						if op.IsControl() && (!fin || length > frame.MaxControlPayload) {
-							continue // invalid by construction; covered by error tests
+							continue
 						}
 						h := frame.Header{
 							FIN: fin, RSV1: rsv.r1, RSV2: rsv.r2, RSV3: rsv.r3,
@@ -109,8 +102,6 @@ func TestRoundTripAllShapes(t *testing.T) {
 	}
 }
 
-// Known wire vectors guard byte layout and endianness against circular
-// encode/decode bugs.
 func TestKnownWireVectors(t *testing.T) {
 	cases := []struct {
 		name string
@@ -159,30 +150,26 @@ func TestKnownWireVectors(t *testing.T) {
 	}
 }
 
-// HeaderSize lets a read loop learn, from the first 2 bytes alone, how many
-// header bytes follow (criterion 2, incremental decode).
 func TestHeaderSizeIncremental(t *testing.T) {
 	cases := []struct {
 		b0, b1 byte
 		want   int
 	}{
-		{0x81, 0x00, 2},        // 7-bit len, unmasked
-		{0x81, 0x7D, 2},        // 7-bit len 125, unmasked
-		{0x81, 0x80, 6},        // 7-bit len, masked
-		{0x81, 0x7E, 4},        // 16-bit len, unmasked
-		{0x81, 0xFE, 8},        // 16-bit len, masked
-		{0x81, 0x7F, 10},       // 64-bit len, unmasked
-		{0x81, 0xFF, 14},       // 64-bit len, masked == MaxHeaderSize
-		{0x00, 0xFF, 14},       // b0 must not affect the size
-		{0xFF, 0x80 | 0x05, 6}, // masked 7-bit
+		{0x81, 0x00, 2},
+		{0x81, 0x7D, 2},
+		{0x81, 0x80, 6},
+		{0x81, 0x7E, 4},
+		{0x81, 0xFE, 8},
+		{0x81, 0x7F, 10},
+		{0x81, 0xFF, 14},
+		{0x00, 0xFF, 14},
+		{0xFF, 0x80 | 0x05, 6},
 	}
 	for _, tc := range cases {
 		if got := frame.HeaderSize(tc.b0, tc.b1); got != tc.want {
 			t.Errorf("HeaderSize(%#x, %#x) = %d, want %d", tc.b0, tc.b1, got, tc.want)
 		}
 	}
-	// DecodeHeader on a prefix shorter than HeaderSize must report ErrShortHeader,
-	// never mis-parse.
 	full := []byte{0x82, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 1, 2, 3, 4}
 	for cut := 0; cut < len(full); cut++ {
 		if _, _, err := frame.DecodeHeader(full[:cut]); !errors.Is(err, frame.ErrShortHeader) {
@@ -193,8 +180,6 @@ func TestHeaderSizeIncremental(t *testing.T) {
 		t.Errorf("DecodeHeader(full) error = %v, want nil", err)
 	}
 }
-
-// --- Criterion 3: decode validation with preallocated sentinels ------------
 
 func TestDecodeErrors(t *testing.T) {
 	cases := []struct {
@@ -216,7 +201,6 @@ func TestDecodeErrors(t *testing.T) {
 		{"empty", nil, frame.ErrShortHeader},
 		{"one byte", []byte{0x81}, frame.ErrShortHeader},
 	}
-	// Reserved opcodes 0x3-0x7 and 0xB-0xF, FIN set so only the opcode is at fault.
 	for op := byte(0x3); op <= 0x7; op++ {
 		cases = append(cases, struct {
 			name string
@@ -234,7 +218,7 @@ func TestDecodeErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, err := frame.DecodeHeader(tc.wire)
-			if err != tc.want { // identity: sentinels must be preallocated singletons
+			if err != tc.want {
 				t.Fatalf("DecodeHeader(%x) error = %v, want sentinel %v", tc.wire, err, tc.want)
 			}
 		})
@@ -272,11 +256,7 @@ func TestEncodeErrors(t *testing.T) {
 	}
 }
 
-// --- Criterion 4: RSV policy stays with the caller --------------------------
-
 func TestDecodeExposesRSVWithoutRejecting(t *testing.T) {
-	// All three RSV bits set on a text frame: DecodeHeader must succeed
-	// (permessage-deflate policy belongs to the Conn).
 	h, _, err := frame.DecodeHeader([]byte{0xF1, 0x00})
 	if err != nil {
 		t.Fatalf("DecodeHeader rejected RSV bits: %v", err)
@@ -287,7 +267,6 @@ func TestDecodeExposesRSVWithoutRejecting(t *testing.T) {
 	if got := h.RSV(); got != frame.RSV1Bit|frame.RSV2Bit|frame.RSV3Bit {
 		t.Fatalf("h.RSV() = %#x, want %#x", got, frame.RSV1Bit|frame.RSV2Bit|frame.RSV3Bit)
 	}
-	// RSV on control frames decodes too; rejection is the caller's job.
 	if _, _, err := frame.DecodeHeader([]byte{0xC8, 0x00}); err != nil {
 		t.Fatalf("DecodeHeader rejected RSV on control frame: %v", err)
 	}
@@ -326,14 +305,12 @@ func TestValidateRSV(t *testing.T) {
 	}
 }
 
-// --- Criterion 5: close-code rules ------------------------------------------
-
 func TestIsValidReceivedCloseCode(t *testing.T) {
 	valid := []int{1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011,
-		1012, 1013, // IANA-registered post-RFC, accepted by gorilla; see frame.go comment
+		1012, 1013,
 		3000, 3500, 3999, 4000, 4500, 4999}
 	invalid := []int{-1, 0, 1, 999, 1004, 1005, 1006,
-		1014, // IANA-registered (Bad Gateway) but gorilla v1.5.3 rejects it — drop-in parity
+		1014,
 		1015, 1016, 1017, 1999, 2000, 2999, 5000, 5001, 65535}
 	for _, c := range valid {
 		if !frame.IsValidReceivedCloseCode(c) {
@@ -362,13 +339,13 @@ func TestParseClose(t *testing.T) {
 		}
 	})
 	t.Run("code big-endian no reason", func(t *testing.T) {
-		code, reason, err := frame.ParseClose([]byte{0x03, 0xE8}) // 1000
+		code, reason, err := frame.ParseClose([]byte{0x03, 0xE8})
 		if err != nil || code != 1000 || len(reason) != 0 {
 			t.Fatalf("= (%d, %q, %v), want (1000, \"\", nil)", code, reason, err)
 		}
 	})
 	t.Run("byte order is big-endian", func(t *testing.T) {
-		code, _, err := frame.ParseClose([]byte{0x0F, 0xA0}) // 4000, not 41 ... little-endian would give 40975
+		code, _, err := frame.ParseClose([]byte{0x0F, 0xA0})
 		if err != nil || code != 4000 {
 			t.Fatalf("code = %d (err %v), want 4000", code, err)
 		}
@@ -393,16 +370,13 @@ func TestParseClose(t *testing.T) {
 		}
 	})
 	t.Run("truncated utf8 at end invalid", func(t *testing.T) {
-		_, _, err := frame.ParseClose([]byte{0x03, 0xE8, 0xE4, 0xB8}) // first 2 bytes of 世
+		_, _, err := frame.ParseClose([]byte{0x03, 0xE8, 0xE4, 0xB8})
 		if err != frame.ErrCloseReasonUTF8 {
 			t.Fatalf("error = %v, want ErrCloseReasonUTF8", err)
 		}
 	})
 }
 
-// --- Criterion 2/3: zero allocations on every path --------------------------
-
-// Package-level sinks defeat dead-code elimination inside AllocsPerRun.
 var (
 	sinkHeader frame.Header
 	sinkInt    int
@@ -419,7 +393,7 @@ func TestZeroAllocs(t *testing.T) {
 	var buf [frame.MaxHeaderSize]byte
 	wireSmall := []byte{0x81, 0x7D}
 	wireBig := []byte{0xC2, 0xFF, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 1, 2, 3, 4}
-	wireBad := []byte{0x81, 0x7E, 0x00, 0x10} // non-minimal: error path must not allocate either
+	wireBad := []byte{0x81, 0x7E, 0x00, 0x10}
 	closePayload := []byte{0x03, 0xE8, 'g', 'o', 'i', 'n', 'g'}
 
 	cases := []struct {
@@ -449,8 +423,6 @@ func TestZeroAllocs(t *testing.T) {
 	}
 }
 
-// Round-trip under AllocsPerRun: the full encode+decode cycle a Conn loop
-// performs per frame stays at 0 allocs/op (criterion 2).
 func TestZeroAllocRoundTrip(t *testing.T) {
 	h := frame.Header{
 		FIN: true, Opcode: frame.OpBinary, Masked: true,

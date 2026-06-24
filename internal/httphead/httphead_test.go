@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// TestComputeAcceptKey verifies acceptance criterion 1:
-// ComputeAcceptKey(key) = base64(SHA-1(key + GUID)), including the
-// RFC 6455 §4.2.2 worked example.
 func TestComputeAcceptKey(t *testing.T) {
 	tests := []struct {
 		name string
@@ -15,15 +12,11 @@ func TestComputeAcceptKey(t *testing.T) {
 		want string
 	}{
 		{
-			// The worked example from RFC 6455 §1.3 / §4.2.2.
 			name: "rfc6455 worked example",
 			key:  "dGhlIHNhbXBsZSBub25jZQ==",
 			want: "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
 		},
 		{
-			// Independently computed outside Go:
-			// printf '%s' 'AQIDBAUGBwgJCgsMDQ4PEA==258EAFA5-E914-47DA-95CA-C5AB0DC85B11' \
-			//   | sha1sum | xxd -r -p | base64
 			name: "second independent vector",
 			key:  "AQIDBAUGBwgJCgsMDQ4PEA==",
 			want: "C/0nmHhBztSRGR1CwL6Tf4ZjwpY=",
@@ -38,8 +31,6 @@ func TestComputeAcceptKey(t *testing.T) {
 	}
 }
 
-// TestGenerateKey verifies acceptance criterion 2: a generated key is
-// standard base64 decoding to exactly 16 bytes and passes IsValidKey.
 func TestGenerateKey(t *testing.T) {
 	k1, err := GenerateKey()
 	if err != nil {
@@ -65,8 +56,6 @@ func TestGenerateKey(t *testing.T) {
 	}
 }
 
-// TestIsValidKey verifies the key-format validation helper from acceptance
-// criterion 2: accepts exactly the standard base64 encodings of 16 bytes.
 func TestIsValidKey(t *testing.T) {
 	tests := []struct {
 		name string
@@ -94,9 +83,6 @@ func TestIsValidKey(t *testing.T) {
 	}
 }
 
-// TestTokenListContains verifies acceptance criterion 3: case-insensitive
-// token membership across multiple header values and comma-separated lists
-// with OWS handling, including empty/missing headers.
 func TestTokenListContains(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -134,9 +120,6 @@ func TestTokenListContains(t *testing.T) {
 	}
 }
 
-// TestParseTokenList verifies the header-splitting half of acceptance
-// criterion 5: multiple Sec-WebSocket-Protocol headers, comma lists, OWS,
-// empty/missing headers, and case preservation.
 func TestParseTokenList(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -171,9 +154,6 @@ func TestParseTokenList(t *testing.T) {
 	}
 }
 
-// TestSelectSubprotocol verifies acceptance criterion 4: first match in the
-// SERVER's preference order, "" when no intersection — per gorilla godoc
-// Upgrader.Subprotocols.
 func TestSelectSubprotocol(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -182,7 +162,6 @@ func TestSelectSubprotocol(t *testing.T) {
 		want          string
 	}{
 		{
-			// The load-bearing semantics: server order wins over client order.
 			name:          "server preference order wins",
 			serverPref:    []string{"a", "b"},
 			clientOffered: []string{"b", "a"},
@@ -201,7 +180,6 @@ func TestSelectSubprotocol(t *testing.T) {
 		{"nil client list", []string{"chat"}, nil, ""},
 		{"both empty", nil, nil, ""},
 		{
-			// Subprotocol names are case-sensitive (RFC 6455 §4.1).
 			name:          "case-sensitive comparison",
 			serverPref:    []string{"Chat"},
 			clientOffered: []string{"chat"},
@@ -218,9 +196,6 @@ func TestSelectSubprotocol(t *testing.T) {
 	}
 }
 
-// TestSelectSubprotocolFromMultipleHeaders verifies acceptance criterion 5
-// end to end: multiple Sec-WebSocket-Protocol header lines parsed with
-// ParseTokenList and negotiated with SelectSubprotocol.
 func TestSelectSubprotocolFromMultipleHeaders(t *testing.T) {
 	headerValues := []string{"chat, superchat", "v2.chat"}
 	clientOffered := ParseTokenList(headerValues)
@@ -236,13 +211,6 @@ func TestSelectSubprotocolFromMultipleHeaders(t *testing.T) {
 	}
 }
 
-// TestASCIIEqualFold pins the ASCII-only case-folding helper that backs
-// TokenListContains, matching gorilla/websocket v1.5.3's white-box util_test.go
-// TestEqualASCIIFold (a triaged compat exclusion:
-// gorilla's equalASCIIFold is unexported; maws's equivalent is this
-// internal asciiEqualFold). The load-bearing case is the non-ASCII pair: ASCII
-// folding MUST NOT fold "Öyster"/"öyster" (RFC 7230 tokens are ASCII; U+00D6 and
-// U+00F6 differ as bytes), unlike strings.EqualFold which would return true.
 func TestASCIIEqualFold(t *testing.T) {
 	tests := []struct {
 		t, s string
@@ -250,7 +218,7 @@ func TestASCIIEqualFold(t *testing.T) {
 	}{
 		{"WebSocket", "websocket", true},
 		{"websocket", "WebSocket", true},
-		{"Öyster", "öyster", false}, // non-ASCII must not fold
+		{"Öyster", "öyster", false},
 		{"WebSocket", "WetSocket", false},
 	}
 	for _, tt := range tests {

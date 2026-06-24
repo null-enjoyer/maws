@@ -12,8 +12,6 @@ import (
 	"github.com/null-enjoyer/maws/internal/httphead"
 )
 
-// dialWS performs a client handshake against rawURL and returns a client *Conn
-// plus the handshake response. It offers the given subprotocols, if any.
 func dialWS(t *testing.T, rawURL string, subprotocols ...string) (*Conn, *http.Response) {
 	t.Helper()
 	u, err := url.Parse(rawURL)
@@ -93,7 +91,6 @@ func TestUpgradeSuccess(t *testing.T) {
 		t.Fatalf("client Subprotocol = %q, want echo", client.Subprotocol())
 	}
 
-	// Round-trip through the upgraded connection.
 	if err := client.WriteMessage(Text, []byte("hello")); err != nil {
 		t.Fatalf("WriteMessage: %v", err)
 	}
@@ -106,8 +103,6 @@ func TestUpgradeSuccess(t *testing.T) {
 	}
 }
 
-// newUpgradeRequest builds an otherwise-valid upgrade request that the table
-// tests then break in one specific way.
 func newUpgradeRequest(t *testing.T) *http.Request {
 	t.Helper()
 	key, err := httphead.GenerateKey()
@@ -157,7 +152,6 @@ func TestUpgradeRejections(t *testing.T) {
 }
 
 func TestUpgradeOriginPatterns(t *testing.T) {
-	// "*" allows any origin.
 	r := newUpgradeRequest(t)
 	r.Header.Set("Origin", "http://other.example")
 	rec := httptest.NewRecorder()
@@ -168,7 +162,6 @@ func TestUpgradeOriginPatterns(t *testing.T) {
 		t.Fatalf("origin '*' should be allowed, got 403")
 	}
 
-	// Explicit host pattern allows a matching origin and rejects others.
 	r2 := newUpgradeRequest(t)
 	r2.Header.Set("Origin", "http://app.example.com")
 	rec2 := httptest.NewRecorder()
@@ -186,8 +179,6 @@ func TestUpgradeOriginPatterns(t *testing.T) {
 	}
 }
 
-// asHandshakeError is a tiny errors.As wrapper kept local to avoid importing
-// errors just for the table test.
 func asHandshakeError(err error, target **HandshakeError) bool {
 	he, ok := err.(*HandshakeError)
 	if ok {

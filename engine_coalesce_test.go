@@ -2,20 +2,6 @@
 
 package ws
 
-// Regression test for the read-coalescing DoS (perf/beat-gws-64k-plus10): the
-// onReadable spin-reread must NOT let a slow/malicious peer monopolize the shard
-// loop goroutine. The original coalescing change bounded only CONSECUTIVE idle
-// pauses and reset that budget on ANY read progress, so a peer that opened a
-// fragmented data message (FIN=0, leaving Parser.InMessage() true) and then
-// dribbled bytes / interleaved tiny pings re-armed the budget on every scrap and
-// held onReadable forever — starving every other connection on the shard.
-//
-// The fix bounds the TOTAL coalescing work per onReadable by a pause budget AND a
-// wall-clock deadline, neither reset by progress, so onReadable always returns and
-// the level-triggered fd is re-dispatched fairly. This test reproduces the attack
-// and asserts a co-located victim is still serviced. It MONOPOLIZES (times out)
-// against the pre-fix code and PASSES against the fixed code.
-
 import (
 	"bufio"
 	"bytes"
@@ -31,16 +17,12 @@ import (
 	"github.com/null-enjoyer/maws/internal/httphead"
 )
 
-// echoEngineHandler echoes every inbound data message straight back.
 type echoEngineHandler struct{}
 
 func (echoEngineHandler) Handle(c *Conn, mt MessageType, data []byte) error {
 	return c.WriteMessage(mt, data)
 }
 
-// dialRawWS performs a client WebSocket handshake against the engine's HTTP
-// handler and returns the RAW net.Conn so the caller can craft frames by hand
-// (fragmented opens, ping floods). It does not wrap the conn in a *Conn.
 func dialRawWS(t *testing.T, rawURL string) net.Conn {
 	t.Helper()
 	u, err := url.Parse(rawURL)
@@ -52,9 +34,6 @@ func dialRawWS(t *testing.T, rawURL string) net.Conn {
 		t.Fatalf("dial: %v", err)
 	}
 	if tc, ok := conn.(*net.TCPConn); ok {
-		// Each tiny write becomes its own segment, so the server sees the
-		// momentary-drain (short read / EAGAIN) gaps that engage the coalescing path
-		// — exactly the regime the attack exploits.
 		_ = tc.SetNoDelay(true)
 	}
 	key, err := httphead.GenerateKey()
@@ -82,15 +61,6 @@ func dialRawWS(t *testing.T, rawURL string) net.Conn {
 	return conn
 }
 
-// TestEngineCoalesceDoesNotMonopolizeShard reproduces the read-coalescing DoS and
-// asserts a victim connection co-located on the same shard is still serviced while
-// an attacker dribbles a never-completing fragmented message + ping flood.
-//
-// Workers:1 forces nShards==1 so the attacker (A) and victim (B) are GUARANTEED to
-// share the one shard loop goroutine — the worst case the DoS targets (forcing a
-// specific fd%nShards is otherwise non-deterministic; a single shard pins both to
-// the same loop). SpinBudget:-1 disables the orthogonal loop-level busy-poll so the
-// test isolates the onReadable coalescing path.
 func TestEngineCoalesceDoesNotMonopolizeShard(t *testing.T) {
 	eng, err := NewEngine(echoEngineHandler{}, EngineOptions{Workers: 1, SpinBudget: -1})
 	if err != nil {
@@ -100,10 +70,7 @@ func TestEngineCoalesceDoesNotMonopolizeShard(t *testing.T) {
 	srv := httptest.NewServer(eng.Handler())
 	defer srv.Close()
 
-	// --- Attacker A: open a fragmented binary message (FIN=0), then flood pings. ---
 	aConn := dialRawWS(t, srv.URL)
-	// A non-FIN binary data frame sets the parser's msgType, so InMessage() stays
-	// true until a FIN frame that never arrives — the gate the coalescing loop uses.
 	if _, err := aConn.Write(frameBytes(false, frame.OpBinary, true, []byte("x"))); err != nil {
 		t.Fatalf("A open frame: %v", err)
 	}
@@ -111,10 +78,6 @@ func TestEngineCoalesceDoesNotMonopolizeShard(t *testing.T) {
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 
-	// Drain A's socket: the server answers every ping with a pong. If A never read,
-	// the server's per-conn write queue would grow and eventually trip the
-	// slow-consumer teardown, ending the attack and masking the bug. A real attacker
-	// reads too, so draining keeps the reproduction faithful and stable.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -135,10 +98,6 @@ func TestEngineCoalesceDoesNotMonopolizeShard(t *testing.T) {
 		}
 	}()
 
-	// Flood tiny pings: control frames keep msgType set (InMessage() true) and never
-	// advance msgCount, so neither the FIN nor the ReadLimit ever ends the message.
-	// Under the pre-fix code each ping reset the coalescing budget and onReadable
-	// never returned.
 	ping := frameBytes(true, frame.OpPing, true, nil)
 	wg.Add(1)
 	go func() {
@@ -155,10 +114,8 @@ func TestEngineCoalesceDoesNotMonopolizeShard(t *testing.T) {
 		}
 	}()
 
-	// Let the flood get the shard loop spinning inside onReadable(A) before B joins.
 	time.Sleep(20 * time.Millisecond)
 
-	// --- Victim B: a normal complete echo that must round-trip despite A's flood. ---
 	bClient, _ := dialWS(t, srv.URL)
 	payload := []byte("hello-from-B")
 	if err := bClient.WriteMessage(Binary, payload); err != nil {
@@ -177,8 +134,6 @@ func TestEngineCoalesceDoesNotMonopolizeShard(t *testing.T) {
 		done <- readRes{append([]byte(nil), data...), rerr}
 	}()
 
-	// With the fix B is serviced within microseconds-to-milliseconds; the generous
-	// 2s ceiling fails loudly only if A has actually monopolized the shard (the DoS).
 	select {
 	case r := <-done:
 		close(stop)

@@ -18,19 +18,15 @@ import (
 	"github.com/null-enjoyer/maws/internal/httphead"
 )
 
-// httpToWS rewrites an httptest "http://host" base URL to its "ws://host" form.
 func httpToWS(httpURL string) string { return "ws" + strings.TrimPrefix(httpURL, "http") }
 
-// echoUpgradeServer stands up an httptest server whose handler upgrades every
-// request with the given compression policy and runs the shared echo loop, so a
-// dialed *Conn can be exercised end to end against the real server runtime.
 func echoUpgradeServer(t *testing.T, compression bool) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		up := &Upgrader{OriginPatterns: []string{"*"}, Compression: compression}
 		c, err := up.Upgrade(w, r)
 		if err != nil {
-			return // Upgrade already wrote the HTTP error.
+			return
 		}
 		defer c.CloseNow()
 		echoLoop(c)
@@ -39,11 +35,6 @@ func echoUpgradeServer(t *testing.T, compression bool) *httptest.Server {
 	return srv
 }
 
-// rawServer starts a TCP listener that hands each accepted connection to handle
-// (in its own goroutine) and returns the "ws://" URL pointing at it. handle owns
-// the raw transport: it reads the client's GET handshake and writes whatever
-// response the test wants to probe. It MUST NOT call t.Fatal* (wrong goroutine);
-// it reports failures through channels or t.Error.
 func rawServer(t *testing.T, handle func(conn net.Conn)) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -61,10 +52,6 @@ func rawServer(t *testing.T, handle func(conn net.Conn)) string {
 	return "ws://" + ln.Addr().String() + "/"
 }
 
-// handshakeResponse builds a well-formed 101 response (correct Sec-WebSocket-
-// Accept for key) with optional extra header lines (each "\r\n"-terminated)
-// inserted before the terminating blank line — used to inject an unsolicited
-// subprotocol or extension.
 func handshakeResponse(key, extraHeaders string) string {
 	return "HTTP/1.1 101 Switching Protocols\r\n" +
 		"Upgrade: websocket\r\nConnection: Upgrade\r\n" +
@@ -72,8 +59,6 @@ func handshakeResponse(key, extraHeaders string) string {
 		extraHeaders + "\r\n"
 }
 
-// readFrameSafe reads and unmasks one frame from r without failing the test (safe
-// to call from a server goroutine), returning the decoded header and payload.
 func readFrameSafe(r *bufio.Reader) (frame.Header, []byte, error) {
 	var hb [2]byte
 	if _, err := io.ReadFull(r, hb[:]); err != nil {
@@ -101,8 +86,6 @@ func readFrameSafe(r *bufio.Reader) (frame.Header, []byte, error) {
 	return h, payload, nil
 }
 
-// readClientGET reads the dialer's GET handshake request from br, returning the
-// Sec-WebSocket-Key (or "" on failure).
 func readClientGET(br *bufio.Reader) (*http.Request, string) {
 	req, err := http.ReadRequest(br)
 	if err != nil {
@@ -114,10 +97,6 @@ func readClientGET(br *bufio.Reader) (*http.Request, string) {
 func TestDialEchoRoundTrip(t *testing.T)            { testDialEcho(t, false) }
 func TestDialEchoRoundTripCompression(t *testing.T) { testDialEcho(t, true) }
 
-// testDialEcho dials the echo server (optionally with permessage-deflate) and
-// drives a text echo, a binary echo, a client ping (proving the masking control
-// path, since an unmasked client frame would be 1002'd by the server), and a
-// clean close handshake.
 func testDialEcho(t *testing.T, compression bool) {
 	srv := echoUpgradeServer(t, compression)
 
@@ -131,7 +110,6 @@ func testDialEcho(t *testing.T, compression bool) {
 	}
 	defer c.CloseNow()
 
-	// Text echo.
 	if err := c.WriteMessage(Text, []byte("hello")); err != nil {
 		t.Fatalf("write text: %v", err)
 	}
@@ -140,7 +118,6 @@ func testDialEcho(t *testing.T, compression bool) {
 		t.Fatalf("text echo = (%d,%q,%v), want (Text,\"hello\",nil)", typ, data, err)
 	}
 
-	// Binary echo.
 	bin := []byte{0, 1, 2, 3, 0xff, 0xfe}
 	if err := c.WriteMessage(Binary, bin); err != nil {
 		t.Fatalf("write binary: %v", err)
@@ -150,8 +127,6 @@ func testDialEcho(t *testing.T, compression bool) {
 		t.Fatalf("binary echo = (%d,%v,%v), want (Binary,%v,nil)", typ, data, err, bin)
 	}
 
-	// Client ping: the server auto-replies a pong and keeps echoing. A following
-	// text echo confirms the masked control frame was accepted.
 	if err := c.Ping([]byte("pinger")); err != nil {
 		t.Fatalf("ping: %v", err)
 	}
@@ -163,8 +138,6 @@ func testDialEcho(t *testing.T, compression bool) {
 		t.Fatalf("post-ping echo = (%d,%q,%v)", typ, data, err)
 	}
 
-	// Clean close handshake: the server echoes our Close, surfaced as a 1000 read
-	// error.
 	if err := c.Close(StatusNormalClosure, ""); err != nil {
 		t.Fatalf("close: %v", err)
 	}
@@ -173,8 +146,6 @@ func testDialEcho(t *testing.T, compression bool) {
 	}
 }
 
-// TestDialClientPingMasked asserts the dialed Conn masks an outbound control
-// frame (RFC 6455 §5.3): a raw server reads the ping off the wire and checks it.
 func TestDialClientPingMasked(t *testing.T) {
 	type res struct {
 		h   frame.Header
@@ -217,8 +188,6 @@ func TestDialClientPingMasked(t *testing.T) {
 	}
 }
 
-// TestDialBadAccept rejects a server whose Sec-WebSocket-Accept does not match
-// the offered key (byte-exact validation), while still surfacing the *Response.
 func TestDialBadAccept(t *testing.T) {
 	url := rawServer(t, func(conn net.Conn) {
 		defer conn.Close()
@@ -226,7 +195,6 @@ func TestDialBadAccept(t *testing.T) {
 		if _, key := readClientGET(br); key == "" {
 			return
 		}
-		// 24-char base64 of 16 zero bytes: well-formed but wrong value.
 		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\n"+
 			"Upgrade: websocket\r\nConnection: Upgrade\r\n"+
 			"Sec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n")
@@ -245,8 +213,6 @@ func TestDialBadAccept(t *testing.T) {
 	}
 }
 
-// TestDialUnsolicitedSubprotocol rejects a server that selects a subprotocol the
-// client never offered.
 func TestDialUnsolicitedSubprotocol(t *testing.T) {
 	url := rawServer(t, func(conn net.Conn) {
 		defer conn.Close()
@@ -259,7 +225,7 @@ func TestDialUnsolicitedSubprotocol(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	})
 
-	c, _, err := Dial(context.Background(), url) // offers no subprotocols
+	c, _, err := Dial(context.Background(), url)
 	if !errors.Is(err, ErrBadHandshake) {
 		t.Fatalf("err = %v, want ErrBadHandshake", err)
 	}
@@ -268,9 +234,6 @@ func TestDialUnsolicitedSubprotocol(t *testing.T) {
 	}
 }
 
-// TestDialMaskedServerFrameRejected mirrors TestUnmaskedClientFrameRejected for
-// the client direction: a masked DATA frame from the server is illegal, so the
-// client's ReadMessage fails and it emits close 1002.
 func TestDialMaskedServerFrameRejected(t *testing.T) {
 	closeCh := make(chan StatusCode, 1)
 	url := rawServer(t, func(conn net.Conn) {
@@ -285,12 +248,10 @@ func TestDialMaskedServerFrameRejected(t *testing.T) {
 			closeCh <- StatusNoClose
 			return
 		}
-		// A masked text frame is illegal from a server (RFC 6455 §5.1).
 		if _, err := conn.Write(frameBytes(true, frame.OpText, true, []byte("oops"))); err != nil {
 			closeCh <- StatusNoClose
 			return
 		}
-		// The client should answer with a (masked) close 1002.
 		h, payload, err := readFrameSafe(br)
 		if err != nil || h.Opcode != frame.OpClose || len(payload) < 2 {
 			closeCh <- StatusNoClose

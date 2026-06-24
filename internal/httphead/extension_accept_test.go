@@ -2,14 +2,6 @@ package httphead
 
 import "testing"
 
-// TestAcceptDeflateResponse is the adversarial response-direction validator the
-// client handshake relies on: it must accept only a single permessage-deflate
-// element that is safe for the no-context-takeover client codec, and reject
-// everything else. The two correctness pillars: the response MUST advertise
-// server_no_context_takeover (the client inflater resets a nil dict per message,
-// so a context-retaining server would corrupt inbound from message 2), and it
-// MUST NOT advertise client_max_window_bits (the client compressor cannot reduce
-// its 32 KiB window).
 func TestAcceptDeflateResponse(t *testing.T) {
 	tests := []struct {
 		name   string

@@ -20,7 +20,7 @@ func TestGetLengthAndCapacity(t *testing.T) {
 		{1000, 1024},
 		{1024, 1024},
 		{1 << 20, MaxSize},
-		{1<<20 + 1, 1<<20 + 1}, // over MaxSize: exact, non-pooled
+		{1<<20 + 1, 1<<20 + 1},
 		{5 << 20, 5 << 20},
 	}
 	for _, c := range cases {
@@ -35,7 +35,6 @@ func TestGetLengthAndCapacity(t *testing.T) {
 }
 
 func TestClassIndexBoundaries(t *testing.T) {
-	// Every exact class size and the size one above it must map correctly.
 	for b := minBits; b <= maxBits; b++ {
 		size := 1 << b
 		idx, ok := classIndex(size)
@@ -54,19 +53,14 @@ func TestClassIndexBoundaries(t *testing.T) {
 	}
 }
 
-// TestRecycle proves a Put'd buffer is handed back by the next same-class Get:
-// the backing array pointer must match. (sync.Pool can theoretically drop an
-// entry across a GC, so we Put-then-Get immediately with no GC in between.)
 func TestRecycle(t *testing.T) {
 	if raceEnabled {
-		// The race build makes sync.Pool drop Put'd entries, so the exact
-		// backing-array reuse asserted below cannot hold; covered without -race.
 		t.Skip("sync.Pool does not recycle deterministically under the race detector")
 	}
-	p1 := Get(1000) // class 1024
+	p1 := Get(1000)
 	data1 := unsafe.Pointer(&(*p1)[:1][0])
 	Put(p1)
-	p2 := Get(900) // same class 1024
+	p2 := Get(900)
 	data2 := unsafe.Pointer(&(*p2)[:1][0])
 	if data1 != data2 {
 		t.Errorf("Put then Get did not recycle the same backing array")
@@ -76,37 +70,31 @@ func TestRecycle(t *testing.T) {
 	}
 }
 
-// TestPutDropsNonClass verifies that buffers whose cap is not a class size are
-// silently dropped rather than poisoning a pool (which would make a later Get
-// return a wrong-sized buffer).
 func TestPutDropsNonClass(t *testing.T) {
-	odd := make([]byte, 1000) // cap 1000, not a power of two
+	odd := make([]byte, 1000)
 	Put(&odd)
-	// A subsequent Get(1000) must still yield a 1024-cap buffer, not the 1000.
 	p := Get(1000)
 	if cap(*p) != 1024 {
 		t.Errorf("Get after dropping odd buffer: cap = %d, want 1024", cap(*p))
 	}
 
-	over := make([]byte, MaxSize+1) // oversized, non-pooled
-	Put(&over)                      // must not panic and must not be pooled
+	over := make([]byte, MaxSize+1)
+	Put(&over)
 
-	Put(nil) // must not panic
+	Put(nil)
 }
 
 func TestPutRestoresFullLength(t *testing.T) {
-	p := Get(10) // class 64, len shortened to 10
+	p := Get(10)
 	Put(p)
 	if len(*p) != cap(*p) {
 		t.Errorf("after Put, len=%d cap=%d; Put must restore full class length", len(*p), cap(*p))
 	}
 }
 
-// TestGetPutZeroAlloc asserts the steady-state Get/Put round trip allocates
-// nothing once the pool is warm — the core promise of the package.
 func TestGetPutZeroAlloc(t *testing.T) {
 	for _, n := range []int{32, 64, 200, 1024, 60000, 1 << 20} {
-		Put(Get(n)) // warm
+		Put(Get(n))
 		if a := testing.AllocsPerRun(1000, func() {
 			Put(Get(n))
 		}); a != 0 {
