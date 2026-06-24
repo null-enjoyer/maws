@@ -9,10 +9,6 @@ import (
 	"testing"
 )
 
-// --- helpers -----------------------------------------------------------------
-
-// rawInflate inflates a complete DEFLATE stream (with the sync-flush tail
-// present) independently of the codec, to cross-check tail handling.
 func rawInflate(t *testing.T, b []byte) ([]byte, error) {
 	t.Helper()
 	r := flate.NewReader(bytes.NewReader(b))
@@ -27,8 +23,6 @@ func incompressible(n int) []byte {
 	return b
 }
 
-// roundTrip compresses then decompresses payload through the pooled helpers and
-// returns the recovered bytes.
 func roundTrip(t *testing.T, payload []byte, maxSize int) []byte {
 	t.Helper()
 	comp, err := Compress(nil, payload, flate.DefaultCompression)
@@ -42,8 +36,6 @@ func roundTrip(t *testing.T, payload []byte, maxSize int) []byte {
 	return got
 }
 
-// --- Criterion 1: round-trips recover byte-identical payloads -----------------
-
 func TestRoundTripPayloads(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -53,7 +45,7 @@ func TestRoundTripPayloads(t *testing.T) {
 		{"one_byte", []byte{0x41}},
 		{"repetitive", bytes.Repeat([]byte("permessage-deflate "), 4096)},
 		{"incompressible_random", incompressible(64 * 1024)},
-		{"multi_flate_window_64KB", incompressible(64 * 1024)}, // > 32KB window
+		{"multi_flate_window_64KB", incompressible(64 * 1024)},
 		{"multi_window_repetitive_100KB", bytes.Repeat([]byte("abcdefgh"), 100*1024/8)},
 	}
 	for _, tc := range cases {
@@ -68,7 +60,6 @@ func TestRoundTripPayloads(t *testing.T) {
 }
 
 func TestRoundTripEmptyIsSingleZeroByte(t *testing.T) {
-	// RFC 7692 §7.2.3.6: an empty message compresses to the single octet 0x00.
 	comp, err := Compress(nil, nil, flate.DefaultCompression)
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +77,6 @@ func TestRoundTripEmptyIsSingleZeroByte(t *testing.T) {
 }
 
 func TestDecompressAppendsToDst(t *testing.T) {
-	// Output is appended to the caller's dst (caller-buffer contract).
 	prefix := []byte("KEEP-ME")
 	comp, _ := Compress(nil, []byte("hello world"), flate.DefaultCompression)
 	got, err := Decompress(append([]byte{}, prefix...), comp, 1024)
@@ -99,8 +89,6 @@ func TestDecompressAppendsToDst(t *testing.T) {
 	}
 }
 
-// --- Criterion 2: RFC 7692 §7.2.1 tail strip/append --------------------------
-
 func TestCompressStripsSyncFlushTail(t *testing.T) {
 	payload := []byte("the tail must be stripped from the compressed body")
 	comp, err := Compress(nil, payload, flate.DefaultCompression)
@@ -110,13 +98,8 @@ func TestCompressStripsSyncFlushTail(t *testing.T) {
 	if bytes.HasSuffix(comp, deflateTail[:]) {
 		t.Fatalf("compressed body still ends with the 00 00 FF FF sync-flush tail: % x", comp)
 	}
-	// Re-appending the tail must yield a complete, independently-inflatable
-	// DEFLATE stream that recovers the payload (the append is what the receiver
-	// does, proving the strip removed exactly the flush marker).
 	withTail := append(append([]byte{}, comp...), deflateTail[:]...)
 	got, err := rawInflate(t, withTail)
-	// A non-final sync flush followed by EOF yields ErrUnexpectedEOF after the
-	// full payload is delivered; that is the expected terminal condition.
 	if err != nil && err != io.ErrUnexpectedEOF {
 		t.Fatalf("rawInflate(comp+tail): %v", err)
 	}
@@ -126,11 +109,6 @@ func TestCompressStripsSyncFlushTail(t *testing.T) {
 }
 
 func TestStrippedBodyExactlyFourBytesShorter(t *testing.T) {
-	// Cross-check against a hand-built sync flush from the SAME engine that backs
-	// defaultPool: our stripped body must be exactly that Flush output minus the 4
-	// trailing tail bytes. Driving the reference through defaultPool.f keeps the
-	// invariant engine-agnostic (it holds for klauspost, stdlib, or any factory)
-	// rather than pinning it to one flate implementation's exact bytes.
 	payload := []byte("exactly four fewer bytes than a raw sync flush")
 	var buf bytes.Buffer
 	fw, err := defaultPool.f.NewFlateWriter(flate.DefaultCompression)
@@ -155,20 +133,14 @@ func TestStrippedBodyExactlyFourBytesShorter(t *testing.T) {
 }
 
 func TestDecompressRequiresTailAppend(t *testing.T) {
-	// Prove the receiver-side append is load-bearing: inflating the stripped
-	// body WITHOUT the tail does not cleanly deliver the message, but Decompress
-	// (which appends the tail) does.
 	payload := bytes.Repeat([]byte("xyz123"), 500)
 	comp, _ := Compress(nil, payload, flate.DefaultCompression)
 
-	// Without appending the tail: raw inflate of the bare stripped body must not
-	// successfully return the full payload with a clean EOF.
 	bare, errBare := rawInflate(t, comp)
 	if errBare == nil && bytes.Equal(bare, payload) {
 		t.Fatalf("bare stripped body inflated cleanly without the tail; tail append would be unnecessary")
 	}
 
-	// With Decompress (appends tail): full payload recovered.
 	got, err := Decompress(nil, comp, len(payload)+16)
 	if err != nil {
 		t.Fatalf("Decompress: %v", err)
@@ -178,11 +150,7 @@ func TestDecompressRequiresTailAppend(t *testing.T) {
 	}
 }
 
-// --- Criterion 3: no context takeover (per-message dictionary reset) ----------
-
 func TestNoContextTakeoverIndependentMessages(t *testing.T) {
-	// If state leaked across messages, compressing B after A would differ from
-	// compressing B standalone. Equality proves the dictionary is reset.
 	a := bytes.Repeat([]byte("aaaaAAAA"), 1000)
 	b := bytes.Repeat([]byte("bbbbBBBB"), 1000)
 
@@ -190,7 +158,7 @@ func TestNoContextTakeoverIndependentMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Compress(nil, a) // establish any state A would leave behind
+	w.Compress(nil, a)
 	bAfterA := append([]byte{}, w.Compress(nil, b)...)
 
 	wStandalone, _ := NewWriter(flate.DefaultCompression)
@@ -203,8 +171,6 @@ func TestNoContextTakeoverIndependentMessages(t *testing.T) {
 }
 
 func TestNoContextTakeoverRepeatedMessageSameSize(t *testing.T) {
-	// Compressing the same highly-repetitive message twice in a row must give
-	// identical sizes; with context takeover the second would shrink markedly.
 	msg := bytes.Repeat([]byte("the quick brown fox "), 2000)
 	w, _ := NewWriter(flate.DefaultCompression)
 	first := len(w.Compress(nil, msg))
@@ -212,7 +178,6 @@ func TestNoContextTakeoverRepeatedMessageSameSize(t *testing.T) {
 	if first != second {
 		t.Fatalf("no-context-takeover violated: first=%d second=%d (state carried over)", first, second)
 	}
-	// And both round-trip.
 	c := w.Compress(nil, msg)
 	got, err := Decompress(nil, c, len(msg)+16)
 	if err != nil || !bytes.Equal(got, msg) {
@@ -220,13 +185,9 @@ func TestNoContextTakeoverRepeatedMessageSameSize(t *testing.T) {
 	}
 }
 
-// --- Criterion 4: decompression-bomb safety ----------------------------------
-
 func TestDecompressBombRejected(t *testing.T) {
-	// A tiny compressed frame that inflates to 50 MiB must be rejected by a
-	// small cap, with the output buffer never approaching the bomb size.
 	const bombSize = 50 << 20
-	bomb := make([]byte, bombSize) // 50 MiB of zeros, extremely compressible
+	bomb := make([]byte, bombSize)
 	comp, err := Compress(nil, bomb, flate.BestCompression)
 	if err != nil {
 		t.Fatal(err)
@@ -236,7 +197,7 @@ func TestDecompressBombRejected(t *testing.T) {
 	}
 	t.Logf("bomb: %d bytes -> %d compressed (%.0fx)", bombSize, len(comp), float64(bombSize)/float64(len(comp)))
 
-	const cap = 1 << 20 // 1 MiB cap
+	const cap = 1 << 20
 	dst := make([]byte, 0, 4096)
 	got, err := Decompress(dst, comp, cap)
 	if err != ErrTooLarge {
@@ -248,11 +209,9 @@ func TestDecompressBombRejected(t *testing.T) {
 }
 
 func TestDecompressCapBoundary(t *testing.T) {
-	// A message exactly at the cap passes; one byte over is rejected.
 	payload := bytes.Repeat([]byte{0x5a}, 4096)
 	comp, _ := Compress(nil, payload, flate.DefaultCompression)
 
-	// Exactly at cap: ok.
 	got, err := Decompress(nil, comp, len(payload))
 	if err != nil {
 		t.Fatalf("at-cap Decompress: %v", err)
@@ -261,26 +220,22 @@ func TestDecompressCapBoundary(t *testing.T) {
 		t.Fatalf("at-cap round-trip mismatch")
 	}
 
-	// One under the payload size: rejected.
 	if _, err := Decompress(nil, comp, len(payload)-1); err != ErrTooLarge {
 		t.Fatalf("over-cap Decompress err = %v, want ErrTooLarge", err)
 	}
 }
 
 func TestDecompressCapMemoryBounded(t *testing.T) {
-	// Even with a generous-looking starting buffer, the working buffer capacity
-	// must never exceed maxSize+1 past the start while a bomb inflates.
 	const bombSize = 16 << 20
 	bomb := make([]byte, bombSize)
 	comp, _ := Compress(nil, bomb, flate.BestCompression)
 
-	const cap = 64 << 10 // 64 KiB
+	const cap = 64 << 10
 	got, err := Decompress(nil, comp, cap)
 	if err != ErrTooLarge {
 		t.Fatalf("err = %v, want ErrTooLarge", err)
 	}
 	if c := cap2(got); c > cap+1 {
-		// got is truncated to len 0 on error, but its backing cap is observable.
 		t.Fatalf("buffer cap %d exceeded maxSize+1 (%d) during bomb inflate", c, cap+1)
 	}
 }
@@ -288,9 +243,9 @@ func TestDecompressCapMemoryBounded(t *testing.T) {
 func cap2(b []byte) int { return cap(b) }
 
 func TestDecompressUnlimitedWhenCapNonPositive(t *testing.T) {
-	payload := bytes.Repeat([]byte("data"), 100000) // 400 KB
+	payload := bytes.Repeat([]byte("data"), 100000)
 	comp, _ := Compress(nil, payload, flate.DefaultCompression)
-	got, err := Decompress(nil, comp, 0) // 0 == no cap
+	got, err := Decompress(nil, comp, 0)
 	if err != nil {
 		t.Fatalf("uncapped Decompress: %v", err)
 	}
@@ -300,7 +255,6 @@ func TestDecompressUnlimitedWhenCapNonPositive(t *testing.T) {
 }
 
 func TestDecompressGarbageErrorsNoPanic(t *testing.T) {
-	// Corrupt input must error cleanly (not panic, not hang).
 	defer func() {
 		if r := recover(); r != nil {
 			t.Fatalf("Decompress panicked on garbage: %v", r)
@@ -312,31 +266,18 @@ func TestDecompressGarbageErrorsNoPanic(t *testing.T) {
 	}
 }
 
-// --- Criterion 5: pooled reuse + allocs strictly below gorilla ------------
-
-// gorilla v1.5.3 baselines,
-// deflate allocs/op at 125B / 1KB / 64KB. The codec must be strictly below
-// these. These are full WriteMessage/ReadMessage paths; the pure codec is a
-// subset, so the comparison is conservative.
 var (
 	gorillaWriteAllocs = map[int]float64{125: 3, 1024: 3, 64 * 1024: 5}
 	gorillaReadAllocs  = map[int]float64{125: 6, 1024: 8, 64 * 1024: 21}
 )
 
-// TestCompressAllocsBelowGorilla measures the pooled steady-state codec cost
-// with a caller-reused destination buffer (the usage the Conn layer will have):
-// pool reuse amortizes flate's internal buffers and the output goes into a
-// caller buffer with spare capacity. This is the conservative, sanctioned
-// comparison (the pure codec is a strict subset of gorilla's full WriteMessage
-// path). It is NOT a claim that flate is zero-alloc: the pool-miss cold path and
-// the buffer-growth path both allocate.
 func TestCompressAllocsBelowGorilla(t *testing.T) {
 	if raceEnabled {
 		t.Skip("AllocsPerRun is unreliable under -race; alloc gate runs without -race")
 	}
 	for _, size := range []int{125, 1024, 64 * 1024} {
 		src := incompressible(size)
-		dst := make([]byte, 0, size+128) // caller-reused buffer
+		dst := make([]byte, 0, size+128)
 		allocs := testing.AllocsPerRun(200, func() {
 			out, err := Compress(dst[:0], src, flate.DefaultCompression)
 			if err != nil {
@@ -379,8 +320,6 @@ func TestDecompressAllocsBelowGorilla(t *testing.T) {
 }
 
 func TestPoolReuseManyMessages(t *testing.T) {
-	// Hammer the pool to confirm Reset-reuse stays correct across many messages
-	// and levels.
 	rng := rand.New(rand.NewSource(1))
 	for i := 0; i < 500; i++ {
 		n := rng.Intn(4096)
@@ -402,9 +341,6 @@ func TestPoolReuseManyMessages(t *testing.T) {
 }
 
 func TestConcurrentPoolUse(t *testing.T) {
-	// The package-level pooled helpers hand each call its own Writer/Reader, so
-	// they must be safe for concurrent use (the Conn layer relies on this).
-	// Run under -race to catch shared-state corruption.
 	const goroutines = 16
 	done := make(chan error, goroutines)
 	for g := 0; g < goroutines; g++ {
@@ -425,7 +361,7 @@ func TestConcurrentPoolUse(t *testing.T) {
 					return
 				}
 				if !bytes.Equal(got, payload) {
-					done <- io.ErrUnexpectedEOF // sentinel: mismatch
+					done <- io.ErrUnexpectedEOF
 					return
 				}
 			}
@@ -439,11 +375,6 @@ func TestConcurrentPoolUse(t *testing.T) {
 	}
 }
 
-// TestCodecPoolSurvivesGC is the distinguishing property of the GC-surviving
-// codec free-list versus the sync.Pool it replaces: a codec returned to the
-// pool is still cached for reuse after a GC. A sync.Pool would have evicted it,
-// forcing a full codec rebuild on the next message (the ~5 allocs/op
-// residual under the GC-heavy large-deflate echo workload).
 func TestCodecPoolSurvivesGC(t *testing.T) {
 	var wp codecPool[*Writer]
 	w, err := newWriter(stdlibFactory{}, flate.DefaultCompression)
@@ -467,9 +398,6 @@ func TestCodecPoolSurvivesGC(t *testing.T) {
 	}
 }
 
-// TestCodecPoolCapAndMiss verifies the fixed, N-independent retention bound: an
-// empty pool misses (cold build), and Put past codecShards×codecSlotsPerCell
-// drops the excess so a drain returns exactly the cap.
 func TestCodecPoolCapAndMiss(t *testing.T) {
 	var p codecPool[*Reader]
 	if _, ok := p.get(); ok {
@@ -501,14 +429,6 @@ func TestInvalidLevelRejected(t *testing.T) {
 	}
 }
 
-// --- Pluggable-engine seam (PoolFor with a non-default factory) ---------------
-
-// fakeFactory is a tiny in-test FlateFactory that delegates to stdlib
-// compress/flate. It stands in for an out-of-tree engine (e.g. the klauspost
-// submodule) so the seam — PoolFor(factory) routing through a SUPPLIED engine
-// rather than the default stdlib defaultPool — is exercised without taking a
-// third-party dependency in the dependency-free root module. It is a distinct,
-// comparable zero-size type, so PoolFor maps it to its own shared pool.
 type fakeFactory struct{}
 
 func (fakeFactory) NewFlateWriter(level int) (FlateWriter, error) {
@@ -524,16 +444,12 @@ func TestPoolForSuppliedFactory(t *testing.T) {
 	if p == nil {
 		t.Fatal("PoolFor(fakeFactory{}) returned nil")
 	}
-	// A supplied factory must NOT collapse onto the default stdlib pool: a non-nil
-	// comparable factory gets its own shared pool (Decision 3).
 	if p == PoolFor(nil) {
 		t.Fatal("supplied factory shares the default pool; PoolFor must give it its own")
 	}
-	// The same factory value always yields the same pool, process-wide.
 	if p != PoolFor(fakeFactory{}) {
 		t.Fatal("PoolFor(fakeFactory{}) returned different pools for equal factory values")
 	}
-	// And it round-trips: the seam carries compression behavior end to end.
 	payload := bytes.Repeat([]byte("pluggable engine seam "), 256)
 	comp, err := p.Compress(nil, payload, flate.DefaultCompression)
 	if err != nil {
@@ -548,11 +464,6 @@ func TestPoolForSuppliedFactory(t *testing.T) {
 	}
 }
 
-// --- Assumption probes (A1, A3) ----------------------------------------------
-
-// TestFlateResetterSupportsDictionary validates assumption A1: the stdlib flate
-// reader implements flate.Resetter and Reset accepts a preset dictionary;
-// context takeover depends on this.
 func TestFlateResetterSupportsDictionary(t *testing.T) {
 	dict := []byte("the quick brown fox jumps over the lazy dog ")
 	msg := []byte("the quick brown fox is quick and brown")
@@ -586,8 +497,6 @@ func TestFlateResetterSupportsDictionary(t *testing.T) {
 	}
 }
 
-// TestFlushProducesSyncFlushTail validates assumption A3: flate.Writer.Flush
-// emits the 00 00 FF FF empty-stored-block marker.
 func TestFlushProducesSyncFlushTail(t *testing.T) {
 	var buf bytes.Buffer
 	fw, _ := flate.NewWriter(&buf, flate.DefaultCompression)
@@ -601,8 +510,6 @@ func TestFlushProducesSyncFlushTail(t *testing.T) {
 		t.Fatalf("A3 CONTRADICTED: Flush output does not end with 00 00 FF FF: % x", buf.Bytes())
 	}
 }
-
-// --- Fuzz: round-trip and decompress robustness ------------------------------
 
 func FuzzRoundTrip(f *testing.F) {
 	f.Add([]byte{})
@@ -627,7 +534,6 @@ func FuzzDecompressNoPanicWithinCap(f *testing.F) {
 	f.Add([]byte{0x00})
 	f.Add([]byte{0xde, 0xad})
 	f.Fuzz(func(t *testing.T, src []byte) {
-		// Must never panic and must respect the cap regardless of input.
 		const cap = 1 << 16
 		got, err := Decompress(nil, src, cap)
 		if err == nil && len(got) > cap {

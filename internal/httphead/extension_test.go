@@ -4,7 +4,6 @@ import (
 	"testing"
 )
 
-// paramEqual reports whether two ExtensionParam slices are equal.
 func paramEqual(a, b []ExtensionParam) bool {
 	if len(a) != len(b) {
 		return false
@@ -17,7 +16,6 @@ func paramEqual(a, b []ExtensionParam) bool {
 	return true
 }
 
-// extEqual reports whether two extension lists are equal.
 func extEqual(a, b []Extension) bool {
 	if len(a) != len(b) {
 		return false
@@ -30,21 +28,14 @@ func extEqual(a, b []Extension) bool {
 	return true
 }
 
-// val constructs an ExtensionParam with an explicit value.
 func val(name, value string) ExtensionParam {
 	return ExtensionParam{Name: name, Value: value, HasValue: true}
 }
 
-// flag constructs a valueless ExtensionParam.
 func flag(name string) ExtensionParam {
 	return ExtensionParam{Name: name}
 }
 
-// TestParseExtensions verifies acceptance criterion 1: the RFC 6455 §9.1
-// extension-list grammar — comma-separated extensions, each with a name and
-// ";"-separated parameters; token AND quoted-string parameter values (with
-// escaping); multiple extension offers; multiple parameters; whitespace
-// robustness; empty list elements; multiple header lines.
 func TestParseExtensions(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -123,7 +114,6 @@ func TestParseExtensions(t *testing.T) {
 			},
 		},
 		{
-			// The exact gorilla/websocket v1.5.3 client offer.
 			"gorilla client offer wire",
 			[]string{"permessage-deflate; server_no_context_takeover; client_no_context_takeover"},
 			[]Extension{{Name: "permessage-deflate", Params: []ExtensionParam{
@@ -163,10 +153,6 @@ func TestParseExtensions(t *testing.T) {
 	}
 }
 
-// TestParseExtensionsMalformed verifies acceptance criterion 4: a corpus of
-// structurally malformed Sec-WebSocket-Extensions values (truncated, bad
-// quotes, illegal chars, empty values) is rejected without panic. These are
-// grammar violations rejected by the parser itself.
 func TestParseExtensionsMalformed(t *testing.T) {
 	bad := []struct {
 		name  string
@@ -199,10 +185,6 @@ func TestParseExtensionsMalformed(t *testing.T) {
 	}
 }
 
-// TestParseDeflateOffer verifies acceptance criterion 2: RFC 7692 §7
-// permessage-deflate validation — the four parameters with their value rules,
-// duplicate rejection, window-bits range, valueless client_max_window_bits, and
-// unknown-parameter rejection.
 func TestParseDeflateOffer(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -270,7 +252,6 @@ func TestParseDeflateOffer(t *testing.T) {
 				ServerMaxWindowBits: 12, ClientMaxWindowBits: 11, ClientMaxWindowBitsPresent: true,
 			}, true,
 		},
-		// --- rejections (ok=false) ---
 		{"wrong extension name", Extension{Name: "permessage-bzip2"}, DeflateOffer{}, false},
 		{
 			"unknown parameter rejects offer",
@@ -367,14 +348,10 @@ func TestParseDeflateOffer(t *testing.T) {
 	}
 }
 
-// TestNegotiateDeflateGorillaCompat verifies acceptance criterion 3 against the
-// load-bearing A2 cross-check: the gorilla-compatible config + the real gorilla
-// client offer must produce gorilla's exact response wire.
 func TestNegotiateDeflateGorillaCompat(t *testing.T) {
 	const gorillaWire = "permessage-deflate; server_no_context_takeover; client_no_context_takeover"
 	cfg := DeflateConfig{ServerNoContextTakeover: true, ClientNoContextTakeover: true}
 
-	// The exact gorilla client offer, parsed from its wire form.
 	offers, err := ParseExtensions([]string{gorillaWire})
 	if err != nil {
 		t.Fatalf("ParseExtensions(gorilla offer) error: %v", err)
@@ -391,8 +368,6 @@ func TestNegotiateDeflateGorillaCompat(t *testing.T) {
 		t.Errorf("agreed params = %+v, want %+v", params, want)
 	}
 
-	// Even a bare offer must yield gorilla's full no-context-takeover response
-	// under the gorilla-compat config (gorilla forces both directions).
 	bare, _ := ParseExtensions([]string{"permessage-deflate"})
 	_, resp, ok = NegotiateDeflate(bare, cfg)
 	if !ok || resp != gorillaWire {
@@ -400,9 +375,6 @@ func TestNegotiateDeflateGorillaCompat(t *testing.T) {
 	}
 }
 
-// TestNegotiateDeflate verifies acceptance criterion 3: first-acceptable-wins
-// fallback iteration, the agreed parameters, and the RFC 7692 §5.1 response
-// header across configs and offers.
 func TestNegotiateDeflate(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -507,12 +479,10 @@ func TestNegotiateDeflate(t *testing.T) {
 			wantParams: DeflateParams{ClientMaxWindowBits: 9},
 		},
 		{
-			name:   "config must not emit client_max_window_bits when not offered",
-			header: "permessage-deflate",
-			cfg:    DeflateConfig{ClientMaxWindowBits: 12},
-			wantOK: true,
-			// RFC 7692 §7.1.2.2: MUST NOT include client_max_window_bits in the
-			// response when the offer didn't include it.
+			name:       "config must not emit client_max_window_bits when not offered",
+			header:     "permessage-deflate",
+			cfg:        DeflateConfig{ClientMaxWindowBits: 12},
+			wantOK:     true,
 			wantResp:   "permessage-deflate",
 			wantParams: DeflateParams{},
 		},
@@ -528,7 +498,6 @@ func TestNegotiateDeflate(t *testing.T) {
 				ServerMaxWindowBits: 12, ClientMaxWindowBits: 10,
 			},
 		},
-		// --- fallback iteration: first acceptable wins ---
 		{
 			name:       "non-deflate extension skipped, deflate accepted",
 			header:     "x-unknown; q=1, permessage-deflate; server_no_context_takeover",
@@ -588,10 +557,6 @@ func TestNegotiateDeflate(t *testing.T) {
 	}
 }
 
-// TestNegotiateDeflateResponseReparses verifies that every response header
-// NegotiateDeflate emits is itself a valid, self-consistent permessage-deflate
-// extension: it re-parses cleanly and yields an offer matching the agreed
-// parameters. This is a round-trip property catching malformed output.
 func TestNegotiateDeflateResponseRoundTrip(t *testing.T) {
 	headers := []string{
 		"permessage-deflate",
@@ -625,9 +590,6 @@ func TestNegotiateDeflateResponseRoundTrip(t *testing.T) {
 			if !ok {
 				t.Fatalf("response %q is not a valid permessage-deflate offer", resp)
 			}
-			// The response's context-takeover and window-bits must reflect the
-			// agreed params. (client_max_window_bits in the response carries the
-			// agreed value, parsed back into ClientMaxWindowBits.)
 			if reOffer.ServerNoContextTakeover != params.ServerNoContextTakeover ||
 				reOffer.ClientNoContextTakeover != params.ClientNoContextTakeover ||
 				reOffer.ServerMaxWindowBits != params.ServerMaxWindowBits ||
@@ -639,13 +601,8 @@ func TestNegotiateDeflateResponseRoundTrip(t *testing.T) {
 	}
 }
 
-// TestNegotiateDeflateNoPanicOnAdversarialHeaders verifies acceptance criterion
-// 4 end to end: the negotiation path never panics on adversarial header input,
-// whether the parser rejects it structurally or the validator rejects the
-// offer. Each input results in either a clean parse error or a clean decline.
 func TestNegotiateDeflateNoPanicOnAdversarialHeaders(t *testing.T) {
 	corpus := []string{
-		// structural (parser) rejections
 		"permessage-deflate; server_max_window_bits=",
 		`permessage-deflate; x="unterminated`,
 		"permessage/deflate",
@@ -653,7 +610,6 @@ func TestNegotiateDeflateNoPanicOnAdversarialHeaders(t *testing.T) {
 		"; leadingsemi",
 		"permessage-deflate=1",
 		"permessage-deflate; bad\x01ctl",
-		// semantic (validator) rejections — these parse but the offer is invalid
 		"permessage-deflate; server_max_window_bits=99",
 		"permessage-deflate; client_max_window_bits=16",
 		"permessage-deflate; server_no_context_takeover; server_no_context_takeover",
@@ -661,7 +617,6 @@ func TestNegotiateDeflateNoPanicOnAdversarialHeaders(t *testing.T) {
 		"permessage-deflate; nonsense_param",
 		`permessage-deflate; server_max_window_bits=""`,
 		"permessage-deflate; server_max_window_bits=08",
-		// empty / whitespace
 		"",
 		"   ",
 		",,,",
@@ -670,10 +625,8 @@ func TestNegotiateDeflateNoPanicOnAdversarialHeaders(t *testing.T) {
 		t.Run(h, func(t *testing.T) {
 			offers, err := ParseExtensions([]string{h})
 			if err != nil {
-				return // structurally rejected — acceptable, no panic
+				return
 			}
-			// Parsed: negotiation must not panic and must not accept an invalid
-			// permessage-deflate offer (it may legitimately accept none).
 			_, _, _ = NegotiateDeflate(offers, DeflateConfig{})
 		})
 	}

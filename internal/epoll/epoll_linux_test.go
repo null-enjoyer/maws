@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// socketPair returns a connected pair of non-blocking AF_UNIX stream fds and
-// registers cleanup. Non-blocking mirrors how the Engine drives real sockets
-// (level-triggered read-until-EAGAIN) and keeps test reads from ever blocking.
 func socketPair(t *testing.T) (a, b int) {
 	t.Helper()
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
@@ -30,9 +27,6 @@ func socketPair(t *testing.T) (a, b int) {
 	return fds[0], fds[1]
 }
 
-// waitReady loops Wait until at least one real event arrives or the deadline
-// passes, absorbing EINTR-driven (0, nil) returns. Returns the count from the
-// call that produced events (0 on timeout).
 func waitReady(t *testing.T, p *Poller, into []Ready, timeoutMs int) int {
 	t.Helper()
 	deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
@@ -64,8 +58,6 @@ func newPoller(t *testing.T) *Poller {
 	return p
 }
 
-// TestAddReadable: registering one end Readable and writing the other end makes
-// Wait report that fd Readable; the byte is then readable off the fd.
 func TestAddReadable(t *testing.T) {
 	p := newPoller(t)
 	a, b := socketPair(t)
@@ -99,9 +91,6 @@ func TestAddReadable(t *testing.T) {
 	}
 }
 
-// TestWake: a Wait that would otherwise block for a long time returns promptly
-// once another goroutine calls Wake, and reports zero real events (the
-// self-pipe is drained and never surfaced).
 func TestWake(t *testing.T) {
 	p := newPoller(t)
 
@@ -112,11 +101,10 @@ func TestWake(t *testing.T) {
 	done := make(chan result, 1)
 	go func() {
 		into := make([]Ready, 8)
-		n, err := p.Wait(into, 10_000) // would block up to 10s without a wake
+		n, err := p.Wait(into, 10_000)
 		done <- result{n, err}
 	}()
 
-	// Give the loop goroutine time to enter EpollWait, then wake it.
 	time.Sleep(50 * time.Millisecond)
 	start := time.Now()
 	if err := p.Wake(); err != nil {
@@ -139,8 +127,6 @@ func TestWake(t *testing.T) {
 	}
 }
 
-// TestMod: a fd added Readable-only is not reported writable; after Mod arms
-// Writable, Wait reports it Writable (a fresh socketpair end has buffer space).
 func TestMod(t *testing.T) {
 	p := newPoller(t)
 	a, _ := socketPair(t)
@@ -148,8 +134,6 @@ func TestMod(t *testing.T) {
 	if err := p.Add(a, Readable); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	// Nothing has been written to a, so with Readable-only interest there is
-	// no event; confirm Wait times out empty.
 	into := make([]Ready, 8)
 	if n, err := p.Wait(into, 100); err != nil || n != 0 {
 		t.Fatalf("pre-Mod Wait = (%d, %v), want (0, nil)", n, err)
@@ -170,7 +154,6 @@ func TestMod(t *testing.T) {
 	}
 }
 
-// TestDel: after Del, data on the peer must NOT surface as a readiness event.
 func TestDel(t *testing.T) {
 	p := newPoller(t)
 	a, b := socketPair(t)
@@ -195,9 +178,6 @@ func TestDel(t *testing.T) {
 	}
 }
 
-// TestDupConnFD: dup a real accepted loopback TCP conn, close the ORIGINAL
-// net.Conn (the OFD survives via the dup's refcount), then drive reads off the
-// dup through epoll and confirm the bytes the dialer wrote arrive.
 func TestDupConnFD(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -232,7 +212,6 @@ func TestDupConnFD(t *testing.T) {
 		t.Fatalf("DupConnFD: %v", err)
 	}
 	defer syscall.Close(fd)
-	// Close the ORIGINAL conn; the dup keeps the open file description alive.
 	if err := srv.Close(); err != nil {
 		t.Fatalf("close original conn: %v", err)
 	}
@@ -268,14 +247,10 @@ func TestDupConnFD(t *testing.T) {
 	}
 }
 
-// TestWaitNoAllocs: with a pre-sized into slice and after a warmup that grows
-// the internal events buffer, Wait must not allocate per call.
 func TestWaitNoAllocs(t *testing.T) {
 	p := newPoller(t)
 	into := make([]Ready, 16)
 
-	// Warmup: sizes the internal []syscall.EpollEvent buffer. timeoutMs 0 polls
-	// and returns immediately (only the self-pipe is registered, not ready).
 	if _, err := p.Wait(into, 0); err != nil {
 		t.Fatalf("warmup Wait: %v", err)
 	}
