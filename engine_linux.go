@@ -414,7 +414,7 @@ const defaultSpinBudget = 128
 //
 //   - Idle pauses (EAGAIN: procyield to let the next segment land). Capped by
 //     coalesceSpinBudget total pauses and by the coalesceMaxNanos wall-clock deadline
-//     (armed on the first pause, checked on every pause). PAUSE latency is
+//     (armed on the first coalescing step, checked on every pause). PAUSE latency is
 //     microarch-dependent, so the pause count alone is not a portable bound but the
 //     nanotime deadline is; the clock read is free here, amortized against the
 //     procyield it gates. coalesceMaxNanos is generous (~1ms) because an honest
@@ -422,8 +422,11 @@ const defaultSpinBudget = 128
 //     under load — a tighter deadline cut honest messages mid-coalesce.
 //   - Progress reads (a short read mid-message or a full-buffer burst read: real
 //     read+parse work, no procyield, so it cannot pin a core spinning). Capped by
-//     coalesceReadBudget total reads; kept clock-free since a legitimate large message
-//     completes in far fewer reads.
+//     coalesceReadBudget total reads AND the coalesceMaxNanos wall-clock deadline
+//     (armed lazily on the first coalescing read): the read count alone is not a work
+//     bound, since a peer flooding tiny frames packs tens of thousands of frames into
+//     each full-buffer read, so the deadline is what caps the work and keeps the shard
+//     fair. The honest fast path returns before either applies and reads no clock.
 //
 // Either way the call returns to the shard loop within the bound and the
 // level-triggered fd is re-dispatched fairly on the next Wait. coalescePauseCycles is
@@ -432,7 +435,7 @@ const (
 	coalesceSpinBudget  = 256       // hard cap on total idle (EAGAIN) pauses per onReadable (never reset by progress).
 	coalesceReadBudget  = 1024      // hard cap on total progress reads per onReadable while coalescing (never reset).
 	coalescePauseCycles = 512       // procyield cycles per idle pause (microarch-dependent, ~10µs on a modern x86).
-	coalesceMaxNanos    = 1_000_000 // wall-clock cap (ns) on the procyield-pause path per onReadable — the portable hard bound (~1ms).
+	coalesceMaxNanos    = 1_000_000 // wall-clock cap (ns) on the coalescing paths (pause and progress) per onReadable — the portable hard bound (~1ms).
 )
 
 // loop is the shard's event loop: poll EpollWait (parked when idle, briefly
@@ -542,9 +545,10 @@ func (s *shard) handleReady(r epoll.Ready) {
 func (s *shard) onReadable(ec *engineConn) {
 	// Read-coalescing bounds (see the const block for the security argument). pauses
 	// and reads count the total idle (EAGAIN) pauses and progress reads this onReadable
-	// call spends — neither reset by read progress — and deadline caps the
-	// procyield-pause path's wall-clock. deadline is armed lazily and the progress path
-	// is clock-free, so the honest paths read no clock.
+	// call spends — neither reset by read progress — and deadline caps the total
+	// coalescing wall-clock across BOTH the procyield-pause and progress-read paths.
+	// deadline is armed lazily on the first coalescing step, so the honest
+	// small/complete-message fast path still reads no clock.
 	pauses, reads := 0, 0
 	var deadline int64
 	for {
@@ -605,10 +609,19 @@ func (s *shard) onReadable(ec *engineConn) {
 		}
 		// Still draining: a large message mid-reassembly, or a full-buffer read greedily
 		// draining a burst in one wakeup. Real read+parse work (no procyield), bounded by
-		// the total progress-read budget.
+		// the total progress-read budget AND the wall-clock deadline below: a read-count
+		// cap alone is not a work bound, because a peer flooding tiny frames packs tens of
+		// thousands of frames into each full-buffer read, so coalesceReadBudget reads could
+		// process millions of frames and monopolize the shard. The deadline caps that.
 		reads++
 		if reads >= coalesceReadBudget {
 			return
+		}
+		if deadline == 0 {
+			deadline = nanotime() + coalesceMaxNanos
+		}
+		if nanotime() >= deadline {
+			return // re-park; the fd re-fires (level-triggered) and is re-dispatched fairly.
 		}
 		// If feed entered the lingering state, subsequent iterations discard.
 	}
