@@ -1,4 +1,4 @@
-// S1.7 — fuzz oracle for the frame-header codec, close-payload parser, and
+// Fuzz oracle for the frame-header codec, close-payload parser, and
 // masking primitive. Spec-driven: every invariant below traces to the package
 // godoc, RFC 6455 §5.2/§5.3/§5.5.1/§7.4, or the IANA close-code registry —
 // never to implementation internals.
@@ -37,7 +37,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/nickeodash/maws/internal/frame"
+	"github.com/null-enjoyer/maws/internal/frame"
 )
 
 // fullHeader14 is a complete 14-byte header (the maximum size): FIN binary,

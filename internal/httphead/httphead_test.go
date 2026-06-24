@@ -238,7 +238,7 @@ func TestSelectSubprotocolFromMultipleHeaders(t *testing.T) {
 
 // TestASCIIEqualFold pins the ASCII-only case-folding helper that backs
 // TokenListContains, matching gorilla/websocket v1.5.3's white-box util_test.go
-// TestEqualASCIIFold (triaged bucket (c) in compat_test/EXCLUSIONS.md S2.11:
+// TestEqualASCIIFold (a triaged compat exclusion:
 // gorilla's equalASCIIFold is unexported; maws's equivalent is this
 // internal asciiEqualFold). The load-bearing case is the non-ASCII pair: ASCII
 // folding MUST NOT fold "Öyster"/"öyster" (RFC 7230 tokens are ASCII; U+00D6 and

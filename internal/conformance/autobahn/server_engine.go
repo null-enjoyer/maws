@@ -4,7 +4,7 @@ import (
 	"net/http/httptest"
 	"strings"
 
-	ws "github.com/nickeodash/maws"
+	ws "github.com/null-enjoyer/maws"
 )
 
 // This file adds a THIRD in-process echo server that drives the event-driven

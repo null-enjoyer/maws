@@ -11,7 +11,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/nickeodash/maws/internal/pool"
+	"github.com/null-enjoyer/maws/internal/pool"
 )
 
 // --- wire encoder (a raw client, masked by default) --------------------------
@@ -528,7 +528,7 @@ func incompressibleBytes(n int) []byte {
 	return b
 }
 
-// TestCompressedBufferRetentionBounded pins the M3 idle-memory bound for the
+// TestCompressedBufferRetentionBounded pins the idle-memory bound for the
 // permessage-deflate accumulation buffer (compBuf): an incompressible message
 // whose compressed body lands in (peakBufThreshold, compressedPeakBufThreshold]
 // is RETAINED across messages (the realloc-free throughput fix), but one whose
@@ -738,7 +738,7 @@ func closePayload(code int, reason []byte) []byte {
 
 // --- mid-pool inflated deferral / reuse (Slice 2) ----------------------------
 //
-// These tests pin the R4 ordering hazard: `inflated` is delivered to sink.Message
+// These tests pin the ordering hazard: `inflated` is delivered to sink.Message
 // AFTER endMessage, so the pooled buffer it aliases must be DETACHED before
 // delivery and returned (pool.PutMid) only AFTER the callback returns — never
 // recycled mid-delivery (a use-after-return into the shared free-list) and never
@@ -988,7 +988,7 @@ func TestDeflateStalledMidBodyBoundedPin(t *testing.T) {
 	runtime.KeepAlive(parsers)
 }
 
-// --- Phase 3: fragmented-compressed compBuf pre-size (compHint) --------------
+// --- fragmented-compressed compBuf pre-size (compHint) -----------------------
 //
 // Real clients fragment a compressed message into many small frames (gorilla's
 // ~4 KB write buffer turns a 128 KiB body into ~33 frames), so every message's
@@ -1045,7 +1045,7 @@ func fragmentedCompressed(comp []byte, nFrags int) []byte {
 // TestDeflateFragmentedCompBufAllocs is the TEST-FIDELITY fix: the single-FIN-frame
 // alloc tests could not see the compBuf append ramp because the FIN-gated pre-size
 // hid it. Here a 128 KiB body is fed as ~33 FIN=0 frames + a FIN=1 frame (a
-// fragmenting client). Phase 3 must make the fragmented path pay the SAME pooled
+// fragmenting client). The fragmented path must pay the SAME pooled
 // floor as the single-frame path; pre-Phase-3 it paid that floor PLUS ~10 compBuf
 // reallocs. The assertion is RELATIVE (parity with the single-frame baseline) so it
 // does not hinge on the codec's absolute alloc floor — only on the ramp being gone.
@@ -1156,7 +1156,7 @@ func TestDeflateFragmentedWonBandStaysOffPool(t *testing.T) {
 	}
 	stream := fragmentedCompressed(comp, 16)
 	p := NewParser(cfg)
-	for i := 0; i < 3; i++ { // converge compHint to the won-band realized length
+	for i := 0; i < 3; i++ { // converge compHint to the realized length
 		s := &recSink{}
 		if _, err := p.Parse(append([]byte(nil), stream...), s); err != nil {
 			t.Fatalf("warmup %d: %v", i, err)
@@ -1166,7 +1166,7 @@ func TestDeflateFragmentedWonBandStaysOffPool(t *testing.T) {
 		}
 	}
 	if p.compHint >= pool.MinMid {
-		t.Fatalf("won-band compHint %d >= MinMid %d: steady state would force the pool", p.compHint, pool.MinMid)
+		t.Fatalf("small-message compHint %d >= MinMid %d: steady state would force the pool", p.compHint, pool.MinMid)
 	}
 	// STALL mid-message (drop the last payload byte) so the in-flight compBuf is
 	// observable: with compHint < MinMid the gate is false, so compRef must be nil.
@@ -1179,6 +1179,6 @@ func TestDeflateFragmentedWonBandStaysOffPool(t *testing.T) {
 		t.Fatalf("expected the message to be in-flight (stalled), but it completed")
 	}
 	if p.compRef != nil {
-		t.Fatalf("won-band fragmented message pooled compBuf (compRef != nil): off-pool invariant broken")
+		t.Fatalf("small-message fragmented message pooled compBuf (compRef != nil): off-pool invariant broken")
 	}
 }

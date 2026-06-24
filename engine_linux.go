@@ -16,29 +16,28 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/nickeodash/maws/internal/epoll"
-	"github.com/nickeodash/maws/internal/frame"
-	"github.com/nickeodash/maws/internal/proto"
+	"github.com/null-enjoyer/maws/internal/epoll"
+	"github.com/null-enjoyer/maws/internal/frame"
+	"github.com/null-enjoyer/maws/internal/proto"
 )
 
 // engine_linux.go is the event-driven runtime: an epoll multi-shard event loop
-// that serves WebSocket connections with NO goroutine per connection. The HTTP
+// that serves WebSocket connections with no goroutine per connection. The HTTP
 // handler performs the handshake, hijacks the socket, dups its fd off the Go
 // runtime netpoller (internal/epoll.DupConnFD), and hands the raw fd to a shard;
 // from then on a single per-shard loop goroutine drives all I/O for its
 // connections. Inbound bytes feed the push parser (internal/proto), which
-// surfaces complete messages to Handler.Handle; the entire outbound path
-// (WriteMessage / NextWriter / Ping / close framing + permessage-deflate) is the
-// blocking Conn's write code UNCHANGED, routed onto a per-conn write queue
+// surfaces complete messages to Handler.Handle; the entire outbound path is the
+// blocking Conn's write code unchanged, routed onto a per-conn write queue
 // through a custom engine net.Conn (engineNetConn).
 //
-// Concurrency model. Each shard owns: one epoll.Poller, one loop goroutine, an
-// fd->*engineConn registry, and a task queue. The registry and the parser are
-// touched ONLY by the loop goroutine (single-writer). Cross-goroutine work
-// (registering a freshly-upgraded conn, an application-initiated close) is
-// marshaled onto the loop via the task queue + poller.Wake(). The one piece of
-// genuinely shared state is the per-conn write queue, guarded by engineConn.wmu
-// so application writes (any goroutine) and the loop's EPOLLOUT drain coordinate.
+// Concurrency model. Each shard owns one epoll.Poller, one loop goroutine, an
+// fd->*engineConn registry, and a task queue. The registry and parser are touched
+// only by the loop goroutine (single-writer); cross-goroutine work (registering a
+// conn, an application-initiated close) is marshaled onto the loop via the task
+// queue + poller.Wake(). The one genuinely shared structure is the per-conn write
+// queue, guarded by engineConn.wmu so application writes and the loop's EPOLLOUT
+// drain coordinate.
 
 // Engine errors. Preallocated sentinels (no per-call alloc on the hot teardown
 // path) describing why a connection write failed or the engine rejected work.
@@ -67,25 +66,20 @@ var (
 	errEngineSlowConsumer = errors.New("ws: engine outbound queue exceeded WriteQueueLimit (slow consumer)")
 )
 
-// defaultWriteQueueLimitFloor is the FLOOR for the per-connection outbound
+// defaultWriteQueueLimitFloor is the floor for the per-connection outbound
 // high-water mark when EngineOptions.WriteQueueLimit is 0. The actual default is
-// max(MaxMessageSize, this), so a single in-flight message (bounded by
-// MaxMessageSize) plus its trailing control frames never trips the slow-consumer
-// guard — only a genuine backlog from a non-draining consumer does (M1).
+// max(MaxMessageSize, this), so a single in-flight message plus its trailing
+// control frames never trips the slow-consumer guard — only a genuine backlog
+// from a non-draining consumer does.
 const defaultWriteQueueLimitFloor = 4 << 20
 
 // engineReadBufSize is the per-shard read buffer (shared by every connection on
 // the shard, since the loop is single-threaded). Single-frame uncompressed
 // messages are delivered to Handle by aliasing this buffer, valid only for the
-// duration of the synchronous, inline Handle call.
-//
-// It is per-SHARD, not per-connection, so its size is independent of the
-// connection count (≈ this × NumCPU total, a few MiB — the 1M-idle-conn memory
-// goal is unaffected). At 256 KiB it amortizes the read syscall over a large
-// burst: the kernel coalesces a peer's many small frames in its receive buffer,
-// so one read drains up to 256 KiB of pipelined frames instead of looping per
-// 32 KiB — a measured +20–30% on the 64–128 KiB echo path and a few percent at
-// 128 MiB, with no regression on tiny messages (which short-read and return).
+// synchronous, inline Handle call. It is per-shard, not per-connection, so its
+// size is independent of the connection count. At 256 KiB one read drains a large
+// burst of pipelined frames (the kernel coalesces a peer's small frames in its
+// receive buffer) instead of looping per frame.
 const engineReadBufSize = 256 << 10
 
 // engineReadyCap is the per-shard EpollWait result capacity. The poller grows
@@ -100,7 +94,7 @@ type Engine struct {
 	closeHandler CloseHandler // non-nil if handler implements CloseHandler
 	upgrader     Upgrader
 	readLimit    int64
-	wqLimit      int // per-conn outbound high-water mark (M1 backpressure)
+	wqLimit      int // per-conn outbound high-water mark (backpressure)
 
 	shards     []*shard
 	nShards    int
@@ -125,9 +119,8 @@ func NewEngine(h Handler, opts EngineOptions) (*Engine, error) {
 	wq := opts.WriteQueueLimit
 	if wq <= 0 {
 		// Default the backlog bound to max(MaxMessageSize, floor): a connection must
-		// be able to hold one full outbound message in flight (the Autobahn 8/16 MiB
-		// §9 echoes, and any large legitimate message) without the slow-consumer
-		// guard firing on a control frame queued behind it.
+		// hold one full outbound message in flight without the slow-consumer guard
+		// firing on a control frame queued behind it.
 		wq = defaultWriteQueueLimitFloor
 		if lim := opts.Upgrader.maxMessageSize(); lim > int64(wq) {
 			wq = int(lim)
@@ -233,9 +226,10 @@ func (e *Engine) register(netConn net.Conn, br *bufio.Reader, subprotocol string
 		localAddr:    laddr,
 		wqLimit:      e.wqLimit,
 		parser: proto.NewParser(proto.Config{
-			IsServer:  true,
-			Deflate:   compressed,
-			ReadLimit: e.readLimit,
+			IsServer:     true,
+			Deflate:      compressed,
+			ReadLimit:    e.readLimit,
+			FlateFactory: e.upgrader.FlateFactory,
 		}),
 	}
 	enc := &engineNetConn{ec: ec}
@@ -244,14 +238,13 @@ func (e *Engine) register(netConn net.Conn, br *bufio.Reader, subprotocol string
 		writeBufferSize: e.upgrader.WriteBufferSize,
 		maxMessageSize:  e.readLimit,
 		compression:     compressed,
+		flateFactory:    e.upgrader.FlateFactory,
 	})
 
-	// Re-check shutdown AFTER the handshake but BEFORE enqueuing the register
-	// task (M2). Engine.Close sets e.closed / s.stopping and then waits for the
-	// loops to exit; a task enqueued after the loop has drained its final batch
-	// would never run, stranding the task and leaking the dup'd fd (registerConn's
-	// own stopping-guard is unreachable in that case). Closing the fd here and
-	// returning avoids the leak in that race.
+	// Re-check shutdown after the handshake but before enqueuing the register task.
+	// Engine.Close sets e.closed/s.stopping then waits for the loops to exit; a task
+	// enqueued after the loop drained its final batch would never run, leaking the
+	// dup'd fd. Closing the fd here avoids the leak in that race.
 	if e.closed.Load() || s.stopping.Load() {
 		_ = syscall.Close(fd)
 		return errEngineShutdown
@@ -389,104 +382,57 @@ func (s *shard) runTasks() {
 	}
 }
 
-// defaultSpinBudget bounds the shard loop's busy-poll window: after WAKING FROM A
-// PARK with work, the loop polls epoll non-blocking (timeout 0) for up to this
-// many iterations before parking again in a blocking epoll_wait(-1). It keeps the
-// loop goroutine's P hot across a single message's brief multi-segment arrival
-// window, eliminating the park → kernel-wake → P-reacquire scheduler round-trip
-// (~tens of µs) a blocking park pays on every readiness transition — the per-wakeup
-// cost that made the latency-bound mid-size (e.g. 64 KiB) echo round-trip trail a
-// goroutine-per-conn design, whose runtime already keeps Ps hot-spinning.
+// defaultSpinBudget bounds the shard loop's busy-poll window: after waking from a
+// park with work, the loop polls epoll non-blocking for up to this many iterations
+// before parking again in a blocking epoll_wait(-1). It keeps the loop goroutine's
+// P hot across a message's brief multi-segment arrival, eliminating the park →
+// kernel-wake → P-reacquire scheduler round-trip a blocking park pays on every
+// readiness transition.
 //
-// COST MODEL (honest): the window is opened only by a park→work transition and
-// counts DOWN on every non-blocking poll thereafter (work or empty), so the loop
-// ALWAYS re-parks within `budget` polls. A WHOLLY IDLE connection / server parks
-// immediately (no window is ever opened) — the 1M-idle-conn efficiency is intact.
-// But under SUSTAINED traffic this trades CPU for latency: a shard with a steady
-// flow re-opens its window on each park and spins through the inter-event gaps, so
-// it can hold a meaningful fraction of a core. This is bounded (≤ budget polls per
-// park, and it cannot be pinned at 100% or weaponized by a timed low-rate stream,
-// because the window is NOT re-extended by mid-window work), but it is NOT free.
-// Latency-insensitive / CPU-frugal deployments should set EngineOptions.SpinBudget
-// negative to disable it. 128 polls ≈ 0.2-0.3ms — enough for one message's
-// multi-segment arrival on loopback/LAN without spinning deep into an idle gap.
+// The window opens only on a park→work transition and counts down on every poll
+// thereafter, so the loop always re-parks within budget polls and mid-window work
+// cannot re-extend it. A wholly idle server parks immediately (no window opens), so
+// 1M-idle-conn efficiency is intact; under sustained traffic this trades CPU for
+// latency (a busy shard can hold a fraction of a core). Set EngineOptions.SpinBudget
+// negative to disable it.
 const defaultSpinBudget = 128
 
-// Read-coalescing (onReadable spin-reread). A peer fragments a large WebSocket
-// message into many small frames (the gorilla client's 4 KiB write buffer splits
-// a 64 KiB message into ~16 frames) that the kernel delivers as a burst of TCP
-// segments. Each segment momentarily drains the socket, so a level-triggered
-// epoll fires PER segment: a 64 KiB echo costs ~7.6 (epoll_wait + dispatch + read)
-// round-trips through the shard loop. That per-segment dispatch latency is on the
-// critical path of this latency-bound row.
+// Read-coalescing (onReadable spin-reread). A peer fragments a large message into
+// many small frames the kernel delivers as a burst of TCP segments; level-triggered
+// epoll otherwise fires per segment, so a 64 KiB echo pays many epoll_wait+dispatch
+// round-trips. When a short read leaves a multi-frame message still mid-reassembly
+// (Parser.InMessage), onReadable stays on the same fd and spin-rereads, pausing the
+// core with procyield between EAGAINs so the next segment lands, gathering the whole
+// message in one epoll wakeup. The gate is message-level: a small/complete
+// single-frame message has InMessage()==false on its short read and returns
+// immediately (zero spin, no clock read).
 //
-// When a short read leaves a multi-frame message still mid-reassembly
-// (Parser.InMessage), onReadable does NOT return to the shard loop; it stays on
-// the SAME fd and spin-rereads, pausing the core with procyield between EAGAINs so
-// the next segment lands, gathering the whole message in ONE epoll wakeup. This
-// spends abundant idle CPU (the loop is far from saturated) to remove ~6.6 of the
-// ~7.6 epoll round-trips per 64 KiB message, tightening the round-trip.
+// Bounded-total guarantee (the security property). The work per onReadable is
+// bounded independently of peer progress by caps that are never reset by an incoming
+// byte, so a peer that dribbles bytes or interleaves pings to keep InMessage() true
+// cannot re-arm a budget and monopolize the shard. Two paths, each bounded:
 //
-// The gate is message-level: a small/complete single-frame message has
-// InMessage()==false on its short read and returns immediately (zero spin, and it
-// reads no clock), so latency-sensitive small traffic is unaffected — only a
-// genuinely large (fragmented) message engages.
+//   - Idle pauses (EAGAIN: procyield to let the next segment land). Capped by
+//     coalesceSpinBudget total pauses and by the coalesceMaxNanos wall-clock deadline
+//     (armed on the first pause, checked on every pause). PAUSE latency is
+//     microarch-dependent, so the pause count alone is not a portable bound but the
+//     nanotime deadline is; the clock read is free here, amortized against the
+//     procyield it gates. coalesceMaxNanos is generous (~1ms) because an honest
+//     fragmented message coalesces over many procyield gaps and its wall-clock stretches
+//     under load — a tighter deadline cut honest messages mid-coalesce.
+//   - Progress reads (a short read mid-message or a full-buffer burst read: real
+//     read+parse work, no procyield, so it cannot pin a core spinning). Capped by
+//     coalesceReadBudget total reads; kept clock-free since a legitimate large message
+//     completes in far fewer reads.
 //
-// BOUNDED-TOTAL GUARANTEE (the security property — read carefully). The work this
-// loop may do per onReadable invocation is bounded INDEPENDENTLY OF PEER PROGRESS
-// by caps that are NEVER reset by an incoming byte. There are two distinct ways the
-// loop stays on the fd, each separately bounded:
-//
-//   - IDLE PAUSES (EAGAIN: the socket drained mid-message, we procyield to let the
-//     next segment land). Capped by coalesceSpinBudget TOTAL pauses AND by the
-//     coalesceMaxNanos wall-clock deadline, armed on the first pause and checked on
-//     EVERY pause. The clock read is FREE here — ~17ns amortized against the ~10µs
-//     procyield it gates (<0.2%) — so this path carries the PORTABLE wall-clock bound:
-//     PAUSE latency is microarch-dependent (~10x spread) so a pause count alone is not
-//     a portable wall-clock bound, but the nanotime deadline is. This is the path the
-//     procyield-pin DoS used (a dribbling peer parking the core), and it is now hard
-//     bounded to ~coalesceMaxNanos regardless of how the peer dribbles. coalesceMaxNanos
-//     is deliberately generous (~1ms, not the tens of µs the bound alone would allow):
-//     a legitimate fragmented 64 KiB message coalesces over many ~10µs procyield gaps and
-//     its onReadable wall-clock stretches under load (scheduler jitter, co-located conns,
-//     GC), so a tighter deadline CUT honest messages mid-coalesce and measurably erased
-//     the throughput gain (swept: 50µs→+0%, 200µs→+2%, 1ms→+3.2% on the 64 KiB row). For
-//     an HONEST peer the deadline essentially never fires (the message completes first);
-//     it fires ONLY for a peer that holds the message open forever, bounding that peer to
-//     ~1ms per wakeup — still 3-4 orders of magnitude below the unbounded pre-fix spin and
-//     far under any practical liveness threshold.
-//   - PROGRESS READS (a short read mid-message, or a full-buffer burst read: real
-//     read+parse work, no procyield, so it can NEVER pin a core spinning). Capped by
-//     coalesceReadBudget TOTAL reads — a flooding peer's hold is bounded to that many
-//     bounded read+feed iterations. This path is deliberately clock-FREE: a clock read
-//     per progress read has no procyield to amortize against and measurably erodes the
-//     coalescing throughput gain, while a legitimate large message completes (InMessage
-//     false → return) in far fewer than coalesceReadBudget reads, so the count cap only
-//     ever bites a peer that holds the message open forever.
-//
-// Because no cap is refreshed by read progress, a peer that DRIBBLES bytes or
-// interleaves tiny pings to keep InMessage() true (control frames keep msgType set,
-// and pings never advance msgCount so the ReadLimit never trips) CANNOT re-arm any
-// budget and monopolize the shard: onReadable always returns to the shard loop
-// within the bound, and the level-triggered fd is re-dispatched fairly, interleaved
-// with every other ready fd, on the next Wait. This is the difference from a naive
-// per-pause or consecutive-idle cap, which a timed dribble defeats by resetting it
-// on each scrap of progress.
-//
-// WORST-CASE PER-WAKEUP SHARD HOLD (independent of attacker progress): the
-// procyield-pin path is hard bounded to ~coalesceMaxNanos (≈1ms) AND ≤coalesceSpinBudget
-// pauses; the progress path is bounded to ≤coalesceReadBudget bounded read+feed
-// iterations (which a flooding peer can drive in a comparable ~1-2ms). Either way the
-// call returns to the shard loop and the level-triggered fd is re-dispatched fairly —
-// versus the unbounded pre-fix spin. coalescePauseCycles is sized to roughly the
-// inter-segment arrival gap so each pause waits out about one segment without a wasted
-// EAGAIN syscall (swept: this band beats both a tight spin, which adds read-syscall CPU,
-// and a longer one, which adds latency).
+// Either way the call returns to the shard loop within the bound and the
+// level-triggered fd is re-dispatched fairly on the next Wait. coalescePauseCycles is
+// sized to roughly one inter-segment arrival gap.
 const (
-	coalesceSpinBudget  = 256       // hard cap on TOTAL idle (EAGAIN) pauses per onReadable (never reset by progress).
-	coalesceReadBudget  = 1024      // hard cap on TOTAL progress reads per onReadable while coalescing (never reset); clock-free flood bound.
-	coalescePauseCycles = 512       // procyield cycles per idle pause (microarch-dependent; measured ~10µs on a modern x86, up to ~10x less on older PAUSE).
-	coalesceMaxNanos    = 1_000_000 // wall-clock cap (ns) on the procyield-pause path per onReadable — the portable hard bound (~1ms; see the note above for why it is not tighter).
+	coalesceSpinBudget  = 256       // hard cap on total idle (EAGAIN) pauses per onReadable (never reset by progress).
+	coalesceReadBudget  = 1024      // hard cap on total progress reads per onReadable while coalescing (never reset).
+	coalescePauseCycles = 512       // procyield cycles per idle pause (microarch-dependent, ~10µs on a modern x86).
+	coalesceMaxNanos    = 1_000_000 // wall-clock cap (ns) on the procyield-pause path per onReadable — the portable hard bound (~1ms).
 )
 
 // loop is the shard's event loop: poll EpollWait (parked when idle, briefly
@@ -543,10 +489,9 @@ func (s *shard) registerConn(ec *engineConn, pipelined []byte) {
 	}
 	s.setConn(ec)
 	atomic.AddInt64(&s.count, 1)
-	// HandleOpen and the pipelined-bytes feed run application/parser code (an
-	// OpenHandler callback, and — via the Sink — Handle / control replies). A
-	// panic there must tear down ONLY this connection, never unwind the shared
-	// shard loop goroutine and strand every other connection on the shard (H1).
+	// HandleOpen and the pipelined-bytes feed run application/parser code, so a
+	// panic there must tear down only this connection, never unwind the shared shard
+	// loop goroutine and strand every other connection on the shard.
 	defer func() {
 		if r := recover(); r != nil {
 			s.teardown(ec, fmt.Errorf("ws: handler panic: %v", r))
@@ -560,22 +505,20 @@ func (s *shard) registerConn(ec *engineConn, pipelined []byte) {
 	}
 }
 
-// handleReady dispatches one decoded readiness event. Per the gnet-derived
-// ordering it processes EPOLLOUT (write-queue drain) before EPOLLIN, and a
-// readable/peer-closed/error fd is drained through the read path which also
-// observes EOF/errors and tears the connection down. Every lookup nil-checks for
-// a stale/reused fd.
+// handleReady dispatches one decoded readiness event: it processes EPOLLOUT
+// (write-queue drain) before EPOLLIN, and a readable/peer-closed/error fd is
+// drained through the read path, which also observes EOF/errors and tears the
+// connection down. Every lookup nil-checks for a stale/reused fd.
 func (s *shard) handleReady(r epoll.Ready) {
 	ec := s.connFor(r.FD)
 	if ec == nil {
 		return // stale/reused fd: already torn down, or never ours.
 	}
-	// Contain application panics (H1). Handle / control replies (reachable from
-	// the parser Sink via onReadable), and HandleClose (reachable from teardown),
-	// run inline on this single shard loop goroutine; a panic must tear down ONLY
-	// this connection and let the loop survive so every other connection on the
-	// shard keeps running. teardown is CAS-guarded, so a panic from a HandleClose
-	// already in flight re-enters teardown harmlessly (no double HandleClose).
+	// Contain application panics. Handle/control replies (via the parser Sink) and
+	// HandleClose (via teardown) run inline on this single shard loop goroutine; a
+	// panic must tear down only this connection and let the loop survive. teardown is
+	// CAS-guarded, so a panic from a HandleClose already in flight re-enters it
+	// harmlessly (no double HandleClose).
 	defer func() {
 		if rec := recover(); rec != nil {
 			s.teardown(ec, fmt.Errorf("ws: handler panic: %v", rec))
@@ -598,13 +541,10 @@ func (s *shard) handleReady(r epoll.Ready) {
 // read error tears the connection down.
 func (s *shard) onReadable(ec *engineConn) {
 	// Read-coalescing bounds (see the const block for the security argument). pauses
-	// and reads count the TOTAL idle (EAGAIN) pauses and progress reads this WHOLE
-	// onReadable call spends coalescing — NEITHER reset by read progress — and deadline
-	// caps the procyield-pause path's wall-clock. A peer that dribbles bytes /
-	// interleaves pings to keep InMessage() true cannot re-arm any of them, so the call
-	// always returns to the shard loop within the bound. deadline is armed lazily (stays
-	// 0 until the first pause), and the progress path is clock-FREE, so the honest
-	// small/complete- and fast-arriving-large-message paths read no clock.
+	// and reads count the total idle (EAGAIN) pauses and progress reads this onReadable
+	// call spends — neither reset by read progress — and deadline caps the
+	// procyield-pause path's wall-clock. deadline is armed lazily and the progress path
+	// is clock-free, so the honest paths read no clock.
 	pauses, reads := 0, 0
 	var deadline int64
 	for {
@@ -615,11 +555,8 @@ func (s *shard) onReadable(ec *engineConn) {
 				// Socket momentarily drained. If a large message is still mid-reassembly
 				// its trailing TCP segments are in flight; procyield and retry to coalesce
 				// them into this wakeup instead of paying a per-segment epoll round-trip.
-				// NEVER engages while lingering (reads are discarded, no parse state to gate
-				// on) or for a small/complete message (InMessage false). Bounded by the
-				// total-pause budget AND the wall-clock deadline checked on EVERY pause —
-				// the clock read is free here, amortized against the procyield it gates — so
-				// a dribbling/ping-interleaving peer cannot pin the core past ~coalesceMaxNanos.
+				// Never engages while lingering or for a small/complete message. Bounded by
+				// the total-pause budget and the wall-clock deadline checked on every pause.
 				if ec.lingering || !ec.parser.InMessage() {
 					return // socket drained; nothing to coalesce.
 				}
@@ -644,10 +581,8 @@ func (s *shard) onReadable(ec *engineConn) {
 		}
 		if n == 0 {
 			// Clean EOF: the peer closed (or, when lingering, finished its close
-			// handshake). If we are lingering with a still-unsent close frame queued
-			// (the peer half-closed before our EPOLLOUT drain completed), make one
-			// best-effort attempt to flush it so the close is not dropped (L4), then
-			// tear down.
+			// handshake). If lingering with a still-unsent close frame queued, make one
+			// best-effort attempt to flush it so the close is not dropped, then tear down.
 			if ec.lingering {
 				s.drainQueued(ec)
 			}
@@ -662,20 +597,15 @@ func (s *shard) onReadable(ec *engineConn) {
 			return
 		}
 		if n < len(s.readBuf) && !ec.parser.InMessage() {
-			// Short read AND no message mid-reassembly: the receive buffer is fully
-			// drained and the confirming read would just return EAGAIN — skip it and
-			// return (epoll is LEVEL-triggered; internal/epoll never sets EPOLLET, so any
-			// later bytes re-fire on the next EpollWait). This is the honest
-			// small/complete-message fast path: it reads no clock and never coalesces.
+			// Short read and no message mid-reassembly: the receive buffer is fully
+			// drained and the confirming read would just return EAGAIN — skip it (epoll
+			// is level-triggered, so any later bytes re-fire on the next EpollWait). The
+			// honest small/complete-message fast path: no clock read, no coalescing.
 			return
 		}
-		// Still draining: a LARGE message mid-reassembly (loop to grab the next
-		// freshly-landed segment, or to hit EAGAIN and procyield above), or a
-		// FULL-buffer read greedily draining a burst / pipelined frames in one wakeup.
-		// This is real read+parse work (no procyield), so it cannot pin a core spinning;
-		// it is bounded by a TOTAL progress-read budget (never reset by progress), which
-		// caps a flooding peer's hold to coalesceReadBudget bounded read+feed iterations
-		// and is consciously clock-FREE so the honest fast path pays nothing.
+		// Still draining: a large message mid-reassembly, or a full-buffer read greedily
+		// draining a burst in one wakeup. Real read+parse work (no procyield), bounded by
+		// the total progress-read budget.
 		reads++
 		if reads >= coalesceReadBudget {
 			return
@@ -716,11 +646,10 @@ func (s *shard) handleParseErr(ec *engineConn, err error) {
 		}
 		s.linger(ec)
 	case errors.Is(err, errCloseSent):
-		// The application already sent a Close frame (it called Conn.Close from a
-		// handler), so a later control reply — an auto-pong, or the close echo — is
-		// refused with errCloseSent surfaced through the Sink. That is benign: the
-		// connection is already closing. Enter linger and wait for the peer's FIN
-		// rather than tearing down with a transport-failure cause (L3).
+		// The application already sent a Close frame, so a later control reply (an
+		// auto-pong or the close echo) is refused with errCloseSent through the Sink.
+		// Benign: the connection is already closing. Linger and wait for the peer's
+		// FIN rather than tearing down with a transport-failure cause.
 		s.linger(ec)
 	default:
 		// Handler error or a failed sink reply: the transport is going away.
@@ -849,11 +778,11 @@ type engineConn struct {
 	epolloutArmed bool   // EPOLLOUT is currently armed for this fd.
 	closed        bool   // fd has been (or is being) closed; no more writes.
 
-	// wqLimit is the per-conn outbound high-water mark (M1): if a Write arrives
-	// while the unsent backlog (len(wq)-woff) already exceeds this, the connection
-	// is torn down as a slow consumer instead of buffering without bound. A single
-	// message is always allowed to queue (it is capped by MaxMessageSize), so queue
-	// depth is bounded by wqLimit + one message. 0 disables the bound.
+	// wqLimit is the per-conn outbound high-water mark: if a Write arrives while the
+	// unsent backlog (len(wq)-woff) already exceeds this, the connection is torn down
+	// as a slow consumer instead of buffering without bound. A single message is
+	// always allowed to queue (capped by MaxMessageSize), so queue depth is bounded by
+	// wqLimit + one message. 0 disables the bound.
 	wqLimit int
 }
 
@@ -868,9 +797,8 @@ func (ec *engineConn) Message(typ proto.MessageType, data []byte) error {
 	case proto.Binary:
 		mt = Binary
 	default:
-		// The parser only ever surfaces Text/Binary. An unknown value is an
-		// internal invariant violation; fail loud (tearing the connection down)
-		// rather than silently mis-delivering a future opcode as Text (L9).
+		// The parser only ever surfaces Text/Binary. An unknown value is an internal
+		// invariant violation; fail loud rather than mis-deliver a future opcode.
 		return fmt.Errorf("ws: internal error: unknown proto message type %d", typ)
 	}
 	return ec.handler.Handle(ec.conn, mt, data)
@@ -900,13 +828,11 @@ type engineNetConn struct {
 // It always reports len(p) written (the bytes are owned by the engine now) unless
 // the connection is closed or the socket reports a fatal error.
 //
-// Backpressure (M1): if a write arrives while the unsent backlog already exceeds
-// the per-conn high-water mark (ec.wqLimit), the connection is scheduled for
-// teardown as a slow consumer and Write returns errEngineSlowConsumer instead of
-// buffering without bound. A single message is always allowed to queue (capped by
-// MaxMessageSize), so a legitimate large message is never dropped. Because every
-// Conn write holds the Conn's write lock, the sticky error short-circuits all
-// later writes, so the queue cannot keep growing.
+// Backpressure: if a write arrives while the unsent backlog already exceeds the
+// per-conn high-water mark (ec.wqLimit), the connection is scheduled for teardown
+// as a slow consumer and Write returns errEngineSlowConsumer instead of buffering
+// without bound. A single message is always allowed to queue (capped by
+// MaxMessageSize), so a legitimate large message is never dropped.
 func (w *engineNetConn) Write(p []byte) (int, error) {
 	ec := w.ec
 	ec.wmu.Lock()
@@ -933,17 +859,12 @@ func (w *engineNetConn) Write(p []byte) (int, error) {
 		ec.woff = 0
 		tail = p[n:]
 	}
-	// Bound the per-conn outbound queue (M1). A fast producer writing many
-	// messages to a slow or stalled consumer would otherwise grow ec.wq without
-	// limit — an OOM vector that undermines the 1M-conn goal. The bound is on the
-	// pre-existing BACKLOG (bytes still unsent from earlier writes), not on this
-	// single write: one message is already capped by MaxMessageSize, so a
-	// legitimate large message echoed into an empty queue must NOT be dropped
-	// (that would regress the Autobahn 8/16 MiB §9 echoes). When a new write
-	// arrives while the backlog already exceeds the high-water mark, the consumer
-	// is too slow: tear the connection down on the loop goroutine (registry
-	// single-writer) rather than appending. Queue depth is thus bounded by
-	// wqLimit + one message.
+	// Bound the per-conn outbound queue. A fast producer to a slow/stalled consumer
+	// would otherwise grow ec.wq without limit (an OOM vector). The bound is on the
+	// pre-existing backlog (bytes unsent from earlier writes), not this single write:
+	// one message is capped by MaxMessageSize, so a large message echoed into an empty
+	// queue is never dropped. When the backlog already exceeds the mark, tear the
+	// connection down on the loop goroutine rather than appending.
 	if ec.wqLimit > 0 && len(ec.wq)-ec.woff > ec.wqLimit {
 		s := ec.shard
 		s.enqueue(func() { s.teardown(ec, errEngineSlowConsumer) })
@@ -954,20 +875,14 @@ func (w *engineNetConn) Write(p []byte) (int, error) {
 	return total, nil
 }
 
-// writeFrame enqueues a framed message given as TWO source buffers (header then
-// payload) for transmission, the scatter-gather twin of Write (Item 5). It mirrors
-// Write EXACTLY — same wmu discipline, same M1 backpressure on the pre-existing
-// backlog, same EPOLLOUT-on-short-write, same closed/lingering behavior — but emits
+// writeFrame enqueues a framed message given as two source buffers (header then
+// payload), the scatter-gather twin of Write. It mirrors Write exactly — same wmu
+// discipline, same backpressure on the pre-existing backlog, same
+// EPOLLOUT-on-short-write, same closed/lingering behavior — but emits
 // [header][payload] via writevOnce instead of one coalesced buffer, so a large
 // server echo skips the reassembly→framing payload copy and the per-message framing
-// allocation.
-//
-// On a FULL write into an empty queue it returns having copied nothing and without
-// arming EPOLLOUT. On a partial/EAGAIN write it queues ONLY the unsent tail (the
-// header remainder + the whole payload if the header was cut short, else the
-// payload tail) — copied, never referenced, because the caller's reassembly buffer
-// is reused by the next message. With a non-empty queue it appends both buffers in
-// order after the same backlog bound as Write.
+// allocation. On a partial/EAGAIN write it queues only the unsent tail (copied, not
+// referenced, since the caller's reassembly buffer is reused by the next message).
 func (w *engineNetConn) writeFrame(header, payload []byte) (int, error) {
 	ec := w.ec
 	ec.wmu.Lock()
@@ -1002,10 +917,9 @@ func (w *engineNetConn) writeFrame(header, payload []byte) (int, error) {
 			hoff = len(header)
 		}
 	}
-	// Bound the per-conn outbound queue (M1) on the PRE-EXISTING backlog only — a
-	// single frame echoed into an empty queue is always allowed (capped by
-	// MaxMessageSize), identical to Write. A partial inline write above reset the
-	// backlog to 0, so this check only ever fires on the non-empty-queue append.
+	// Bound the per-conn outbound queue on the pre-existing backlog only, identical to
+	// Write. A partial inline write above reset the backlog to 0, so this check only
+	// ever fires on the non-empty-queue append.
 	if ec.wqLimit > 0 && len(ec.wq)-ec.woff > ec.wqLimit {
 		s := ec.shard
 		s.enqueue(func() { s.teardown(ec, errEngineSlowConsumer) })
@@ -1047,22 +961,21 @@ func (w *engineNetConn) Close() error {
 func (w *engineNetConn) LocalAddr() net.Addr  { return w.ec.localAddr }
 func (w *engineNetConn) RemoteAddr() net.Addr { return w.ec.remoteAddr }
 
-// SetDeadline / SetReadDeadline / SetWriteDeadline FAIL LOUD with
-// errEngineDeadline (H3): the fd is detached from the Go runtime netpoller, so
-// the Engine has no per-conn deadline mechanism. Returning an error rather than a
-// silent nil no-op means an application that relies on a deadline learns it is
-// inert under the Engine instead of silently never timing out. Use an app-side
-// idle timer plus CloseNow.
+// SetDeadline / SetReadDeadline / SetWriteDeadline fail loud with
+// errEngineDeadline: the fd is detached from the Go runtime netpoller, so the
+// Engine has no per-conn deadline mechanism. Returning an error (not a silent
+// no-op) means an application relying on a deadline learns it is inert under the
+// Engine instead of silently never timing out. Use an app-side idle timer plus
+// CloseNow.
 func (w *engineNetConn) SetDeadline(t time.Time) error      { return errEngineDeadline }
 func (w *engineNetConn) SetReadDeadline(t time.Time) error  { return errEngineDeadline }
 func (w *engineNetConn) SetWriteDeadline(t time.Time) error { return errEngineDeadline }
 
 // drainQueued (loop goroutine) makes one best-effort, non-blocking pass to flush
 // a connection's queued outbound bytes — used before an EOF teardown while
-// lingering so a queued close frame is delivered over the peer's half-close
-// rather than dropped when the fd is closed (L4). Errors (including EAGAIN) end
-// the pass: the peer is going away, so this is strictly best-effort. It runs
-// under wmu (teardown also takes it), so it never races a concurrent Write.
+// lingering so a queued close frame is delivered over the peer's half-close rather
+// than dropped when the fd is closed. Errors (including EAGAIN) end the pass. It
+// runs under wmu (teardown also takes it), so it never races a concurrent Write.
 func (s *shard) drainQueued(ec *engineConn) {
 	ec.wmu.Lock()
 	for !ec.closed && ec.woff < len(ec.wq) {
@@ -1090,19 +1003,15 @@ func writeOnce(fd int, p []byte) (int, error) {
 }
 
 // writevOnce performs a single non-blocking scatter-gather write of [h][p] in one
-// SYS_WRITEV syscall, so a server data frame goes out as one transport write with
-// NO heap buffer coalescing the header in front of the payload (Item 5). It returns
-// the total bytes written across both iovecs and any non-EINTR error (EAGAIN
-// included), exactly like writeOnce, so the caller's partial-write/tail-queue logic
-// is identical to the single-buffer path.
+// SYS_WRITEV syscall, so a server data frame goes out as one transport write with no
+// heap buffer coalescing the header in front of the payload. It returns the total
+// bytes written and any non-EINTR error (EAGAIN included), exactly like writeOnce,
+// so the caller's partial-write/tail-queue logic is identical.
 //
-// iov is a STACK [2]syscall.Iovec (no make, so no allocation). The empty-payload
-// guard keeps cnt=1 and never takes &p[0] when len(p)==0 (h is always the encoded
-// header, never empty). syscall.SYS_WRITEV, syscall.Iovec{Base,Len}, and
-// (*Iovec).SetLen are stdlib on linux/amd64+arm64 — no golang.org/x/sys. The iov
-// entries hold raw &h[0]/&p[0] pointers the GC cannot trace, so runtime.KeepAlive
-// roots both backing arrays across the syscall (a moving/collecting GC must not
-// pull them out from under the kernel).
+// iov is a stack [2]syscall.Iovec (no allocation). The empty-payload guard keeps
+// cnt=1 and never takes &p[0] when len(p)==0. The iov entries hold raw pointers the
+// GC cannot trace, so runtime.KeepAlive roots both backing arrays across the syscall
+// (a moving/collecting GC must not pull them out from under the kernel).
 func writevOnce(fd int, h, p []byte) (int, error) {
 	var iov [2]syscall.Iovec
 	iov[0].Base = &h[0]

@@ -41,6 +41,8 @@
 // the caller must treat the input slice as consumed/mutated once Parse returns.
 package proto
 
+import "github.com/null-enjoyer/maws/internal/pmd"
+
 // MessageType identifies a completed WebSocket data message handed to
 // Sink.Message. Only the two RFC 6455 §11.8 data opcodes are surfaced; control
 // opcodes are delivered through Sink.Control or returned as a close/error. The
@@ -116,6 +118,11 @@ type Config struct {
 	// message exceeding it fails with close 1009. A non-positive value disables
 	// the message-size limit (the decompression cap then falls back to 32 MiB).
 	ReadLimit int64
+	// FlateFactory selects the permessage-deflate decode engine. nil (the default)
+	// uses the in-tree stdlib compress/flate engine via pmd.PoolFor(nil); a non-nil
+	// factory routes decompression through that engine's shared pool. Set by the
+	// Engine from EngineOptions.Upgrader.FlateFactory; ignored when Deflate is false.
+	FlateFactory pmd.FlateFactory
 }
 
 // Sink receives completed parse events during a Parse call. Every callback is

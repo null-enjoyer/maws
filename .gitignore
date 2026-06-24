@@ -25,3 +25,18 @@ coverage.html
 
 # Conformance / autobahn report output
 /conformance/autobahn/reports/
+
+# Bench harness: compiled binary and regenerable output
+/bench/bench
+bench/bench
+/bench/results/
+/bench/extra-1000.yml
+
+# Local-only working docs / cross-session scratch (never published)
+/.spec/
+
+# Go workspace / module cache noise
+go.work.sum
+
+# OS / misc
+Thumbs.db

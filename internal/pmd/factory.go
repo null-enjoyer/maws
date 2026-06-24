@@ -1,21 +1,22 @@
-// Pluggable deflate-engine seam (ADR-0004 / SPEC §6).
+// Pluggable deflate-engine seam.
 //
 // The permessage-deflate codec in pmd.go and takeover.go drives a flate
 // compressor and decompressor through three small interfaces — FlateWriter,
 // FlateReader and FlateFactory — instead of naming a flate package directly.
-// Two in-tree engines satisfy the seam: klauspostFactory (klauspost.go, the
-// shipped DEFAULT) and stdlibFactory (stdlib compress/flate, this file). A user
-// may supply any other engine through the same interface.
+// The single in-tree engine is stdlibFactory (stdlib compress/flate, this file),
+// the shipped DEFAULT, so the root module stays dependency-free. A user may
+// supply any other engine through the same interface — e.g. the optional
+// github.com/null-enjoyer/maws/compress/klauspost submodule, which carries the
+// klauspost dependency outside the core module for callers who want a faster,
+// tighter codec.
 //
-// When no factory is supplied the connection runs through defaultPool, which is
-// the klauspost engine: same per-level writer pools, same shared reader pool, and
-// RFC 1951-valid output — faster and tighter than stdlib at the same level, so the
-// gorilla drop-in contract holds on the wire while throughput improves. A caller
-// that explicitly wants stdlib (or its own engine) selects it via FlateFactory.
+// When no factory is supplied the connection runs through defaultPool, the stdlib
+// engine: per-level writer pools, a shared reader pool, and RFC 1951-valid output.
+// A caller that wants a different engine selects it via FlateFactory.
 //
 // Clean-room: written from RFC 7692 and the compress/flate public godoc only.
-// This file is stdlib-only (compress/flate, fmt, io, sync, sync/atomic); the
-// klauspost import is confined to klauspost.go.
+// This file — and the whole pmd package — is stdlib-only (compress/flate, fmt,
+// io, sync, sync/atomic): no third-party import remains in the root module.
 package pmd
 
 import (
@@ -55,7 +56,7 @@ type FlateReader interface {
 }
 
 // FlateFactory supplies the deflate engine for a connection's permessage-deflate
-// codec. It is the optional, additive hook of ADR-0004: a nil factory (the
+// codec. It is an optional, additive hook: a nil factory (the
 // default) selects the in-tree stdlib engine; a user-supplied factory selects a
 // faster engine. The factory has NO say in negotiation or safety — it only
 // produces raw deflate bytes, strictly below the §4 window-bits decline and the
@@ -105,15 +106,16 @@ func (stdlibFactory) NewFlateReader() FlateReader {
 // echo workload (128 KiB+ messages under concurrent load) produces enough churn
 // to fire a GC every few messages, so a pooled *Writer / *Reader is evicted
 // before the next message reuses it. Each miss then pays a full codec rebuild —
-// klauspost NewFlateWriter ≈ 12 allocs/486 KB, NewFlateReader ≈ 6 allocs/40 KB —
-// which is the ~5 allocs/op residual the steady-state alloc tests cannot see
+// a fresh flate writer allocates its ~256 KiB hash/window state and a fresh reader
+// its decode tables (true for stdlib compress/flate and the klauspost submodule
+// alike) — which is the ~5 allocs/op residual the steady-state alloc tests cannot see
 // (they never trigger GC between iterations, so the sync.Pool survived there).
 // A mutex-guarded fixed-slot stack survives GC, so a warm codec is still cached
 // for the next message regardless of GC rate.
 //
-// # Sharding (won-band contention)
+// # Sharding (small-message contention)
 //
-// sync.Pool served the high-frequency won-band small-message path lock-free
+// sync.Pool served the high-frequency small-message path lock-free
 // (per-P). A single global mutex per ring would serialize that path (one
 // getWriter+putWriter and one getReader+putReader per message, across the
 // Engine's nShards loop goroutines all at the same level). The free-list is
@@ -123,7 +125,7 @@ func (stdlibFactory) NewFlateReader() FlateReader {
 // cells; in steady state a checkout finds its cell non-empty and a return finds
 // it non-full on the first probe.
 //
-// # N-independent retention (R3 / M3)
+// # N-independent retention
 //
 // Total retained codecs per level (writers) and for readers are bounded by
 // codecShards × codecSlotsPerCell, a fixed compile-time constant INDEPENDENT of
@@ -135,7 +137,7 @@ func (stdlibFactory) NewFlateReader() FlateReader {
 const (
 	// codecShards spreads the codec free-list across this many mutex-guarded
 	// cells. A small power of two ≥ the per-machine GOMAXPROCS / typical shard
-	// count keeps lock collisions rare on the hot won-band path.
+	// count keeps lock collisions rare on the hot small-message path.
 	codecShards = 8
 	// codecSlotsPerCell caps the codecs retained per cell. codecShards ×
 	// codecSlotsPerCell = 64 total per writer level and 64 readers — a small
@@ -213,15 +215,16 @@ type Pool struct {
 // newPool returns a Pool whose codecs are built from f.
 func newPool(f FlateFactory) *Pool { return &Pool{f: f} }
 
-// defaultPool is the process-wide pool for the DEFAULT engine — klauspost
-// (klauspost.go), a faster, tighter, wire-compatible drop-in for stdlib flate at
-// the same levels. It backs the package-level Compress/Decompress wrappers and
-// PoolFor(nil), so an unset compression hook deflates through klauspost. The
-// stdlib engine remains available as an explicit FlateFactory (stdlibFactory) for
-// callers that want it; both produce valid RFC 1951 output, so the wire stays
-// conformant. Decision: ADR-0004 makes klauspost the shipped default (the core
-// module takes the klauspost dependency); a caller may still supply any engine.
-var defaultPool = newPool(klauspostFactory{})
+// defaultPool is the process-wide pool for the DEFAULT engine — stdlib
+// compress/flate (stdlibFactory, this file). It backs the package-level
+// Compress/Decompress wrappers and PoolFor(nil), so an unset compression hook
+// deflates through the stdlib engine and the root module stays dependency-free.
+// A caller may supply any other engine via FlateFactory (e.g. the optional
+// github.com/null-enjoyer/maws/compress/klauspost submodule for a faster,
+// tighter codec); every engine produces valid RFC 1951 output, so the wire stays
+// conformant regardless of which is selected. stdlib is the shipped in-tree
+// default; the klauspost dependency lives in a separate submodule.
+var defaultPool = newPool(stdlibFactory{})
 
 // poolReg maps a comparable FlateFactory value to its shared *Pool, so every
 // connection using the same engine shares one pool set (correct pooling for any

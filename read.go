@@ -5,7 +5,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/nickeodash/maws/internal/frame"
+	"github.com/null-enjoyer/maws/internal/frame"
 )
 
 // Wire-format bit positions in the fixed 2-byte header (RFC 6455 §5.2), needed
@@ -32,10 +32,10 @@ var (
 	// io.Copy/io.ReadAll consumer sees truncation, not a silent short read.
 	errUnexpectedEOF = errors.New("ws: unexpected EOF")
 	// errEngineRead is returned by every read method (ReadMessage/NextReader) on
-	// an Engine-delivered Conn (H2). The Engine builds the Conn with a nil
-	// bufio.Reader because it drives reads through its own push parser and
-	// delivers complete messages to Handler.Handle; the Conn is WRITE-ONLY. Without
-	// this guard the read path would dereference the nil reader and panic.
+	// an Engine-delivered Conn. The Engine builds the Conn with a nil bufio.Reader
+	// because it drives reads through its own push parser and delivers complete
+	// messages to Handler.Handle; the Conn is write-only. Without this guard the read
+	// path would dereference the nil reader and panic.
 	errEngineRead = errors.New("ws: read methods are unavailable on an Engine connection; the Engine delivers messages to Handler.Handle")
 )
 
@@ -85,16 +85,13 @@ func (c *Conn) advanceFrame() error {
 	}
 	b0, b1 := c.readHeaderBuf[0], c.readHeaderBuf[1]
 
-	// Validate everything derivable from the fixed 2 header bytes plus the
-	// connection's message state BEFORE reading the rest of the header, so a
-	// frame whose fixed header is already a violation fails fast (and a
-	// truncated extended length / mask key behind such a header never masks the
-	// real cause). All of these fail the connection with close 1002.
+	// Validate everything derivable from the fixed 2 header bytes plus the message
+	// state before reading the rest of the header, so a frame whose fixed header is
+	// already a violation fails fast. All of these fail with close 1002.
 	//
-	// RSV1 is the permessage-deflate per-message bit (RFC 7692 §7.2.3.1): legal
-	// ONLY on the first frame of a data message when compression was negotiated
-	// (rsv1OK). On a continuation or control frame, or with no negotiation, it is
-	// still a violation. RSV2/RSV3 are never legal — no extension defines them.
+	// RSV1 is the permessage-deflate per-message bit (RFC 7692 §7.2.3.1): legal only
+	// on the first frame of a data message when compression was negotiated (rsv1OK);
+	// otherwise a violation. RSV2/RSV3 are never legal.
 	op := frame.Opcode(b0 & 0x0f)
 	rsv1OK := c.readDeflate && c.readMsgType == 0 && (op == frame.OpText || op == frame.OpBinary)
 	if b0&(frame.RSV2Bit|frame.RSV3Bit) != 0 || (b0&frame.RSV1Bit != 0 && !rsv1OK) {
@@ -250,8 +247,8 @@ func (c *Conn) handleClose(payload []byte) error {
 func (c *Conn) beginMessage() (MessageType, error) {
 	if c.br == nil {
 		// An Engine-delivered Conn has no reader: it is write-only and the Engine
-		// surfaces inbound messages through Handler.Handle (H2). Fail loud instead
-		// of dereferencing the nil reader.
+		// surfaces inbound messages through Handler.Handle. Fail loud instead of
+		// dereferencing the nil reader.
 		return 0, errEngineRead
 	}
 	if c.readErr != nil {
@@ -422,16 +419,12 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	buf := make([]byte, 0, ahead)
 	for {
 		if len(buf) == cap(buf) {
-			// Hint the grower with the current frame's unread payload so the
-			// geometric step is clamped DOWN to what can actually still arrive
-			// (len(buf)+knownRemaining), never up. The hint is trusted ONLY on the
-			// FINAL frame: there readRemaining is the whole message's remaining, so
-			// the buffer is sized exactly. On a non-final fragment readRemaining is
-			// just that fragment's tail — clamping to it would grow the buffer one
-			// fragment at a time (realloc+copy per fragment, O(n^2)), so pass none and
-			// let the geometric step amortize. A compressed message's readRemaining
-			// counts COMPRESSED input bytes (not decompressed output), so it is never
-			// a valid hint either.
+			// Hint the grower with the current frame's unread payload so the geometric
+			// step is clamped down to what can still arrive, never up. Trusted only on
+			// the final frame (there readRemaining is the whole message's remaining, so
+			// the buffer sizes exactly); on a non-final fragment it is just that
+			// fragment's tail (clamping would realloc per fragment, O(n^2)) and a
+			// compressed message's readRemaining counts compressed input — so pass none.
 			var knownRemaining int64
 			if c.readFinal && !c.readCompressed {
 				knownRemaining = c.readRemaining
@@ -449,21 +442,17 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	}
 }
 
-// growReadBuf grows a full ReadMessage buffer geometrically (factor 8 from a
-// small floor) so reallocation is amortized O(n) with far fewer copies than
-// doubling. knownRemaining is the unread payload the reader still owes for the
-// current frame:
+// growReadBuf grows a full ReadMessage buffer geometrically (factor 8 from a small
+// floor) so reallocation is amortized O(n). knownRemaining is the unread payload the
+// reader still owes for the current frame:
 //
-//   - When it is known (> 0), `total = len + knownRemaining` is the current
-//     frame's full size. Once the geometric step reaches that total the capacity
-//     is sized to exactly total+1 — clamped DOWN from the 8x ceiling (so a hostile
-//     frame-length claim can never inflate allocation past bytes that actually
-//     arrived), with the +1 spare byte holding the message-end EOF probe read so
-//     the whole buffer is never reallocated+copied one final time after it fills.
-//   - When it is unknown (== 0, e.g. between fragments of a multi-frame message,
-//     or a compressed message whose readRemaining counts compressed input) it
-//     falls back to plain DOUBLING, so the greedy 8x can never over-allocate where
-//     there is no declared remaining to clamp against.
+//   - Known (> 0): total = len + knownRemaining is the frame's full size. Once the
+//     geometric step reaches it the capacity is sized to exactly total+1 — clamped
+//     down from the 8x ceiling so a hostile length claim can't inflate allocation
+//     past arrived bytes, with the +1 byte holding the message-end EOF probe read.
+//   - Unknown (== 0, e.g. between fragments, or a compressed message whose
+//     readRemaining counts compressed input): fall back to plain doubling, so the
+//     greedy 8x cannot over-allocate where there is nothing to clamp against.
 func growReadBuf(buf []byte, knownRemaining int64) []byte {
 	factor := 8
 	if knownRemaining <= 0 {

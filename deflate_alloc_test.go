@@ -1,7 +1,7 @@
 package ws
 
 // Slice 4 — integration: the deflate ECHO allocation gate (the gap this feature
-// closes) and the active-then-idle DoS probe (R3, which the standard idle workload
+// closes) and the active-then-idle DoS probe (which the standard idle workload
 // cannot see).
 //
 // The echo cycle wires a real server *Conn (deflate negotiated) behind a
@@ -19,10 +19,10 @@ import (
 	"runtime/debug"
 	"testing"
 
-	"github.com/nickeodash/maws/internal/frame"
-	"github.com/nickeodash/maws/internal/pmd"
-	"github.com/nickeodash/maws/internal/pool"
-	"github.com/nickeodash/maws/internal/proto"
+	"github.com/null-enjoyer/maws/internal/frame"
+	"github.com/null-enjoyer/maws/internal/pmd"
+	"github.com/null-enjoyer/maws/internal/pool"
+	"github.com/null-enjoyer/maws/internal/proto"
 )
 
 // frameDiscardConn is a discarding transport that ALSO implements frameWriter, so
@@ -116,8 +116,8 @@ func runDeflateEchoAlloc(t *testing.T, name string, payload []byte, want float64
 	assertAllocs(t, name, want, step)
 }
 
-// TestDeflateEchoAllocs is the R1 gap gate (large sizes drop to gws-class) and the
-// R2 won-band gate (<=64 KiB stays at the 0-alloc floor, pool never engages).
+// TestDeflateEchoAllocs gates the large-size path (must stay gws-class) and the
+// small-message path (<=64 KiB stays at the 0-alloc floor, pool never engages).
 func TestDeflateEchoAllocs(t *testing.T) {
 	if raceEnabled {
 		t.Skip("allocation-count measurement is unreliable under -race (codec sync.Pool churn)")
@@ -218,7 +218,7 @@ func newEchoPipe(t *testing.T) *echoPipe {
 	}
 }
 
-// TestDeflateActiveThenIdleProbe is the R3 DoS gate the standard idle workload
+// TestDeflateActiveThenIdleProbe is the DoS gate the standard idle workload
 // cannot see: it sends ONE >=128 KiB deflate message per connection, lets every
 // message fully DELIVER (returning all three mid buffers to the pool), and asserts
 // against the EXACT pool counters that retained scratch is (a) bounded by the fixed

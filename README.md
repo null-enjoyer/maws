@@ -1,38 +1,45 @@
 # maws
 
+[![CI](https://github.com/null-enjoyer/maws/actions/workflows/ci.yml/badge.svg)](https://github.com/null-enjoyer/maws/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/null-enjoyer/maws.svg)](https://pkg.go.dev/github.com/null-enjoyer/maws)
+[![Go Report Card](https://goreportcard.com/badge/github.com/null-enjoyer/maws)](https://goreportcard.com/report/github.com/null-enjoyer/maws)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+
 **Faster-than-light WebSocket for Go** — a fast, low-allocation RFC 6455 / RFC 7692
 WebSocket library with two **server** runtimes and a **client**, over one protocol core:
 
-- a **blocking `Conn`** server (goroutine-per-connection) — the easy, throughput-leading default,
-- an opt-in **epoll `Engine`** server (event-driven, no goroutine per connection) — for event-loop
-  throughput and 1M-idle-connection memory scale, and
+- a **blocking `Conn`** server (goroutine-per-connection) — the easy default,
+- an opt-in **epoll `Engine`** server (event-driven, no goroutine per connection) — designed for
+  event-loop throughput and high idle-connection density, and
 - a **`Dialer`** client (`Dial` / `DialConn`) over the same codec — runs the RFC 6455 client
   handshake and masks outbound frames.
 
-The server passes the **full Autobahn Testsuite** (§1–13) and the client passes the inverted Autobahn
-gate (§1–10 + §12); both include permessage-deflate. The library has **zero third-party
-dependencies** (stdlib + `internal/` only).
+The server is verified against a faithful Go-native reproduction of the Autobahn Testsuite (§1–13)
+and the client against the inverted gate (§1–10 + §12); both include permessage-deflate. The core
+library has **zero third-party dependencies** (stdlib + `internal/` only); the optional faster
+compression engine is a separate opt-in module.
 
 ```go
-import ws "github.com/nickeodash/maws"
+import ws "github.com/null-enjoyer/maws"
 ```
 
-> Status: M0–M6 complete. Autobahn §1–13 green on all runtimes; benchmarked vs
-> gorilla/coder/gws; adversarially reviewed (see `.spec/maws/`).
+API docs: [pkg.go.dev/github.com/null-enjoyer/maws](https://pkg.go.dev/github.com/null-enjoyer/maws).
+
+> **Stability:** pre-1.0. The API may still change; the [API surface (v1)](#api-surface-v1)
+> section describes the target shape we are stabilizing toward.
 
 ## Why another WebSocket library?
 
-The sibling library [gorillax](https://github.com/nickeodash/gorillax) is the *drop-in gorilla
-replacement*. **maws is the performance-first one** — it owns its API (no gorilla-compat
+maws is the **performance-first** WebSocket library — it owns its API (no gorilla-compat
 baggage) and ships an epoll event loop the goroutine-per-conn model can't match at scale. Need a
 drop-in anyway? The optional [`compat/*`](#drop-in-migration-compat) packages present the
 gorilla, coder, and gws APIs on top of maws, so the core keeps its lean API while a migration
-stays a one-line import swap.
+stays close to a single import swap.
 
 ## Install
 
 ```
-go get github.com/nickeodash/maws
+go get github.com/null-enjoyer/maws
 ```
 
 Go 1.25+. The epoll `Engine` is Linux-only; on other platforms it transparently falls back to a
@@ -120,54 +127,65 @@ proxied or pre-TLS-wrapped connection).
 ## Drop-in migration (`compat`)
 
 Already using gorilla, coder, or gws? The `compat/*` packages present each library's public API —
-backed entirely by maws, **importing no third-party WebSocket dependency** — so an app migrates by
-changing a single import. Both server and client sides are covered.
+backed entirely by maws, **importing no third-party WebSocket dependency**. For the common
+surface they are **near drop-in / source-compatible**: many apps migrate by changing a single
+import, but some APIs differ or need small edits (see the divergences below). Both server and client
+sides are covered.
 
-| from | change the import to |
-|------|----------------------|
-| `github.com/gorilla/websocket` | `github.com/nickeodash/maws/compat/gorilla` |
-| `github.com/coder/websocket` | `github.com/nickeodash/maws/compat/coder` |
-| `github.com/lxzan/gws` | `github.com/nickeodash/maws/compat/gws` |
+| from | change the import to | divergences |
+|------|----------------------|-------------|
+| `github.com/gorilla/websocket` | `github.com/null-enjoyer/maws/compat/gorilla` | [`gorilla/doc.go`](compat/gorilla/doc.go) |
+| `github.com/coder/websocket` | `github.com/null-enjoyer/maws/compat/coder` | [`coder/doc.go`](compat/coder/doc.go) |
+| `github.com/lxzan/gws` | `github.com/null-enjoyer/maws/compat/gws` | [`gws/doc.go`](compat/gws/doc.go) |
 
 ```go
 // before
 import gorilla "github.com/gorilla/websocket"
 // after — same Upgrader / Dialer / Conn calls, maws underneath
-import gorilla "github.com/nickeodash/maws/compat/gorilla"
+import gorilla "github.com/null-enjoyer/maws/compat/gorilla"
 ```
 
 The shims cover the common server + client surface (upgrade/dial, read/write, JSON helpers, close
-codes, compression on/off). A few behaviors can't be matched on maws's core and are documented as
-no-ops or unsupported in each package's `doc.go` — notably **inbound ping/pong callbacks never fire**
-(control frames are auto-handled) and permessage-deflate is **no-context-takeover only**.
+codes, compression on/off). Some behaviors can't be matched on maws's core and are documented as
+no-ops, defaults, or unsupported in each package's `doc.go`. The key divergences:
 
-## Performance
+- **Inbound ping/pong/close callbacks never fire** — control frames are auto-handled by the core,
+  so handlers registered for them are no-ops (all shims).
+- **permessage-deflate is no-context-takeover only.**
+- **gws** applies maws's same-origin origin policy by default.
+- **gorilla**'s `Upgrade` `responseHeader` argument is accepted but dropped.
+
+See each package's `doc.go` for the full per-library list.
+
+## Benchmarks
 
 [Benchmark harness and methodology](https://github.com/null-enjoyer/maws-bench).
 
 ## Autobahn conformance
 
-maws passes the full [Autobahn Testsuite](https://github.com/crossbario/autobahn-testsuite)
-**§1–13** (server role, 517 cases): **466 OK + 36 conformant declines + 15 informational, 0 fail**,
-identical across all three runtimes (blocking `Conn`, push parser, epoll `Engine`). The 36 declines
-are the reduced-`server_max_window_bits` permessage-deflate cases that stdlib `compress/flate`
-cannot emit — declining is RFC 7692 §7.1.2-conformant.
+maws ships a **faithful Go-native reproduction** of the
+[Autobahn Testsuite](https://github.com/crossbario/autobahn-testsuite) catalog (§1–13, server role,
+517 cases), checked byte-for-byte against the upstream cases (catalog in
+[`internal/conformance/autobahn/CASES.md`](internal/conformance/autobahn/CASES.md)). It runs
+in-process with no external dependencies and exercises **all three server runtimes** (blocking
+`Conn`, push parser, epoll `Engine`) plus the client gate:
+
+```
+go test ./internal/conformance/autobahn/
+```
+
+The server result is **466 OK + 36 conformant declines + 15 informational, 0 fail**, identical
+across all three runtimes. The 36 declines are the reduced-`server_max_window_bits`
+permessage-deflate cases that the default stdlib `compress/flate` engine cannot emit — declining is
+RFC 7692 §7.1.2-conformant.
 
 The **client** runtime is held to the same bar by the inverted gate (`TestAutobahnClient`): the
 §1–10 + §12 catalog (391 cases) driven by a raw fuzzingserver peer against the `Dialer`, **0 fail**
 (§13 offer-negotiation is N/A to a fixed-offer client).
 
-Because Docker is not always available, conformance runs as a **faithful Go-native reproduction** of
-the fuzzingclient (`conformance/autobahn`, byte-exact catalog in `CASES.md`), runnable with no
-external dependencies:
-
-```
-go test ./conformance/autobahn/        # all three runtimes, ~5s
-```
-
-The official `crossbario/autobahn-testsuite` Docker harness is also wired
-(`conformance/autobahn/config/`, server = `examples/echo`) and regenerates the same verdict where
-Docker is available.
+For cross-checking, the official `crossbario/autobahn-testsuite` Docker harness is also wired
+(`internal/conformance/autobahn/config/`, server = `examples/echo`) and regenerates the same verdict
+where Docker is available.
 
 ## permessage-deflate (RFC 7692)
 
@@ -175,6 +193,27 @@ Off by default; enable with `Upgrader.Compression = true` (or `EngineOptions.Upg
 maws negotiates **no context takeover** in both directions (bounded memory at scale), compresses
 non-empty text/binary messages, and enforces a zip-bomb cap on the *decompressed* size
 (`MaxMessageSize`).
+
+### Pluggable compression engine
+
+`package ws` exposes the deflate seam as exported type aliases — `FlateFactory`, `FlateWriter`,
+`FlateReader` — and both `Upgrader` and `Dialer` carry a `FlateFactory` field. A **nil
+`FlateFactory` selects the default: stdlib `compress/flate`**, which keeps the core
+dependency-free. The `Engine` inherits the factory from its embedded `Upgrader`.
+
+To opt into the faster [`klauspost/compress`](https://github.com/klauspost/compress) flate engine,
+add the separate `compress/klauspost` module and supply its factory:
+
+```go
+import "github.com/null-enjoyer/maws/compress/klauspost"
+
+up := ws.Upgrader{Compression: true, FlateFactory: klauspost.Factory{}}
+// same field on the client:
+d := &ws.Dialer{Compression: true, FlateFactory: klauspost.Factory{}}
+```
+
+The wire output is identical RFC 1951 deflate either way — only the encoder implementation (and its
+speed/allocation profile) changes.
 
 ## API surface (v1)
 
@@ -203,15 +242,14 @@ another goroutine (cross-goroutine writes are safe).
   incremental UTF-8, `internal/pmd` deflate, `internal/httphead` handshake) are shared; the blocking
   `Conn` drives them pull-mode (`read.go`/`write.go`), the Engine drives the push-mode parser
   (`internal/proto`) over an epoll loop (`internal/epoll`, stdlib-only). A differential test pins the
-  two paths to identical behavior; see `.spec/maws/arch.md` for the full decision record.
+  two paths to identical behavior.
 - **Single-buffer, single-syscall framing**; in-place masking; power-of-two size-class buffer pool
-  (`internal/pool`), plus a **bounded shared big-buffer free-list** (`bigpool.go`) that recycles
-  multi-hundred-MiB reassembly buffers across messages (surviving the inter-message GC, unlike
-  `sync.Pool`) under a fixed retained budget independent of connection count.
-- **No `golang.org/x/sys`** — epoll uses the stdlib `syscall` package, so the module stays
+  (`internal/pool`), plus a **bounded shared big-buffer free-list** (`internal/pool/bigpool.go`)
+  that recycles multi-hundred-MiB reassembly buffers across messages (surviving the inter-message
+  GC, unlike `sync.Pool`) under a fixed retained budget independent of connection count.
+- **No `golang.org/x/sys`** — epoll uses the stdlib `syscall` package, so the core module stays
   dependency-free.
 
 ## License
 
-BSD-2-Clause (planned). Clean-room from RFC 6455 / RFC 7692; protocol internals adapted from the
-same author's gorillax.
+[MIT](./LICENSE). Written from the RFC 6455 / RFC 7692 specifications.

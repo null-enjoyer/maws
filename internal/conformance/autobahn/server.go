@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	ws "github.com/nickeodash/maws"
+	ws "github.com/null-enjoyer/maws"
 )
 
 // echoServer is the in-process server under test: an httptest.Server whose

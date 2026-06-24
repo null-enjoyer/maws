@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nickeodash/maws/internal/httphead"
+	"github.com/null-enjoyer/maws/internal/httphead"
 )
 
 // Dialer holds the client handshake policy — the mirror of Upgrader for the
@@ -35,7 +35,15 @@ type Dialer struct {
 	// offered and a server that returns one anyway fails the handshake.
 	Compression bool
 
-	// MaxMessageSize caps inbound messages (and is the M3 zip-bomb cap). A message
+	// FlateFactory selects the permessage-deflate engine used once Compression is
+	// negotiated. nil (the default) uses the in-tree, dependency-free stdlib
+	// compress/flate engine. Supply a factory for a faster engine — e.g.
+	// klauspost.Factory{} from github.com/null-enjoyer/maws/compress/klauspost.
+	// The factory chooses only the engine that produces raw DEFLATE bytes; it has
+	// no effect on negotiation or safety, so Compression's behavior is unchanged.
+	FlateFactory FlateFactory
+
+	// MaxMessageSize caps inbound messages (and is the zip-bomb cap). A message
 	// exceeding it fails the connection with close 1009. 0 selects the 32 MiB
 	// default. It can be overridden per-connection with Conn.SetReadLimit.
 	MaxMessageSize int64
@@ -381,6 +389,7 @@ func (d *Dialer) finishHandshake(transport net.Conn, br *bufio.Reader, resp *htt
 		writeBufferSize: d.WriteBufferSize,
 		maxMessageSize:  d.maxMessageSize(),
 		compression:     compression,
+		flateFactory:    d.FlateFactory,
 	}), nil
 }
 

@@ -20,7 +20,7 @@ import (
 // on a freshly make-d, over-allocated buffer) is the dominant profiled cost of
 // the 256 MiB case; eliminating it is the whole point of this pool.
 //
-// # DoS bound (M3 invariant)
+// # DoS bound
 //
 // The free-list is a single package-global, NOT per-connection. It retains at
 // most bigBudget bytes in total — a fixed compile-time constant, INDEPENDENT of

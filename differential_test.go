@@ -28,9 +28,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickeodash/maws/internal/frame"
-	"github.com/nickeodash/maws/internal/pmd"
-	"github.com/nickeodash/maws/internal/proto"
+	"github.com/null-enjoyer/maws/internal/frame"
+	"github.com/null-enjoyer/maws/internal/pmd"
+	"github.com/null-enjoyer/maws/internal/proto"
 )
 
 // diffReadLimit is the read limit both machines run under, small enough that the

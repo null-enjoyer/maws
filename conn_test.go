@@ -9,7 +9,7 @@ import (
 	"net"
 	"testing"
 
-	"github.com/nickeodash/maws/internal/frame"
+	"github.com/null-enjoyer/maws/internal/frame"
 )
 
 // testMaskKey is the fixed client masking key used by the raw-frame helpers.

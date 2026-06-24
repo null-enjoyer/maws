@@ -13,7 +13,7 @@ import (
 	"io"
 	"testing"
 
-	"github.com/nickeodash/maws/internal/frame"
+	"github.com/null-enjoyer/maws/internal/frame"
 )
 
 // assertAllocs runs f the standard number of times and fails if the averaged

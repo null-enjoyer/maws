@@ -1,5 +1,3 @@
-module github.com/nickeodash/maws
+module github.com/null-enjoyer/maws
 
 go 1.25
-
-require github.com/klauspost/compress v1.17.9

@@ -14,7 +14,7 @@ inverted gate reuses the catalog because every case closure speaks role-agnostic
 frame primitives; only the mask bit (`maskSends`) and the handshake direction
 differ.
 
-1. **`go test ./conformance/autobahn/`** — a stdlib-only, Go-native
+1. **`go test ./internal/conformance/autobahn/`** — a stdlib-only, Go-native
    reproduction of the fuzzingclient that runs entirely in-process (no Docker).
    This is the gate that runs in CI and is described first below.
 2. **The official `crossbario/autobahn-testsuite` Docker image** — the
@@ -22,7 +22,7 @@ differ.
    Config in [`config/fuzzingclient.json`](config/fuzzingclient.json).
 
 Both drive the same `examples/echo` server semantics and reproduce the same
-verdict for sections 1–10 (the M2, no-compression gate: **301 cases**).
+verdict for sections 1–10 (the no-compression gate: **301 cases**).
 
 ---
 
@@ -31,10 +31,10 @@ verdict for sections 1–10 (the M2, no-compression gate: **301 cases**).
 ```bash
 # Full run — all 301 cases of §1–10, including the 8/16 MiB §9 echoes and the
 # §9.7/9.8 timing group.
-go test -v -run TestAutobahn ./conformance/autobahn/
+go test -v -run TestAutobahn ./internal/conformance/autobahn/
 
 # Fast run — skips the heavy (8/16 MiB and 1000×-message timing) cases.
-go test -short -run TestAutobahn ./conformance/autobahn/
+go test -short -run TestAutobahn ./internal/conformance/autobahn/
 ```
 
 It starts an in-process `httptest.Server` whose handler upgrades with
@@ -81,15 +81,15 @@ name / `host.docker.internal`.)
 
 ```bash
 docker run -it --rm \
-    -v "${PWD}/conformance/autobahn/config:/config" \
-    -v "${PWD}/conformance/autobahn/reports:/reports" \
+    -v "${PWD}/internal/conformance/autobahn/config:/config" \
+    -v "${PWD}/internal/conformance/autobahn/reports:/reports" \
     crossbario/autobahn-testsuite \
     wstest -m fuzzingclient -s /config/fuzzingclient.json
 ```
 
 This runs cases `1.*`–`10.*` (matching the Go-native gate; §8 has no cases, and
-§11–13 are the M3 permessage-deflate gate, out of scope here) and writes the
-HTML/JSON report to `conformance/autobahn/reports/server/` (`/reports/server`
+§11–13 are the permessage-deflate gate, not covered by this runner) and writes the
+HTML/JSON report to `internal/conformance/autobahn/reports/server/` (`/reports/server`
 inside the container, per the config's `outdir`). Open
 `reports/server/index.html` to inspect per-case results.
 
