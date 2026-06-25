@@ -8,9 +8,6 @@ import (
 	"time"
 )
 
-// TestDialConn exercises DialConn: the client handshake performed over a
-// caller-supplied, already-connected net.Conn (no TCP dial or TLS wrap). It backs
-// the gorilla NewClient / gws NewClientFromConn compatibility shims.
 func TestDialConn(t *testing.T) {
 	srv := echoUpgradeServer(t, false)
 
@@ -29,8 +26,6 @@ func TestDialConn(t *testing.T) {
 	}
 	defer c.CloseNow()
 
-	// A masked client write echoed back proves the handshake-over-conn produced a
-	// correct client-mode Conn (an unmasked frame would be rejected by the server).
 	if err := c.WriteMessage(Text, []byte("over-conn")); err != nil {
 		t.Fatalf("write: %v", err)
 	}

@@ -12,12 +12,8 @@ import (
 	"github.com/null-enjoyer/maws/internal/frame"
 )
 
-// testMaskKey is the fixed client masking key used by the raw-frame helpers.
 var testMaskKey = [4]byte{0xAA, 0xBB, 0xCC, 0xDD}
 
-// tcpPair returns a connected (server, client) pair over a loopback TCP socket.
-// Real TCP (with kernel send buffering) is used rather than net.Pipe so small
-// frames written by one side do not block waiting for the other side to read.
 func tcpPair(t *testing.T) (net.Conn, net.Conn) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -45,8 +41,6 @@ func tcpPair(t *testing.T) (net.Conn, net.Conn) {
 	return r.c, client
 }
 
-// rawPair wraps the server end in a *Conn and hands back the client end as a raw
-// net.Conn for crafting frames by hand.
 func rawPair(t *testing.T) (*Conn, net.Conn) {
 	t.Helper()
 	s, c := tcpPair(t)
@@ -55,7 +49,6 @@ func rawPair(t *testing.T) (*Conn, net.Conn) {
 	return server, c
 }
 
-// connPair wraps both ends in *Conn (server and client roles).
 func connPair(t *testing.T) (*Conn, *Conn) {
 	t.Helper()
 	s, c := tcpPair(t)
@@ -65,7 +58,6 @@ func connPair(t *testing.T) (*Conn, *Conn) {
 	return server, client
 }
 
-// frameBytes encodes (and masks, for the client direction) one frame.
 func frameBytes(fin bool, op frame.Opcode, mask bool, payload []byte) []byte {
 	h := frame.Header{FIN: fin, Opcode: op, Length: int64(len(payload)), Masked: mask}
 	if mask {
@@ -91,7 +83,6 @@ func writeFrame(t *testing.T, w io.Writer, fin bool, op frame.Opcode, mask bool,
 	}
 }
 
-// readFrame reads and unmasks one frame from r.
 func readFrame(t *testing.T, r *bufio.Reader) (frame.Header, []byte) {
 	t.Helper()
 	var hb [2]byte
@@ -244,7 +235,7 @@ func TestUnmaskedClientFrameRejected(t *testing.T) {
 	server, client := rawPair(t)
 	cr := bufio.NewReader(client)
 
-	writeFrame(t, client, true, frame.OpText, false, []byte("hello")) // unmasked: illegal
+	writeFrame(t, client, true, frame.OpText, false, []byte("hello"))
 	_, _, err := server.ReadMessage()
 	var pe *protocolError
 	if !errors.As(err, &pe) {
@@ -269,10 +260,7 @@ func TestControlFrameTooLong(t *testing.T) {
 	server, client := rawPair(t)
 	cr := bufio.NewReader(client)
 
-	// Ping with the 7-bit length field set to 126 (announces >125): the server
-	// must reject it on the fixed header alone. Crafted by hand because
-	// frame.EncodeHeader refuses to build an over-long control frame.
-	if _, err := client.Write([]byte{0x89, 0xfe}); err != nil { // FIN+ping, mask+len 126
+	if _, err := client.Write([]byte{0x89, 0xfe}); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	_, _, err := server.ReadMessage()
@@ -305,7 +293,6 @@ func TestCloseHandshakePeerInitiated(t *testing.T) {
 	if got := CloseStatus(err); got != StatusNormalClosure {
 		t.Fatalf("CloseStatus = %d, want 1000", got)
 	}
-	// Server echoes the same code with no reason.
 	h, payload := readFrame(t, cr)
 	if h.Opcode != frame.OpClose {
 		t.Fatalf("echo opcode %#x, want close", h.Opcode)
@@ -323,11 +310,9 @@ func TestCloseHandshakeServerInitiated(t *testing.T) {
 	if err := server.Close(StatusNormalClosure, "bye"); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	// Idempotent: a second Close is a no-op.
 	if err := server.Close(StatusNormalClosure, "bye"); err != nil {
 		t.Fatalf("second Close: %v", err)
 	}
-	// A data write after close is rejected.
 	if err := server.WriteMessage(Text, []byte("x")); !errors.Is(err, errCloseSent) {
 		t.Fatalf("WriteMessage after close = %v, want errCloseSent", err)
 	}
@@ -340,7 +325,6 @@ func TestCloseHandshakeServerInitiated(t *testing.T) {
 		t.Fatalf("close payload = %d/%q, want 1000/bye", code, payload[2:])
 	}
 
-	// Client echoes; the server surfaces the peer code and does NOT echo again.
 	writeFrame(t, client, true, frame.OpClose, true, closePayload(StatusNormalClosure, ""))
 	_, _, err := server.ReadMessage()
 	if got := CloseStatus(err); got != StatusNormalClosure {
@@ -399,7 +383,7 @@ func TestNextWriterFragments(t *testing.T) {
 		if err != nil {
 			return
 		}
-		_, _ = w.Write([]byte("ABCDEFGHIJ")) // 10 bytes, payload cap 4 → 4/4/2
+		_, _ = w.Write([]byte("ABCDEFGHIJ"))
 		_ = w.Close()
 	}()
 
@@ -455,8 +439,6 @@ func TestLargeStreamedMessage(t *testing.T) {
 	if typ != Binary {
 		t.Fatalf("type = %d, want Binary", typ)
 	}
-	// Read with a small buffer so reassembly streams across many Reads rather
-	// than buffering the whole message.
 	got := make([]byte, 0, total)
 	buf := make([]byte, 4096)
 	for {
@@ -474,8 +456,6 @@ func TestLargeStreamedMessage(t *testing.T) {
 	}
 }
 
-// assertCloseCode reads one frame from cr and asserts it is a close frame with
-// the given status code.
 func assertCloseCode(t *testing.T, cr *bufio.Reader, want StatusCode) {
 	t.Helper()
 	h, payload := readFrame(t, cr)

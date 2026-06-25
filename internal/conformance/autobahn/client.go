@@ -1,10 +1,3 @@
-// Package autobahn is a Go-native reproduction of the Autobahn Testsuite
-// fuzzingclient, exercising the maws echo server against the case catalog in
-// CASES.md (sections 1-10). It speaks raw RFC 6455 over a net.Conn so it can
-// emit malformed frames the library's own internal/frame codec would refuse to
-// encode, and asserts the server's exact close behaviour per case.
-//
-// The package is stdlib-only; it adds no dependency to the main module.
 package autobahn
 
 import (
@@ -21,8 +14,6 @@ import (
 	"time"
 )
 
-// WebSocket opcodes (RFC 6455 §11.8). Reserved opcodes (3-7, 0xB-0xF) are sent
-// by literal value in the malformed-frame cases.
 const (
 	opCont   byte = 0x0
 	opText   byte = 0x1
@@ -32,48 +23,29 @@ const (
 	opPong   byte = 0xA
 )
 
-// rsvAcceptGUID is the RFC 6455 §1.3 handshake magic used to derive
-// Sec-WebSocket-Accept from Sec-WebSocket-Key.
 const rsvAcceptGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-// rawFrame fully describes one WebSocket frame to put on the wire, with explicit
-// control of every header bit so the harness can build frames the protocol
-// forbids (reserved opcodes, RSV bits, fragmented control frames, oversized
-// control payloads, non-minimal length forms). Client frames are masked by
-// default (RFC 6455 §5.1).
 type rawFrame struct {
-	fin    bool
-	rsv1   bool
-	rsv2   bool
-	rsv3   bool
-	opcode byte
-	// payload is the UNMASKED application payload; encodeFrame masks it in place
-	// using a random key when masked is true.
+	fin     bool
+	rsv1    bool
+	rsv2    bool
+	rsv3    bool
+	opcode  byte
 	payload []byte
 
-	// masked controls the mask bit and whether payload is XOR-masked. The harness
-	// sets it true on every client frame (a server requires masked client frames).
 	masked  bool
-	maskKey [4]byte // explicit key; a zero key means "pick a random one"
+	maskKey [4]byte
 	keySet  bool
 
-	// lenForm forces the length encoding form: 0 = minimal (default), 16 = force
-	// the 2-byte extended length, 64 = force the 8-byte extended length. Used to
-	// exercise non-minimal encodings. The declared length is always len(payload).
 	lenForm int
 }
 
-// rsvFromBits sets rsv1/rsv2/rsv3 from the 3-bit field used by CASES.md §3
-// (bit0=RSV1, bit1=RSV2, bit2=RSV3).
 func (f *rawFrame) rsvFromBits(bits byte) {
 	f.rsv1 = bits&0x1 != 0
 	f.rsv2 = bits&0x2 != 0
 	f.rsv3 = bits&0x4 != 0
 }
 
-// encodeFrame serialises f to wire bytes, masking the payload in place when
-// requested. It never validates the header, so any malformed combination is
-// emitted verbatim.
 func encodeFrame(f rawFrame) []byte {
 	b0 := f.opcode & 0x0f
 	if f.fin {
@@ -140,8 +112,6 @@ func encodeFrame(f rawFrame) []byte {
 	return out
 }
 
-// recvFrame is a frame read back from the server. Server frames are never masked
-// (RFC 6455 §5.1), so payload holds the decoded application bytes.
 type recvFrame struct {
 	fin     bool
 	rsv     byte
@@ -149,35 +119,18 @@ type recvFrame struct {
 	payload []byte
 }
 
-// client is a raw RFC 6455 client over a single TCP connection. When a
-// permessage-deflate offer is sent at handshake time and the server accepts,
-// compressed is set and acceptedExt holds the server's response extension value;
-// the compression send/recv helpers in compress.go then deflate outgoing data
-// frames and inflate incoming RSV1 data frames (RFC 7692, no context takeover).
 type client struct {
 	conn net.Conn
 	br   *bufio.Reader
 
-	// maskSends controls whether outbound frames are masked. The fuzzingclient
-	// role (the default, dialing the maws SERVER) masks every frame per
-	// RFC 6455 §5.1. The fuzzingserver role (acceptPeer, driving the maws
-	// CLIENT) leaves frames unmasked, as a server must. readFrame already
-	// unmasks either direction, so the case catalog is shared by both roles.
 	maskSends bool
 
-	compressed  bool   // peer negotiated permessage-deflate
-	acceptedExt string // raw Sec-WebSocket-Extensions response value (may be "")
+	compressed  bool
+	acceptedExt string
 }
 
-// dial opens a TCP connection and performs the RFC 6455 handshake with no
-// extension offer (the §1-10 path).
 func dial(addr string) (*client, error) { return dialExt(addr, "") }
 
-// dialExt opens a TCP connection to addr (host:port) and performs the RFC 6455
-// client opening handshake against path "/", sending extOffer as the
-// Sec-WebSocket-Extensions request header (omitted when empty), validating the
-// 101 response and Sec-WebSocket-Accept, and recording any accepted
-// permessage-deflate response.
 func dialExt(addr, extOffer string) (*client, error) {
 	nc, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
@@ -191,10 +144,6 @@ func dialExt(addr, extOffer string) (*client, error) {
 	return c, nil
 }
 
-// handshake performs the client opening handshake: compute a random key, send
-// the GET upgrade request (with the optional Sec-WebSocket-Extensions offer),
-// parse the response, verify it is a 101 with the expected Sec-WebSocket-Accept,
-// and record whether the server accepted permessage-deflate.
 func (c *client) handshake(host, extOffer string) error {
 	var keyBytes [16]byte
 	binary.LittleEndian.PutUint64(keyBytes[0:8], mrand.Uint64())
@@ -235,24 +184,18 @@ func (c *client) handshake(host, extOffer string) error {
 	return nil
 }
 
-// computeAccept derives the RFC 6455 §4.2.2 Sec-WebSocket-Accept value.
 func computeAccept(key string) string {
 	h := sha1.New()
 	io.WriteString(h, key+rsvAcceptGUID)
 	return base64.StdEncoding.EncodeToString(h.Sum(nil))
 }
 
-// Close closes the underlying transport.
 func (c *client) Close() error { return c.conn.Close() }
 
-// setDeadline sets a read/write deadline on the transport.
 func (c *client) setDeadline(d time.Duration) {
 	_ = c.conn.SetDeadline(time.Now().Add(d))
 }
 
-// writeBytes writes b to the transport, optionally chopped into chopsize-byte
-// TCP segments (chopsize<=0 writes it whole). Each chunk is a separate Write so
-// the server's read path must reassemble across TCP boundaries.
 func (c *client) writeBytes(b []byte, chopsize int) error {
 	if chopsize <= 0 || chopsize >= len(b) {
 		_, err := c.conn.Write(b)
@@ -270,17 +213,11 @@ func (c *client) writeBytes(b []byte, chopsize int) error {
 	return nil
 }
 
-// send sets the frame's mask bit per the peer's role (masked for the
-// fuzzingclient driving a server, unmasked for the fuzzingserver driving a
-// client) and writes it, optionally chopped at the TCP level.
 func (c *client) send(f rawFrame, chopsize int) error {
 	f.masked = c.maskSends
 	return c.writeBytes(encodeFrame(f), chopsize)
 }
 
-// sendAll writes several frames in order, each chopped at chopsize, on a
-// best-effort basis: it stops at the first transport error (the server may have
-// already failed the connection and dropped TCP, which is acceptable).
 func (c *client) sendAll(chopsize int, frames ...rawFrame) error {
 	for _, f := range frames {
 		if err := c.send(f, chopsize); err != nil {
@@ -290,9 +227,6 @@ func (c *client) sendAll(chopsize int, frames ...rawFrame) error {
 	return nil
 }
 
-// readFrame reads exactly one frame from the server. Server frames must be
-// unmasked; a masked server frame is still decoded (and surfaced via rsv/opcode)
-// so a misbehaving server is observable rather than silently mis-parsed.
 func (c *client) readFrame() (recvFrame, error) {
 	var h [2]byte
 	if _, err := io.ReadFull(c.br, h[:]); err != nil {
@@ -341,18 +275,14 @@ func (c *client) readFrame() (recvFrame, error) {
 	return rf, nil
 }
 
-// result is the outcome of draining the server until it sends a Close frame or
-// drops the connection.
 type result struct {
-	frames    []recvFrame // every non-close frame received before the close
-	closed    bool        // a Close frame was received
-	closeCode int         // its status code (1005 for an empty payload)
-	dropped   bool        // the connection ended (EOF/reset) without a Close frame
-	timedOut  bool        // the read deadline expired with no Close and no drop
+	frames    []recvFrame
+	closed    bool
+	closeCode int
+	dropped   bool
+	timedOut  bool
 }
 
-// collect reads frames until the server sends a Close, the connection ends, or
-// the deadline expires. Non-close frames (data echoes, pongs) are accumulated.
 func (c *client) collect() result {
 	var res result
 	for {
@@ -374,8 +304,6 @@ func (c *client) collect() result {
 	}
 }
 
-// closeCodeOf extracts the status code from a Close payload. An empty payload is
-// reported as 1005 ("no status received"); a 1-byte payload as -1.
 func closeCodeOf(p []byte) int {
 	switch {
 	case len(p) == 0:
@@ -387,8 +315,6 @@ func closeCodeOf(p []byte) int {
 	}
 }
 
-// isTimeout reports whether err is an i/o deadline timeout (as opposed to a
-// clean EOF or a connection reset, both of which count as a transport drop).
 func isTimeout(err error) bool {
 	var ne net.Error
 	if ok := asNetError(err, &ne); ok {
@@ -397,8 +323,6 @@ func isTimeout(err error) bool {
 	return false
 }
 
-// asNetError is errors.As specialised for net.Error without importing errors at
-// every call site.
 func asNetError(err error, target *net.Error) bool {
 	for err != nil {
 		if ne, ok := err.(net.Error); ok {

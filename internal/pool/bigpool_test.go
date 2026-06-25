@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// resetBigPool clears the package-global big free-list so each test starts from a
-// known empty state (the pool is process-global; tests would otherwise see each
-// other's retained buffers). In-package test-only helper.
 func resetBigPool() {
 	bigMu.Lock()
 	for i := range bigBuckets {
@@ -17,22 +14,18 @@ func resetBigPool() {
 	bigMu.Unlock()
 }
 
-// TestGetBigCapacityIsClass pins that GetBig returns len==n and cap==the smallest
-// power-of-two class >= n within [MinBig, MaxBig], and exactly n (unpooled) when
-// out of range. The exact-class capacity is what lets PutBig recognize and recycle
-// the buffer.
 func TestGetBigCapacityIsClass(t *testing.T) {
 	resetBigPool()
 	cases := []struct {
 		n       int
 		wantCap int
 	}{
-		{MinBig, MinBig},          // exact low class
-		{MinBig + 1, MinBig << 1}, // rounds up one class
-		{3 << 20, 4 << 20},        // 3 MiB -> 4 MiB class
-		{MaxBig, MaxBig},          // exact high class
-		{MinBig - 1, MinBig - 1},  // below range: unpooled, cap==n
-		{MaxBig + 1, MaxBig + 1},  // above range: unpooled, cap==n
+		{MinBig, MinBig},
+		{MinBig + 1, MinBig << 1},
+		{3 << 20, 4 << 20},
+		{MaxBig, MaxBig},
+		{MinBig - 1, MinBig - 1},
+		{MaxBig + 1, MaxBig + 1},
 	}
 	for _, c := range cases {
 		p := GetBig(c.n)
@@ -45,13 +38,10 @@ func TestGetBigCapacityIsClass(t *testing.T) {
 	}
 }
 
-// TestPutGetReuse pins that a buffer returned by PutBig is handed back by the next
-// GetBig of the same class (the reuse that eliminates re-zeroing), and that the
-// retained-byte counter is symmetric across a Put/Get cycle.
 func TestPutGetReuse(t *testing.T) {
 	resetBigPool()
 	b := make([]byte, MinBig, MinBig)
-	b[0] = 0xAB // mark it
+	b[0] = 0xAB
 	p := &b
 	PutBig(p)
 	if bigRetained != int64(MinBig) {
@@ -69,9 +59,6 @@ func TestPutGetReuse(t *testing.T) {
 	}
 }
 
-// TestPutBigDropsNonClass pins that a buffer whose capacity is not an exact pooled
-// class (or is out of range) is dropped, not cached — keeping the class buckets
-// homogeneous so a later GetBig never has to reject or grow a mismatched buffer.
 func TestPutBigDropsNonClass(t *testing.T) {
 	resetBigPool()
 	for _, capN := range []int{MinBig - 1, MinBig + 1, 3 << 20, MaxBig + 1, MaxBig << 1} {
@@ -81,11 +68,9 @@ func TestPutBigDropsNonClass(t *testing.T) {
 	if bigRetained != 0 {
 		t.Errorf("non-class buffers were retained: retained=%d, want 0", bigRetained)
 	}
-	PutBig(nil) // must be a no-op, not a panic
+	PutBig(nil)
 }
 
-// TestPerClassCap pins that a bucket retains at most bigPerClass buffers; excess
-// puts of the same class are dropped.
 func TestPerClassCap(t *testing.T) {
 	resetBigPool()
 	for i := 0; i < bigPerClass+3; i++ {
@@ -97,14 +82,8 @@ func TestPerClassCap(t *testing.T) {
 	}
 }
 
-// TestBudgetCap is the DoS-bound pin: no sequence of PutBigs can drive total
-// retained memory above bigBudget. It cycles distinct large classes (whose
-// per-class*count product far exceeds the budget) and asserts the global byte
-// ceiling holds — this is the invariant that keeps retained memory a fixed
-// constant independent of connection count.
 func TestBudgetCap(t *testing.T) {
 	resetBigPool()
-	// Walk classes high-to-low, putting bigPerClass of each, well past the budget.
 	for bits := bigMaxBits; bits >= bigMinBits; bits-- {
 		size := 1 << bits
 		for i := 0; i < bigPerClass; i++ {
@@ -118,13 +97,9 @@ func TestBudgetCap(t *testing.T) {
 	if bigRetained > bigBudget {
 		t.Errorf("final retained=%d exceeds budget=%d", bigRetained, bigBudget)
 	}
-	resetBigPool() // release the buffers we pinned
+	resetBigPool()
 }
 
-// TestBigPoolConcurrent is the -race target: many goroutines hammer GetBig/PutBig
-// concurrently (as separate shard loop goroutines would). It asserts no race, no
-// panic, no negative or over-budget retained counter, and that every buffer
-// handed out is at least the requested size.
 func TestBigPoolConcurrent(t *testing.T) {
 	resetBigPool()
 	const goroutines, iters = 16, 200
@@ -133,15 +108,14 @@ func TestBigPoolConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func(g int) {
 			defer wg.Done()
-			// Vary the requested class by goroutine so multiple buckets see traffic.
-			n := MinBig << (g % 3) // 2 / 4 / 8 MiB
+			n := MinBig << (g % 3)
 			for i := 0; i < iters; i++ {
 				p := GetBig(n)
 				if cap(*p) < n {
 					t.Errorf("GetBig(%d) returned cap %d < n", n, cap(*p))
 					return
 				}
-				(*p)[0] = byte(g) // touch it (race detector watches the backing array)
+				(*p)[0] = byte(g)
 				PutBig(p)
 			}
 		}(g)

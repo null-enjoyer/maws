@@ -15,30 +15,10 @@ import (
 	ws "github.com/null-enjoyer/maws"
 )
 
-// TestAutobahnClient is the CLIENT-direction conformance gate: the maws client
-// runtime (ws.Dialer) is the system under test, driven by the SAME §1-10 + §12
-// case catalog as the server gate but with the roles inverted — a raw RFC 6455
-// SERVER peer (acceptPeer) plays each case, sending UNMASKED frames, while the
-// maws client echoes them (masked). The shared read/write state machine means
-// most protocol behaviour is identical to the server gate; this gate proves the
-// client-specific paths end-to-end: the client handshake, outbound masking (data,
-// fragmented, control, compressed), and the client's close handshake against the
-// full malformed-frame catalog.
-//
-// §13 (permessage-deflate parameter NEGOTIATION, 126 cases) is excluded: it
-// fuzzes the OFFER a peer sends, but the maws client emits a single fixed offer
-// (permessage-deflate; server_no_context_takeover; client_no_context_takeover),
-// so there is no client-side offer matrix to drive. The client's handling of the
-// server's RESPONSE is covered by httphead.AcceptDeflateResponse unit tests.
-//
-// Heavy cases (§9 multi-MiB echoes / timing) are skipped under -short.
 func TestAutobahnClient(t *testing.T) {
 	runAutobahnClientCatalog(t, "Go-native, client Dialer")
 }
 
-// runAutobahnClientCatalog runs every non-§13 case against the maws client and
-// prints the per-section summary, mirroring runAutobahnCatalog's accounting so the
-// client direction is held to the same 0-fail bar.
 func runAutobahnClientCatalog(t *testing.T, title string) {
 	var cases []acase
 	excluded13 := 0
@@ -126,10 +106,6 @@ func runAutobahnClientCatalog(t *testing.T, title string) {
 	}
 }
 
-// runClientCase establishes one fresh connection — the maws client (ws.Dialer)
-// dialing a raw fuzzingserver peer — runs the maws client's echo loop as the SUT,
-// drives the case from the peer (server) side, and returns the conformance error
-// (nil on pass). Infrastructure failures fail the subtest via t.Fatalf.
 func runClientCase(t *testing.T, cs acase) (runErr error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -137,7 +113,6 @@ func runClientCase(t *testing.T, cs acase) (runErr error) {
 	}
 	defer ln.Close()
 
-	// Accept + server handshake runs concurrently with the client Dial below.
 	type accepted struct {
 		p   *client
 		err error
@@ -170,8 +145,6 @@ func runClientCase(t *testing.T, cs acase) (runErr error) {
 	}
 	peer := a.p
 
-	// The SUT: run the maws client's echo loop until the peer tears the
-	// connection down (clean close or protocol failure).
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -187,18 +160,11 @@ func runClientCase(t *testing.T, cs acase) (runErr error) {
 		return cs.run(peer)
 	}()
 
-	// Closing the peer's transport unblocks the SUT echo loop (EOF), which then
-	// drains and returns; wait for it so there is no goroutine leak.
 	_ = peer.Close()
 	<-done
 	return runErr
 }
 
-// acceptPeer plays the raw RFC 6455 SERVER side of the handshake over an accepted
-// connection: it reads the maws client's GET, validates it, and replies 101 with
-// the derived Sec-WebSocket-Accept, negotiating permessage-deflate (the no-context-
-// takeover offer the client sends) when compress is set. The returned *client is in
-// fuzzingserver mode (maskSends=false), ready to drive a case from the server side.
 func acceptPeer(nc net.Conn, compress bool) (*client, error) {
 	c := &client{conn: nc, br: bufio.NewReaderSize(nc, 1<<16), maskSends: false}
 	req, err := http.ReadRequest(c.br)
@@ -235,11 +201,6 @@ func acceptPeer(nc net.Conn, compress bool) (*client, error) {
 	return c, nil
 }
 
-// clientEchoLoop runs the maws client as the echo SUT, mirroring the server
-// gate's echoHandler: NextReader -> NextWriter via io.Copy. On a peer close or a
-// protocol failure the loop ends and drains queued bytes so the client's own Close
-// frame is delivered over a clean FIN (the same transport-teardown nicety the
-// server echo handler uses), not raced by an RST.
 func clientEchoLoop(c *ws.Conn) {
 	c.SetReadLimit(64 << 20)
 	for {

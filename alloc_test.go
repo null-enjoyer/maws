@@ -1,14 +1,5 @@
 package ws
 
-// Allocation pins for the steady-state hot paths. These lock in the
-// low-allocation claim: the values below were MEASURED with -benchmem (see
-// bench_test.go) and are asserted here so a regression that re-introduces a
-// per-message allocation fails the test rather than silently degrading.
-//
-// testing.AllocsPerRun runs the closure once to warm up (priming the size-class
-// buffer pool) and then averages the allocation count over many runs, so what
-// these assert is the STEADY-STATE floor, not the cold first call.
-
 import (
 	"io"
 	"testing"
@@ -16,10 +7,6 @@ import (
 	"github.com/null-enjoyer/maws/internal/frame"
 )
 
-// assertAllocs runs f the standard number of times and fails if the averaged
-// allocation count exceeds want. It is "<= want" rather than "== want" because
-// AllocsPerRun returns a float average; a clean run lands exactly on the
-// integer, and only a regression pushes it above.
 func assertAllocs(t *testing.T, name string, want float64, f func()) {
 	t.Helper()
 	got := testing.AllocsPerRun(200, f)
@@ -28,12 +15,6 @@ func assertAllocs(t *testing.T, name string, want float64, f func()) {
 	}
 }
 
-// TestWriteMessageAllocs pins the server write path at ZERO steady-state
-// allocations. WriteMessage frames the whole message through a single
-// power-of-two size-class buffer borrowed from internal/pool and returned with
-// defer pool.Put, so after warm-up no allocation occurs for any size that fits
-// a pooled class (<= 1 MiB). A server never masks, so there is no per-frame
-// key/copy allocation either.
 func TestWriteMessageAllocs(t *testing.T) {
 	for _, size := range []int{64, 1024, 16384, 262144} {
 		c := newWriteConn(false)
@@ -46,13 +27,6 @@ func TestWriteMessageAllocs(t *testing.T) {
 	}
 }
 
-// TestReadPathAllocs pins the streaming read hot path (NextReader + full drain)
-// at ONE steady-state allocation. That single allocation is the per-message
-// *messageReader handle returned by NextReader: it is a deliberate 16-byte
-// escape (c pointer + generation) that makes a retained stale reader read
-// io.EOF instead of aliasing the next message. The heavy reader state
-// (mask cursor, frame remaining, UTF-8 validator) is conn-owned and reused, and
-// the payload is unmasked in place, so the drain itself allocates nothing.
 func TestReadPathAllocs(t *testing.T) {
 	scratch := make([]byte, 32<<10)
 	drain := func(c *Conn) func() {
@@ -79,8 +53,6 @@ func TestReadPathAllocs(t *testing.T) {
 	}
 }
 
-// itoa is a tiny stdlib-free int formatter for sub-test labels (avoids dragging
-// strconv into this file's import set just for names).
 func itoa(n int) string {
 	if n == 0 {
 		return "0"

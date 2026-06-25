@@ -8,15 +8,8 @@ import (
 	"time"
 )
 
-// caseDeadline bounds how long any single case may take. On a healthy run every
-// case finishes in milliseconds; the bound only bites when the server hangs
-// (which is itself a failure) and keeps even the multi-megabyte §9 echoes — fast
-// over loopback — comfortably inside it.
 const caseDeadline = 15 * time.Second
 
-// mustHex decodes a hex string at construction time; the catalog literals are
-// compile-time constants, so a decode error is a programming bug, not a runtime
-// condition.
 func mustHex(s string) []byte {
 	b, err := hex.DecodeString(s)
 	if err != nil {
@@ -25,8 +18,6 @@ func mustHex(s string) []byte {
 	return b
 }
 
-// tile builds an n-byte slice by repeating pattern (the Autobahn payload_len
-// tiling: P*(n/len(P)) + P[:n%len(P)]).
 func tile(pattern []byte, n int) []byte {
 	out := make([]byte, n)
 	for i := range out {
@@ -35,7 +26,6 @@ func tile(pattern []byte, n int) []byte {
 	return out
 }
 
-// repeat builds an n-byte slice of b.
 func repeat(b byte, n int) []byte {
 	out := make([]byte, n)
 	for i := range out {
@@ -44,8 +34,6 @@ func repeat(b byte, n int) []byte {
 	return out
 }
 
-// closeFrame builds a Close frame carrying code (big-endian) followed by reason.
-// A negative code yields an empty payload.
 func closeFrame(code int, reason []byte) rawFrame {
 	if code < 0 {
 		return rawFrame{fin: true, opcode: opClose}
@@ -56,15 +44,10 @@ func closeFrame(code int, reason []byte) rawFrame {
 	return rawFrame{fin: true, opcode: opClose, payload: p}
 }
 
-// dataFrame builds a single complete (FIN) data frame of the given opcode.
 func dataFrame(opcode byte, payload []byte) rawFrame {
 	return rawFrame{fin: true, opcode: opcode, payload: payload}
 }
 
-// fragmentFrames splits payload into WS fragments of fragSize bytes: the first
-// frame carries opcode, the rest are continuations, and the last carries FIN. A
-// fragSize <= 0 produces a single (FIN) frame. An empty payload yields one empty
-// FIN frame.
 func fragmentFrames(opcode byte, payload []byte, fragSize int) []rawFrame {
 	if fragSize <= 0 || fragSize >= len(payload) {
 		return []rawFrame{dataFrame(opcode, payload)}
@@ -85,9 +68,6 @@ func fragmentFrames(opcode byte, payload []byte, fragSize int) []rawFrame {
 	return frames
 }
 
-// reassemble concatenates the data frames of res into one message, returning the
-// message opcode (from the first data frame) and the payload. Control frames
-// (pings/pongs) are ignored.
 func reassemble(frames []recvFrame) (byte, []byte, error) {
 	var typ byte
 	var buf []byte
@@ -105,7 +85,6 @@ func reassemble(frames []recvFrame) (byte, []byte, error) {
 		case opCont:
 			buf = append(buf, f.payload...)
 		case opPing, opPong:
-			// control frame interleaved with the echo: ignored here
 		default:
 			return 0, nil, fmt.Errorf("unexpected echo opcode %#x", f.opcode)
 		}
@@ -116,7 +95,6 @@ func reassemble(frames []recvFrame) (byte, []byte, error) {
 	return typ, buf, nil
 }
 
-// pongs returns the payloads of every pong frame in res, in order.
 func pongPayloads(frames []recvFrame) [][]byte {
 	var out [][]byte
 	for _, f := range frames {
@@ -127,7 +105,6 @@ func pongPayloads(frames []recvFrame) [][]byte {
 	return out
 }
 
-// hasPong reports whether any pong frame appears in res.
 func hasPong(frames []recvFrame) bool {
 	for _, f := range frames {
 		if f.opcode == opPong {
@@ -137,7 +114,6 @@ func hasPong(frames []recvFrame) bool {
 	return false
 }
 
-// contains reports whether v is in s.
 func contains(s []int, v int) bool {
 	for _, x := range s {
 		if x == v {
@@ -147,13 +123,6 @@ func contains(s []int, v int) bool {
 	return false
 }
 
-// fireSend writes the data frames (each chopped at chop) then the optional close
-// frame, in a background goroutine, so the caller can read the echo
-// concurrently. A multi-megabyte message would otherwise deadlock: the client's
-// single blocking write fills the socket buffers while the server echoes back
-// into a buffer the client is not draining. The send result is discarded — a
-// genuine send failure surfaces through the read-side assertions — and the
-// goroutine always exits, so there is no leak.
 func (c *client) fireSend(chop int, frames []rawFrame, closeF *rawFrame) {
 	go func() {
 		if err := c.sendAll(chop, frames...); err != nil {
@@ -165,9 +134,6 @@ func (c *client) fireSend(chop int, frames []rawFrame, closeF *rawFrame) {
 	}()
 }
 
-// expectEcho sends the frames that form one data message (each chopped at chop
-// TCP bytes), then a clean Close(1000), and asserts the server echoed
-// wantType/wantPayload and completed the close handshake with code 1000.
 func expectEcho(c *client, chop int, wantType byte, wantPayload []byte, frames ...rawFrame) error {
 	c.setDeadline(caseDeadline)
 	cf := closeFrame(1000, nil)
@@ -195,9 +161,6 @@ func expectEcho(c *client, chop int, wantType byte, wantPayload []byte, frames .
 	return nil
 }
 
-// expectPongs sends the given frames (chopped at chop), then a clean
-// Close(1000), and asserts the server replied with exactly wantPongs (in order)
-// and closed with code 1000.
 func expectPongs(c *client, chop int, wantPongs [][]byte, frames ...rawFrame) error {
 	c.setDeadline(caseDeadline)
 	cf := closeFrame(1000, nil)
@@ -224,16 +187,9 @@ func expectPongs(c *client, chop int, wantPongs [][]byte, frames ...rawFrame) er
 	return nil
 }
 
-// expectFail sends the given frames (chopped at chop) and asserts the server
-// fails the connection: it must send a Close with a code in codes, or drop the
-// connection (TCP reset/EOF) which the catalog accepts as a fallback. A timeout
-// with neither is a failure. When noPong is set it also asserts the server sent
-// no pong (used by the "+ping after the bad frame" cases).
 func expectFail(c *client, chop int, codes []int, noPong bool, frames ...rawFrame) error {
 	c.setDeadline(caseDeadline)
 	if err := c.sendAll(chop, frames...); err != nil {
-		// A mid-stream send error means the server already failed and reset; that
-		// is an acceptable outcome for these cases. Try to read a close anyway.
 		_ = err
 	}
 	res := c.collect()
@@ -250,14 +206,11 @@ func expectFail(c *client, chop int, codes []int, noPong bool, frames ...rawFram
 		return nil
 	}
 	if res.dropped {
-		return nil // TCP drop without a readable close is acceptable per CASES.md
+		return nil
 	}
 	return fmt.Errorf("no close and no drop")
 }
 
-// expectCleanClose sends the given close-handshake frames and asserts the server
-// completed a clean close with a code in wantCodes. Used by §7 close cases where
-// the client initiates the close.
 func expectCleanClose(c *client, wantCodes []int, frames ...rawFrame) error {
 	c.setDeadline(caseDeadline)
 	if err := c.sendAll(0, frames...); err != nil {
@@ -279,8 +232,6 @@ func expectCleanClose(c *client, wantCodes []int, frames ...rawFrame) error {
 	return nil
 }
 
-// exercise sends the given frames and drains the connection without asserting
-// any particular outcome. Used by INFORMATIONAL cases, which always pass.
 func exercise(c *client, frames ...rawFrame) error {
 	c.setDeadline(caseDeadline)
 	c.fireSend(0, frames, nil)

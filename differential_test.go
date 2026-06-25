@@ -1,24 +1,5 @@
 package ws
 
-// Differential test (audit H6). The library deliberately ships TWO protocol state
-// machines that must make the IDENTICAL framing decisions: a PULL machine the
-// blocking Conn drives (read.go + compress.go) and a PUSH machine the Engine
-// drives (internal/proto). The triple-Autobahn harness exercises both end to end,
-// but a future ONE-SIDED change could pass Autobahn on one runtime while diverging
-// on the other. This test feeds the SAME crafted frame-byte vectors through BOTH
-// machines and asserts they produce the identical observable result:
-//
-//   - the sequence of complete data messages (type + payload),
-//   - the auto-pong replies (a received ping yields exactly one pong; a received
-//     pong is silently ignored on both),
-//   - and the terminal outcome (clean EOF / peer close with code / protocol error
-//     with status code).
-//
-// Interleaved control frames, fragmentation, compression, masking, every protocol
-// violation, the close-frame validation precedence, invalid UTF-8, and the read
-// limit are all in the corpus, so a one-sided divergence in ANY of them flips one
-// of the three comparisons.
-
 import (
 	"bufio"
 	"bytes"
@@ -33,24 +14,17 @@ import (
 	"github.com/null-enjoyer/maws/internal/proto"
 )
 
-// diffReadLimit is the read limit both machines run under, small enough that the
-// "message too big" vector can exceed it while every other payload stays under it
-// (compressed bodies decompress well below it too).
 const diffReadLimit = 4096
 
-// df builds one wire frame with full control over every header bit, so the corpus
-// can include frames the frame codec would refuse to ENCODE (over-long control,
-// non-minimal length, illegal RSV).
 type df struct {
 	fin              bool
 	rsv1, rsv2, rsv3 bool
 	opcode           byte
 	payload          []byte
 	masked           bool
-	lenForm          int // 0 = minimal, 16 = force 2-byte, 64 = force 8-byte
+	lenForm          int
 }
 
-// bytes serializes f, masking the payload in place when masked (client direction).
 func (f df) bytes() []byte {
 	b0 := f.opcode & 0x0f
 	if f.fin {
@@ -104,7 +78,6 @@ func (f df) bytes() []byte {
 	return append(out, body...)
 }
 
-// cat concatenates frame byte slices into one corpus stream.
 func cat(parts ...[]byte) []byte {
 	var out []byte
 	for _, p := range parts {
@@ -113,44 +86,33 @@ func cat(parts ...[]byte) []byte {
 	return out
 }
 
-// diffMsg is one delivered data message (copied out of the per-call buffer).
 type diffMsg struct {
 	mt   MessageType
 	data []byte
 }
 
-// diffTerminal is the normalized terminal outcome both machines are compared on.
 type diffTerminal struct {
-	kind string // "eof", "close", "protoerr", or "other:<err>"
-	code int    // close/protocol-error status code (0 for eof/other)
+	kind string
+	code int
 }
 
-// diffResult is the observable outcome of running one corpus through one machine.
 type diffResult struct {
 	messages []diffMsg
-	pongs    [][]byte // ping payloads auto-ponged, in order
+	pongs    [][]byte
 	terminal diffTerminal
 }
 
-// diffVector is one corpus entry. deflate selects whether permessage-deflate was
-// negotiated (so the parsers accept RSV1 / inflate the body).
 type diffVector struct {
 	name    string
 	deflate bool
 	frames  []byte
 }
 
-// --- in-memory transport for the blocking machine -----------------------------
-
-// diffAddr is a throwaway net.Addr for the in-memory transport.
 type diffAddr struct{}
 
 func (diffAddr) Network() string { return "diff" }
 func (diffAddr) String() string  { return "diff" }
 
-// replayConn is a net.Conn whose Read serves a fixed byte stream then EOFs, and
-// whose Write captures the server's emitted frames (so the test can recover the
-// auto-pong replies). It is single-goroutine (ReadMessage drives reads inline).
 type replayConn struct {
 	rd      *bytes.Reader
 	written bytes.Buffer
@@ -165,8 +127,6 @@ func (c *replayConn) SetDeadline(t time.Time) error      { return nil }
 func (c *replayConn) SetReadDeadline(t time.Time) error  { return nil }
 func (c *replayConn) SetWriteDeadline(t time.Time) error { return nil }
 
-// runBlocking drives the corpus through the blocking Conn read path and records
-// the delivered messages, the auto-pong replies it emitted, and the terminal.
 func runBlocking(corpus []byte, deflate bool) diffResult {
 	tr := &replayConn{rd: bytes.NewReader(append([]byte(nil), corpus...))}
 	c := newConn(tr, bufio.NewReader(tr), true, connOpts{
@@ -186,9 +146,6 @@ func runBlocking(corpus []byte, deflate bool) diffResult {
 	return res
 }
 
-// blockingTerminal normalizes a blocking read error to the comparison terminal.
-// errUnexpectedEOF (the corpus ran out) maps to "eof"; a *closeError carries the
-// peer code; the self-detected sentinels carry their RFC close code.
 func blockingTerminal(err error) diffTerminal {
 	var ce *closeError
 	switch {
@@ -210,9 +167,6 @@ func blockingTerminal(err error) diffTerminal {
 	return diffTerminal{kind: "other:" + err.Error()}
 }
 
-// recSink records the push parser's events for comparison: each complete message
-// (copied), and each received ping (the driver would auto-pong it; a received
-// pong is ignored, matching the blocking machine's silent ignore).
 type recSink struct {
 	messages []diffMsg
 	pings    [][]byte
@@ -234,22 +188,17 @@ func (s *recSink) Control(op proto.Opcode, data []byte) error {
 	return nil
 }
 
-// runProto drives the corpus through the push parser in a single Parse call and
-// records the same observable outcome.
 func runProto(corpus []byte, deflate bool) diffResult {
 	p := proto.NewParser(proto.Config{IsServer: true, Deflate: deflate, ReadLimit: diffReadLimit})
 	sink := &recSink{}
 	_, err := p.Parse(append([]byte(nil), corpus...), sink)
 	return diffResult{
 		messages: sink.messages,
-		pongs:    sink.pings, // each received ping ⟹ one pong reply
+		pongs:    sink.pings,
 		terminal: protoTerminal(err),
 	}
 }
 
-// protoTerminal normalizes a Parse result to the comparison terminal. A nil error
-// (the whole corpus was consumed with no close/violation) is "eof", matching the
-// blocking machine running out of bytes.
 func protoTerminal(err error) diffTerminal {
 	if err == nil {
 		return diffTerminal{kind: "eof"}
@@ -265,8 +214,6 @@ func protoTerminal(err error) diffTerminal {
 	return diffTerminal{kind: "other:" + err.Error()}
 }
 
-// extractServerPongs parses the server's emitted (unmasked) frames and returns the
-// payloads of every pong it sent — i.e. the pings it auto-replied to, in order.
 func extractServerPongs(b []byte) [][]byte {
 	var pongs [][]byte
 	for len(b) >= 2 {
@@ -290,8 +237,6 @@ func extractServerPongs(b []byte) [][]byte {
 	return pongs
 }
 
-// deflateBody compresses src with the no-context-takeover codec the connection
-// uses, returning an RFC 7692 §7.2.1 message body (sync-flush tail stripped).
 func deflateBody(t *testing.T, src []byte) []byte {
 	t.Helper()
 	comp, err := pmd.PoolFor(nil).Compress(nil, src, defaultCompressionLevel)
@@ -301,9 +246,6 @@ func deflateBody(t *testing.T, src []byte) []byte {
 	return append([]byte(nil), comp...)
 }
 
-// TestDifferentialPullVsPush feeds each corpus vector through the blocking pull
-// machine (read.go/compress.go) and the push parser (internal/proto) and asserts
-// they agree on messages, auto-pong replies, and the terminal outcome.
 func TestDifferentialPullVsPush(t *testing.T) {
 	const (
 		opCont   = byte(frame.OpContinuation)
@@ -320,7 +262,6 @@ func TestDifferentialPullVsPush(t *testing.T) {
 	half := len(compFrag) / 2
 
 	vectors := []diffVector{
-		// --- valid data ---
 		{"text-hello", false, df{fin: true, opcode: opText, masked: true, payload: []byte("hello")}.bytes()},
 		{"binary", false, df{fin: true, opcode: opBinary, masked: true, payload: []byte{0x00, 0x01, 0x02, 0xff}}.bytes()},
 		{"text-empty", false, df{fin: true, opcode: opText, masked: true, payload: nil}.bytes()},
@@ -338,7 +279,6 @@ func TestDifferentialPullVsPush(t *testing.T) {
 			df{fin: true, opcode: opBinary, masked: true, payload: []byte("second")}.bytes(),
 		)},
 
-		// --- interleaved control ---
 		{"ping-then-text", false, cat(
 			df{fin: true, opcode: opPing, masked: true, payload: []byte("hi")}.bytes(),
 			df{fin: true, opcode: opText, masked: true, payload: []byte("data")}.bytes(),
@@ -353,12 +293,10 @@ func TestDifferentialPullVsPush(t *testing.T) {
 			df{fin: true, opcode: opText, masked: true, payload: []byte("data")}.bytes(),
 		)},
 
-		// --- clean close ---
 		{"close-normal", false, df{fin: true, opcode: opClose, masked: true, payload: closePayload(StatusNormalClosure, "bye")}.bytes()},
 		{"close-empty", false, df{fin: true, opcode: opClose, masked: true, payload: nil}.bytes()},
 		{"close-going-away", false, df{fin: true, opcode: opClose, masked: true, payload: closePayload(StatusGoingAway, "")}.bytes()},
 
-		// --- protocol violations -> close code ---
 		{"rsv2-set", false, df{fin: true, rsv2: true, opcode: opText, masked: true, payload: []byte("x")}.bytes()},
 		{"rsv3-set", false, df{fin: true, rsv3: true, opcode: opText, masked: true, payload: []byte("x")}.bytes()},
 		{"reserved-opcode", false, df{fin: true, opcode: 0x03, masked: true, payload: []byte("x")}.bytes()},
@@ -373,19 +311,15 @@ func TestDifferentialPullVsPush(t *testing.T) {
 		{"non-minimal-length", false, df{fin: true, opcode: opText, masked: true, payload: []byte("hi"), lenForm: 16}.bytes()},
 		{"rsv1-without-negotiation", false, df{fin: true, rsv1: true, opcode: opText, masked: true, payload: []byte("x")}.bytes()},
 
-		// --- invalid UTF-8 ---
 		{"invalid-utf8", false, df{fin: true, opcode: opText, masked: true, payload: []byte{0xff, 0xfe}}.bytes()},
 		{"truncated-utf8", false, df{fin: true, opcode: opText, masked: true, payload: []byte{0xc3}}.bytes()},
 
-		// --- close-frame validation precedence ---
 		{"close-bad-code", false, df{fin: true, opcode: opClose, masked: true, payload: closePayload(StatusCode(999), "x")}.bytes()},
 		{"close-bad-reason-utf8", false, df{fin: true, opcode: opClose, masked: true, payload: append(closePayload(StatusNormalClosure, ""), 0xff)}.bytes()},
 		{"close-1-byte", false, df{fin: true, opcode: opClose, masked: true, payload: []byte{0x03}}.bytes()},
 
-		// --- read limit ---
 		{"read-limit", false, df{fin: true, opcode: opBinary, masked: true, payload: makePayload(diffReadLimit + 1)}.bytes()},
 
-		// --- permessage-deflate ---
 		{"compressed-text", true, df{fin: true, rsv1: true, opcode: opText, masked: true, payload: compText}.bytes()},
 		{"compressed-binary", true, df{fin: true, rsv1: true, opcode: opBinary, masked: true, payload: compBin}.bytes()},
 		{"compressed-frag", true, cat(
@@ -404,8 +338,6 @@ func TestDifferentialPullVsPush(t *testing.T) {
 	}
 }
 
-// compareDiff fails the test if the pull and push machines disagree on any of the
-// three observables.
 func compareDiff(t *testing.T, pull, push diffResult) {
 	t.Helper()
 	if pull.terminal != push.terminal {
