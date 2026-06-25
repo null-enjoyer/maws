@@ -1,16 +1,10 @@
 package frame
 
-// Tests for the RFC 6455 §5.3 masking primitive. All symbols here are
-// prefixed mask/Mask to stay disjoint from the header-codec tests.
-
 import (
 	"bytes"
 	"testing"
 )
 
-// maskRef is the byte-at-a-time reference implementation of RFC 6455 §5.3:
-// octet i of the payload is XORed with octet (pos+i) mod 4 of the key. It is
-// the oracle Mask is verified against.
 func maskRef(key [4]byte, pos int, b []byte) int {
 	pos &= 3
 	for i := range b {
@@ -21,22 +15,18 @@ func maskRef(key [4]byte, pos int, b []byte) int {
 }
 
 var maskTestKeys = [...][4]byte{
-	{0x00, 0x00, 0x00, 0x00}, // degenerate: masking is the identity
+	{0x00, 0x00, 0x00, 0x00},
 	{0x01, 0x02, 0x03, 0x04},
 	{0xff, 0x00, 0xaa, 0x55},
-	{0x37, 0xfa, 0x21, 0x3d}, // RFC 6455 §5.7 example key
+	{0x37, 0xfa, 0x21, 0x3d},
 }
 
-// maskFill deterministically fills b with case-dependent non-trivial data.
 func maskFill(b []byte, seed int) {
 	for i := range b {
 		b[i] = byte(i*131 + seed*89 + 7)
 	}
 }
 
-// TestMaskRFC6455Example verifies the worked single-frame masked text example
-// from RFC 6455 §5.7: "Hello" masked with key 37 fa 21 3d yields
-// 7f 9f 4d 51 58. This anchors Mask to the spec independently of maskRef.
 func TestMaskRFC6455Example(t *testing.T) {
 	key := [4]byte{0x37, 0xfa, 0x21, 0x3d}
 	b := []byte("Hello")
@@ -45,21 +35,15 @@ func TestMaskRFC6455Example(t *testing.T) {
 	if !bytes.Equal(b, want) {
 		t.Errorf("Mask(%x, 0, \"Hello\") = %x, want %x", key, b, want)
 	}
-	if pos != 1 { // 5 bytes consumed: (0+5)&3 == 1
+	if pos != 1 {
 		t.Errorf("returned pos = %d, want 1", pos)
 	}
-	// The transform is its own inverse: unmasking restores the plaintext.
 	Mask(key, 0, b)
 	if !bytes.Equal(b, []byte("Hello")) {
 		t.Errorf("Mask twice = %q, want %q", b, "Hello")
 	}
 }
 
-// TestMaskMatchesReference is the property test from the acceptance
-// criteria: Mask equals the byte-wise reference for all lengths 0–70 ×
-// all slice start offsets 0–7 within a larger backing array × all pos
-// values 0–3, across several keys. Comparing the FULL backing arrays also
-// proves Mask never writes outside the subslice it was given.
 func TestMaskMatchesReference(t *testing.T) {
 	const maxLen, maxOff = 70, 7
 	got := make([]byte, maxOff+maxLen)
@@ -88,10 +72,6 @@ func TestMaskMatchesReference(t *testing.T) {
 	}
 }
 
-// TestMaskContinuation verifies split-read/write threading: masking a
-// 67-byte buffer in two chunks at EVERY split position, threading the
-// returned pos into the second call, equals masking it whole — for every
-// starting pos.
 func TestMaskContinuation(t *testing.T) {
 	const n = 67
 	orig := make([]byte, n)
@@ -117,9 +97,6 @@ func TestMaskContinuation(t *testing.T) {
 	}
 }
 
-// TestMaskPosNormalization verifies the documented contract that the key
-// offset is taken as pos&3, so any prior returned offset — or any larger
-// int — selects the same key phase as its low two bits.
 func TestMaskPosNormalization(t *testing.T) {
 	key := [4]byte{0x01, 0x02, 0x03, 0x04}
 	for _, pos := range []int{4, 5, 7, 1003} {
@@ -139,9 +116,6 @@ func TestMaskPosNormalization(t *testing.T) {
 	}
 }
 
-// TestMaskZeroAllocs asserts the acceptance criterion that Mask performs
-// zero heap allocations per call, on both the word path and the
-// byte-wise-only (short buffer) path.
 func TestMaskZeroAllocs(t *testing.T) {
 	key := [4]byte{0x37, 0xfa, 0x21, 0x3d}
 	for _, size := range []int{0, 7, 13, 125, 64 * 1024} {

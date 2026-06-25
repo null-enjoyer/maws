@@ -14,10 +14,6 @@ import (
 	"github.com/null-enjoyer/maws/internal/pool"
 )
 
-// --- wire encoder (a raw client, masked by default) --------------------------
-
-// wireFrame describes one frame to serialize with full control over every header
-// bit, so the tests can build frames the frame codec would refuse to encode.
 type wireFrame struct {
 	fin     bool
 	rsv1    bool
@@ -26,10 +22,9 @@ type wireFrame struct {
 	opcode  byte
 	payload []byte
 	masked  bool
-	lenForm int // 0 = minimal, 16 = force 2-byte length, 64 = force 8-byte length
+	lenForm int
 }
 
-// encode serializes f to wire bytes, masking the payload in place when masked.
 func (f wireFrame) encode() []byte {
 	b0 := f.opcode & 0x0f
 	if f.fin {
@@ -87,7 +82,6 @@ func (f wireFrame) encode() []byte {
 	return out
 }
 
-// mc builds a masked client frame (the common case: the parser is a server).
 func mc(fin bool, opcode byte, payload []byte) wireFrame {
 	return wireFrame{fin: fin, opcode: opcode, payload: payload, masked: true}
 }
@@ -117,8 +111,6 @@ func cat(parts ...[]byte) []byte {
 	return out
 }
 
-// deflateBody compresses src into an RFC 7692 §7.2.1 permessage-deflate body (no
-// context takeover, sync-flush tail stripped), matching what a client sends.
 func deflateBody(src []byte) []byte {
 	var buf bytes.Buffer
 	fw, _ := flate.NewWriter(&buf, flate.DefaultCompression)
@@ -133,10 +125,8 @@ func deflateBody(src []byte) []byte {
 	return out
 }
 
-// --- recording sink + chunked driver -----------------------------------------
-
 type event struct {
-	kind string // "msg" | "ctl"
+	kind string
 	typ  MessageType
 	op   Opcode
 	data []byte
@@ -144,7 +134,7 @@ type event struct {
 
 type recSink struct {
 	events  []event
-	failOn  int // return an error from the (failOn-1)th callback (0 = never)
+	failOn  int
 	calls   int
 	failErr error
 }
@@ -171,21 +161,17 @@ func (s *recSink) Control(op Opcode, data []byte) error {
 	return nil
 }
 
-// outcome is the observable result of driving the parser over a byte stream: the
-// ordered sink events plus the terminal error classified into a comparable form.
 type outcome struct {
 	events    []event
-	protoErr  Status // non-zero if Parse returned a *ProtocolError
-	closeCode Status // non-zero if Parse returned a *CloseError
-	otherErr  error  // any other error (e.g. a sink error)
+	protoErr  Status
+	closeCode Status
+	otherErr  error
 }
 
 func (o outcome) String() string {
 	return fmt.Sprintf("events=%v protoErr=%d closeCode=%d otherErr=%v", o.events, o.protoErr, o.closeCode, o.otherErr)
 }
 
-// drive feeds stream to a fresh Parser split into the given chunks, returning the
-// outcome. The stream is copied first because the parser unmasks in place.
 func drive(cfg Config, stream []byte, chunks func([]byte) [][]byte) outcome {
 	buf := append([]byte(nil), stream...)
 	p := NewParser(cfg)
@@ -211,8 +197,6 @@ func drive(cfg Config, stream []byte, chunks func([]byte) [][]byte) outcome {
 	return o
 }
 
-// chunkers is the set of split strategies every case is run through; the parser
-// must produce identical outcomes for all of them (the partial-frame property).
 var chunkers = map[string]func([]byte) [][]byte{
 	"whole": func(b []byte) [][]byte { return [][]byte{b} },
 	"byte": func(b []byte) [][]byte {
@@ -285,8 +269,6 @@ func outcomesEqual(a, b outcome) bool {
 		errors.Is(a.otherErr, b.otherErr) && eventsEqual(a.events, b.events)
 }
 
-// runCase drives the stream through every chunker and asserts the outcome is the
-// same as the whole-stream outcome AND matches want.
 func runCase(t *testing.T, cfg Config, stream []byte, want outcome) {
 	t.Helper()
 	base := drive(cfg, stream, chunkers["whole"])
@@ -305,8 +287,6 @@ func msgEv(typ MessageType, data []byte) event { return event{kind: "msg", typ: 
 func ctlEv(op Opcode, data []byte) event       { return event{kind: "ctl", op: op, data: data} }
 
 var srv = Config{IsServer: true, ReadLimit: 16 << 20}
-
-// --- happy-path cases --------------------------------------------------------
 
 func TestTextEcho(t *testing.T) {
 	p := []byte("Hello, world!")
@@ -334,7 +314,7 @@ func TestEmptyMessages(t *testing.T) {
 	)
 	runCase(t, srv, stream, outcome{
 		events:    []event{msgEv(Text, []byte{}), msgEv(Binary, []byte{})},
-		closeCode: 1005, // empty close payload = no status
+		closeCode: 1005,
 	})
 }
 
@@ -388,7 +368,6 @@ func TestCloseWithCodeAndReason(t *testing.T) {
 	if got.closeCode != 1001 {
 		t.Fatalf("closeCode = %d, want 1001", got.closeCode)
 	}
-	// reason is carried on the CloseError; verify via a direct parse.
 	p := NewParser(srv)
 	_, err := p.Parse(append([]byte(nil), stream...), &recSink{})
 	var ce *CloseError
@@ -406,8 +385,6 @@ func TestNoStatusCloseEchoEmpty(t *testing.T) {
 		t.Fatalf("EchoPayload for 1005 = %x, want nil", ce.EchoPayload())
 	}
 }
-
-// --- protocol violations -> the correct Status -------------------------------
 
 func TestProtocolViolations(t *testing.T) {
 	hello := []byte("Hello, world!")
@@ -440,20 +417,16 @@ func TestProtocolViolations(t *testing.T) {
 	}
 }
 
-// TestUTF8FailFastFragmented verifies an invalid code point split across
-// continuation fragments fails with 1007 regardless of chunking (the fail-fast
-// property, Autobahn §6.4).
 func TestUTF8FailFastFragmented(t *testing.T) {
 	stream := cat(
 		mc(false, opText, mustHex("cebae1bdb9cf83cebcceb5")).encode(),
-		mc(false, opCont, mustHex("f4908080")).encode(), // U+10FFFF+1, invalid
+		mc(false, opCont, mustHex("f4908080")).encode(),
 		mc(true, opCont, mustHex("656469746564")).encode(),
 	)
 	runCase(t, srv, stream, outcome{protoErr: 1007})
 }
 
 func TestValidUTF8Boundary(t *testing.T) {
-	// κόσμε split mid-code-point across fragments stays valid.
 	full := mustHex("cebae1bdb9cf83cebcceb5")
 	stream := cat(
 		mc(false, opText, full[:3]).encode(),
@@ -466,8 +439,6 @@ func TestValidUTF8Boundary(t *testing.T) {
 		closeCode: 1000,
 	})
 }
-
-// --- close validation precedence ---------------------------------------------
 
 func TestCloseValidCodes(t *testing.T) {
 	for _, code := range []int{1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 3000, 3999, 4000, 4999} {
@@ -482,8 +453,6 @@ func TestCloseInvalidCodes(t *testing.T) {
 		runCase(t, srv, stream, outcome{protoErr: 1002})
 	}
 }
-
-// --- compression (RSV1) ------------------------------------------------------
 
 var srvZip = Config{IsServer: true, Deflate: true, ReadLimit: 16 << 20}
 
@@ -515,9 +484,6 @@ func TestCompressedBinaryFragmented(t *testing.T) {
 	})
 }
 
-// incompressibleBytes returns n high-entropy bytes (a deterministic LCG) that
-// deflate barely shrinks, so the compressed body is ~n — used to size the
-// compressed accumulation buffer above/below the retention bound.
 func incompressibleBytes(n int) []byte {
 	b := make([]byte, n)
 	x := uint32(0x12345678)
@@ -528,14 +494,7 @@ func incompressibleBytes(n int) []byte {
 	return b
 }
 
-// TestCompressedBufferRetentionBounded pins the idle-memory bound for the
-// permessage-deflate accumulation buffer (compBuf): an incompressible message
-// whose compressed body lands in (peakBufThreshold, compressedPeakBufThreshold]
-// is RETAINED across messages (the realloc-free throughput fix), but one whose
-// compressed body exceeds the bound is RELEASED so an idle connection that once
-// received a large compressed message cannot pin peak memory.
 func TestCompressedBufferRetentionBounded(t *testing.T) {
-	// (a) compressed body in (64 KiB, 128 KiB] => retained (not released to nil).
 	compMid := deflateBody(incompressibleBytes(100 << 10))
 	if len(compMid) <= peakBufThreshold || len(compMid) > compressedPeakBufThreshold {
 		t.Fatalf("setup: compressed body %d not in (%d, %d]", len(compMid), peakBufThreshold, compressedPeakBufThreshold)
@@ -548,7 +507,6 @@ func TestCompressedBufferRetentionBounded(t *testing.T) {
 		t.Fatalf("compBuf cap=%d after mid-size compressed body, want RETAINED in (%d, %d]", got, peakBufThreshold, compressedPeakBufThreshold)
 	}
 
-	// (b) compressed body > 128 KiB => released (cap winds back under the bound).
 	compBig := deflateBody(incompressibleBytes(200 << 10))
 	if len(compBig) <= compressedPeakBufThreshold {
 		t.Fatalf("setup: compressed body %d not > %d", len(compBig), compressedPeakBufThreshold)
@@ -563,7 +521,6 @@ func TestCompressedBufferRetentionBounded(t *testing.T) {
 }
 
 func TestCompressedInvalidUTF8(t *testing.T) {
-	// Compressed text whose DECOMPRESSED bytes are invalid UTF-8 -> 1007.
 	bad := mustHex("cebae1bdb9cf83cebcceb5eda080656469746564")
 	comp := deflateBody(bad)
 	stream := wireFrame{fin: true, opcode: opText, payload: comp, masked: true, rsv1: true}.encode()
@@ -576,7 +533,6 @@ func TestCompressedCorruptStream(t *testing.T) {
 }
 
 func TestRSV1OnContinuation(t *testing.T) {
-	// RSV1 is legal only on the first data frame; on a continuation -> 1002.
 	stream := cat(
 		wireFrame{fin: false, opcode: opText, payload: deflateBody([]byte("hi")), masked: true, rsv1: true}.encode(),
 		wireFrame{fin: true, opcode: opCont, payload: []byte("x"), masked: true, rsv1: true}.encode(),
@@ -585,12 +541,9 @@ func TestRSV1OnContinuation(t *testing.T) {
 }
 
 func TestRSV1WithoutNegotiation(t *testing.T) {
-	// Compression NOT negotiated: RSV1 on a data frame -> 1002.
 	stream := wireFrame{fin: true, opcode: opText, payload: []byte("hi"), masked: true, rsv1: true}.encode()
 	runCase(t, srv, stream, outcome{protoErr: 1002})
 }
-
-// --- read limit --------------------------------------------------------------
 
 func TestReadLimit(t *testing.T) {
 	cfg := Config{IsServer: true, ReadLimit: 100}
@@ -599,7 +552,6 @@ func TestReadLimit(t *testing.T) {
 }
 
 func TestReadLimitFragmentedSum(t *testing.T) {
-	// Two 60-byte fragments exceed a 100-byte limit on the second frame.
 	cfg := Config{IsServer: true, ReadLimit: 100}
 	stream := cat(
 		mc(false, opBinary, bytes.Repeat([]byte{0x41}, 60)).encode(),
@@ -608,11 +560,6 @@ func TestReadLimitFragmentedSum(t *testing.T) {
 	runCase(t, cfg, stream, outcome{protoErr: 1009})
 }
 
-// --- aliasing contract -------------------------------------------------------
-
-// TestSingleFrameAliasesInput verifies that an uncompressed single-frame message
-// is delivered by aliasing the (unmasked-in-place) input slice, while a
-// multi-frame message is delivered from a copy.
 func TestSingleFrameAliasesInput(t *testing.T) {
 	body := []byte("alias me")
 	stream := mc(true, opBinary, body).encode()
@@ -628,15 +575,12 @@ func TestSingleFrameAliasesInput(t *testing.T) {
 	if _, err := p.Parse(in, sink); err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	// The delivered payload must point INTO the input buffer (zero copy).
 	payloadStart := &in[len(in)-len(body)]
 	if gotPtr != payloadStart {
 		t.Fatalf("single-frame message did not alias input (got %p want %p)", gotPtr, payloadStart)
 	}
 }
 
-// TestMultiFrameUsesReassembly verifies a fragmented message is NOT aliased to
-// the input (it is reassembled into the parser buffer).
 func TestMultiFrameUsesReassembly(t *testing.T) {
 	stream := cat(
 		mc(false, opBinary, []byte("aa")).encode(),
@@ -679,8 +623,6 @@ func (s sinkFunc) Control(o Opcode, d []byte) error {
 	return nil
 }
 
-// --- sink error propagation --------------------------------------------------
-
 func TestSinkErrorPropagates(t *testing.T) {
 	stream := mc(true, opText, []byte("hi")).encode()
 	p := NewParser(srv)
@@ -690,8 +632,6 @@ func TestSinkErrorPropagates(t *testing.T) {
 		t.Fatalf("err = %v, want errSinkBoom", err)
 	}
 }
-
-// --- multi-message stream over one parser ------------------------------------
 
 func TestMultipleMessagesOneStream(t *testing.T) {
 	stream := cat(
@@ -713,10 +653,8 @@ func TestMultipleMessagesOneStream(t *testing.T) {
 	})
 }
 
-// --- large single frame split across many calls ------------------------------
-
 func TestLargeFramePartialPayload(t *testing.T) {
-	body := bytes.Repeat([]byte("0123456789abcdef"), 4096) // 64 KiB
+	body := bytes.Repeat([]byte("0123456789abcdef"), 4096)
 	stream := cat(mc(true, opBinary, body).encode(), mc(true, opClose, closePayload(1000, nil)).encode())
 	runCase(t, srv, stream, outcome{
 		events:    []event{msgEv(Binary, body)},
@@ -724,8 +662,6 @@ func TestLargeFramePartialPayload(t *testing.T) {
 	})
 }
 
-// closePayload builds a close-frame payload (2-byte code + reason); a negative
-// code yields an empty payload.
 func closePayload(code int, reason []byte) []byte {
 	if code < 0 {
 		return nil
@@ -736,19 +672,6 @@ func closePayload(code int, reason []byte) []byte {
 	return p
 }
 
-// --- mid-pool inflated deferral / reuse (Slice 2) ----------------------------
-//
-// These tests pin the ordering hazard: `inflated` is delivered to sink.Message
-// AFTER endMessage, so the pooled buffer it aliases must be DETACHED before
-// delivery and returned (pool.PutMid) only AFTER the callback returns — never
-// recycled mid-delivery (a use-after-return into the shared free-list) and never
-// double-Put. The cap-identity invariant (A5) decides whether the delivered `out`
-// is still the pooled buffer (no Decompress grow) or a fresh-make (hint too small,
-// grown path). Both paths are covered.
-
-// randPayload returns n deterministic pseudo-random (incompressible) bytes, so the
-// deflate body is a STORED block slightly larger than n and the decompressed output
-// lands exactly on its 128 KiB / 256 KiB size class.
 func randPayload(n int) []byte {
 	r := rand.NewChaCha8([32]byte{1, 2, 3, 4, 5, 6, 7, 8})
 	b := make([]byte, n)
@@ -758,22 +681,16 @@ func randPayload(n int) []byte {
 	return b
 }
 
-// compressedFrame builds a single masked RSV1 permessage-deflate binary frame
-// carrying the deflated body of payload (what a client sends to the server parser).
 func compressedFrame(payload []byte) []byte {
 	return wireFrame{fin: true, rsv1: true, opcode: opBinary, payload: deflateBody(payload), masked: true}.encode()
 }
 
-// deferralSink retains and snapshots the delivered out, asserts its bytes, and —
-// when probeLen>0 — probes the mid pool DURING delivery to prove the in-flight
-// pooled buffer has been detached (a GetMid here must never hand back the buffer
-// currently being delivered).
 type deferralSink struct {
 	t        *testing.T
 	want     []byte
-	backing  *byte  // &out[0] recorded during Message
-	snapshot []byte // copy of out taken during Message
-	probeLen int    // if >0, GetMid(probeLen) inside Message and assert != backing
+	backing  *byte
+	snapshot []byte
+	probeLen int
 }
 
 func (s *deferralSink) Message(_ MessageType, out []byte) error {
@@ -793,17 +710,12 @@ func (s *deferralSink) Message(_ MessageType, out []byte) error {
 }
 func (s *deferralSink) Control(Opcode, []byte) error { return nil }
 
-// TestDeflateInflatedDeferredRecycle covers the NO-GROW path: the pooled inflated
-// buffer fills its class exactly (cap(out)==cap(*ref)), so `out` IS the pooled
-// buffer. It must survive delivery and be returned to the pool exactly once after.
 func TestDeflateInflatedDeferredRecycle(t *testing.T) {
-	const size = 128 << 10 // == MinMid; the 128 KiB body lands exactly on its class
+	const size = 128 << 10
 	payload := randPayload(size)
 	frame := compressedFrame(payload)
 	p := NewParser(Config{IsServer: true, Deflate: true})
 
-	// Warm up: two deliveries prime inflatedHint and leave a warm 128 KiB buffer in
-	// the pool so the measured delivery takes the pooled (no-grow) path.
 	warm := &deferralSink{t: t, want: payload}
 	for i := 0; i < 2; i++ {
 		if _, err := p.Parse(append([]byte(nil), frame...), warm); err != nil {
@@ -818,13 +730,10 @@ func TestDeflateInflatedDeferredRecycle(t *testing.T) {
 	if !bytes.Equal(meas.snapshot, payload) {
 		t.Errorf("snapshot taken during delivery does not match payload (bytes corrupted)")
 	}
-	// The buffer popped at Decompress and Put back after delivery is the LIFO top:
-	// recovering the SAME backing proves real pooling (Put happened, no leak).
 	got := pool.GetMid(size)
 	if &(*got)[0] != meas.backing {
 		t.Errorf("delivered inflated buffer was not returned to the pool (no reuse / leaked)")
 	}
-	// No double-Put: the same backing must not appear a second time in the bucket.
 	got2 := pool.GetMid(size)
 	if &(*got2)[0] == meas.backing {
 		t.Errorf("inflated buffer double-Put: same backing handed out twice")
@@ -833,27 +742,19 @@ func TestDeflateInflatedDeferredRecycle(t *testing.T) {
 	pool.PutMid(got2)
 }
 
-// TestDeflateInflatedGrownPath covers the GROWN path: inflatedHint is primed one
-// class too small, so GetMid returns an undersized buffer, Decompress reallocates,
-// and `out` is a fresh-make distinct from the abandoned pooled ref. The abandoned
-// ref must be Put exactly once (before delivery, safe — its bytes were copied into
-// out) and the fresh `out` must NEVER be pooled (endMessage drops it).
 func TestDeflateInflatedGrownPath(t *testing.T) {
 	const (
-		smallSize = 128 << 10 // primes inflatedHint to the 128 KiB class
-		bigSize   = 256 << 10 // decompresses to 256 KiB -> forces a Decompress grow
+		smallSize = 128 << 10
+		bigSize   = 256 << 10
 	)
 	small := randPayload(smallSize)
 	big := randPayload(bigSize)
 	p := NewParser(Config{IsServer: true, Deflate: true})
 
-	// Deliver the small message first so inflatedHint == 131072 (128 KiB class).
 	if _, err := p.Parse(compressedFrame(small), &deferralSink{t: t, want: small}); err != nil {
 		t.Fatalf("prime parse: %v", err)
 	}
 
-	// Deliver the big message: GetMid(131072) hands back a 128 KiB buffer, Decompress
-	// grows past it, out becomes a fresh 256 KiB make; the 128 KiB ref is abandoned.
 	meas := &deferralSink{t: t, want: big}
 	if _, err := p.Parse(compressedFrame(big), meas); err != nil {
 		t.Fatalf("grown parse: %v", err)
@@ -861,8 +762,6 @@ func TestDeflateInflatedGrownPath(t *testing.T) {
 	if !bytes.Equal(meas.snapshot, big) {
 		t.Errorf("grown-path delivered bytes do not match the 256 KiB payload")
 	}
-	// The fresh grown `out` must not have been pooled: a GetMid of its class must not
-	// return its backing (would indicate an erroneous PutMid of the grown buffer).
 	g1 := pool.GetMid(bigSize)
 	g2 := pool.GetMid(bigSize)
 	if &(*g1)[0] == meas.backing || &(*g2)[0] == meas.backing {
@@ -872,40 +771,26 @@ func TestDeflateInflatedGrownPath(t *testing.T) {
 	pool.PutMid(g2)
 }
 
-// deflateHeader crafts a masked single-frame data-frame header (FIN set) declaring
-// a compressed (rsv1) body of the given length, WITHOUT a body — so a test can
-// feed a header that declares more than the server will accept and observe the
-// reject-before-allocate path without materializing the declared bytes.
 func deflateHeader(rsv1 bool, length uint64) []byte {
-	b0 := byte(0x80 | opBinary) // FIN + binary opcode
+	b0 := byte(0x80 | opBinary)
 	if rsv1 {
-		b0 |= 0x40 // RSV1 (permessage-deflate)
+		b0 |= 0x40
 	}
-	out := []byte{b0, 0x80 | 127} // masked, 8-byte extended length
+	out := []byte{b0, 0x80 | 127}
 	var ext [8]byte
 	binary.BigEndian.PutUint64(ext[:], length)
 	out = append(out, ext[:]...)
-	out = append(out, 0x37, 0xfa, 0x21, 0x3d) // mask key
+	out = append(out, 0x37, 0xfa, 0x21, 0x3d)
 	return out
 }
 
-// TestDeflateCompBufRespectsReadLimit locks in the F1 ReadLimit gate on the
-// compressed-presize GetMid in beginFrame: a header declaring a length the server
-// would REJECT (h.Length > ReadLimit) must not check out a pooled mid buffer
-// (reject-before-allocate restored, no compRef leak), while a header within the
-// limit pools normally. ReadLimit sits in [MinMid, MaxMid) so both the gate term
-// and the pooling term are live.
 func TestDeflateCompBufRespectsReadLimit(t *testing.T) {
-	const readLimit = 256 << 10 // 256 KiB, in [MinMid=128 KiB, MaxMid=2 MiB)
+	const readLimit = 256 << 10
 	cfg := Config{IsServer: true, Deflate: true, ReadLimit: readLimit}
 
-	// (a) Reject case: declare h.Length in (ReadLimit, MaxMid] = 1 MiB. Prime the
-	// pool's 1 MiB class so that, IF the gate were broken and GetMid(1 MiB) ran, the
-	// retained counter would drop by exactly one class — a precise "GetMid was not
-	// called" probe that does not depend on the pool being empty.
-	const declared = 1 << 20 // 1 MiB, > readLimit but <= MaxMid
+	const declared = 1 << 20
 	prime := pool.GetMid(declared)
-	pool.PutMid(prime) // now one 1 MiB buffer is cached; retained == 1 MiB for that class
+	pool.PutMid(prime)
 	before := pool.MidRetainedBytes()
 
 	p := NewParser(cfg)
@@ -921,10 +806,6 @@ func TestDeflateCompBufRespectsReadLimit(t *testing.T) {
 		t.Errorf("reject case: midRetained changed %d -> %d — GetMid was called for a rejected length", before, after)
 	}
 
-	// (b) Positive case: h.Length <= ReadLimit must pool normally. Use an
-	// incompressible ~200 KiB body (compressed length stays under 256 KiB, above
-	// MinMid). Feed header + all-but-last body byte so the message stalls with the
-	// pooled compBuf still checked out and observable.
 	body := deflateBody(incompressibleBytes(200 << 10))
 	if len(body) < pool.MinMid || len(body) > readLimit {
 		t.Fatalf("setup: compressed body %d not in [MinMid=%d, ReadLimit=%d]", len(body), pool.MinMid, readLimit)
@@ -942,15 +823,9 @@ func TestDeflateCompBufRespectsReadLimit(t *testing.T) {
 	}
 }
 
-// TestDeflateStalledMidBodyBoundedPin exercises the F1 in-flight pinning path the
-// old idle probe never reached: N connections each receive a >=128 KiB compressed
-// header plus only a PARTIAL body, so the message never completes and each holds
-// its pooled compBuf in flight. The pin per connection must be bounded by
-// min(ReadLimit, MaxMid), and the aggregate by min(ReadLimit, MaxMid)*N — i.e. the
-// declared, operator-controllable maximum, never more.
 func TestDeflateStalledMidBodyBoundedPin(t *testing.T) {
 	const (
-		readLimit = 256 << 10 // 256 KiB; min(ReadLimit, MaxMid) == 256 KiB
+		readLimit = 256 << 10
 		N         = 100
 	)
 	cfg := Config{IsServer: true, Deflate: true, ReadLimit: readLimit}
@@ -958,12 +833,12 @@ func TestDeflateStalledMidBodyBoundedPin(t *testing.T) {
 	if pool.MaxMid < bound {
 		bound = pool.MaxMid
 	}
-	body := deflateBody(incompressibleBytes(200 << 10)) // ~200 KiB compressed, class 256 KiB
+	body := deflateBody(incompressibleBytes(200 << 10))
 	if len(body) < pool.MinMid || len(body) > readLimit {
 		t.Fatalf("setup: compressed body %d not in [MinMid=%d, ReadLimit=%d]", len(body), pool.MinMid, readLimit)
 	}
 	frame := wireFrame{fin: true, rsv1: true, opcode: opBinary, payload: body, masked: true}.encode()
-	partial := frame[:len(frame)-1] // header + all-but-last body byte: never completes
+	partial := frame[:len(frame)-1]
 
 	parsers := make([]*Parser, N)
 	var total int
@@ -988,32 +863,11 @@ func TestDeflateStalledMidBodyBoundedPin(t *testing.T) {
 	runtime.KeepAlive(parsers)
 }
 
-// --- fragmented-compressed compBuf pre-size (compHint) -----------------------
-//
-// Real clients fragment a compressed message into many small frames (gorilla's
-// ~4 KB write buffer turns a 128 KiB body into ~33 frames), so every message's
-// FIRST frame carries FIN=0 and the OLD pre-size gate (h.FIN) never fired —
-// compBuf rode the per-message append ramp (512B→~128 KiB, ~10 reallocs). Phase
-// 3 sources the pre-size from a per-conn compHint (the prior same-size message's
-// realized compressed length) so a fragmented message pre-sizes compBuf in ONE
-// pooled GetMid. These tests pin: (1) the ramp is gone (alloc parity with the
-// single-frame path), (2) the stale-SMALL hint grow path stays correct and
-// leak-free, (3) the won <=64 KiB band stays OFF the pool.
-
-// discardSink delivers nothing downstream and allocates nothing, so an
-// AllocsPerRun closure measures only the parser/codec/pool cost (recSink would
-// add a per-message copy that masks the buffer-pool floor).
 type discardSink struct{}
 
 func (discardSink) Message(MessageType, []byte) error { return nil }
 func (discardSink) Control(Opcode, []byte) error      { return nil }
 
-// fragmentedCompressed splits an already-deflated body into nFrags masked frames
-// — the first FIN=0 RSV1 binary frame, the rest FIN=0 continuations, the last
-// FIN=1 — mirroring a client whose write buffer fragments one compressed message.
-// permessage-deflate reconstructs the stream by concatenating frame payloads, so
-// splitting at arbitrary byte boundaries is valid and is exactly what the parser
-// reassembles into compBuf.
 func fragmentedCompressed(comp []byte, nFrags int) []byte {
 	if nFrags < 1 {
 		nFrags = 1
@@ -1042,13 +896,6 @@ func fragmentedCompressed(comp []byte, nFrags int) []byte {
 	return out
 }
 
-// TestDeflateFragmentedCompBufAllocs is the TEST-FIDELITY fix: the single-FIN-frame
-// alloc tests could not see the compBuf append ramp because the FIN-gated pre-size
-// hid it. Here a 128 KiB body is fed as ~33 FIN=0 frames + a FIN=1 frame (a
-// fragmenting client). The fragmented path must pay the SAME pooled
-// floor as the single-frame path; pre-Phase-3 it paid that floor PLUS ~10 compBuf
-// reallocs. The assertion is RELATIVE (parity with the single-frame baseline) so it
-// does not hinge on the codec's absolute alloc floor — only on the ramp being gone.
 func TestDeflateFragmentedCompBufAllocs(t *testing.T) {
 	if raceEnabled {
 		t.Skip("AllocsPerRun is unreliable under -race; the alloc gate runs without -race")
@@ -1057,15 +904,12 @@ func TestDeflateFragmentedCompBufAllocs(t *testing.T) {
 	payload := randPayload(size)
 	comp := deflateBody(payload)
 	single := wireFrame{fin: true, rsv1: true, opcode: opBinary, payload: comp, masked: true}.encode()
-	frag := fragmentedCompressed(comp, 33) // ~4 KB/frame, like gorilla's write buffer
+	frag := fragmentedCompressed(comp, 33)
 	sink := discardSink{}
 
-	// The compressed path copies each frame's payload into compBuf BEFORE unmasking,
-	// so the input stream is never mutated and can be reused across iterations without
-	// a per-iteration copy that would pollute the alloc count.
 	measure := func(stream []byte) float64 {
 		p := NewParser(Config{IsServer: true, Deflate: true})
-		for i := 0; i < 3; i++ { // prime compHint + inflatedHint and leave warm pooled buffers
+		for i := 0; i < 3; i++ {
 			if _, err := p.Parse(stream, sink); err != nil {
 				t.Fatalf("warmup: %v", err)
 			}
@@ -1084,17 +928,10 @@ func TestDeflateFragmentedCompBufAllocs(t *testing.T) {
 	}
 }
 
-// TestDeflateFragmentedStaleSmallCompHint exercises the documented stale-SMALL
-// hazard: when the prior message was SMALLER than the current one, the fragmented
-// first frame pre-sizes compBuf from a too-small compHint, so append grows compBuf
-// past the pooled buffer's cap to a NEW backing while compRef still points at the
-// original. The unconditional PutMid(compRef) must return the ORIGINAL (now
-// unreferenced) buffer and the grown backing must drop to GC — the message must
-// still decompress correctly and the pool must not be corrupted.
 func TestDeflateFragmentedStaleSmallCompHint(t *testing.T) {
 	cfg := Config{IsServer: true, Deflate: true, ReadLimit: 16 << 20}
-	smallPayload := randPayload(130 << 10) // ~130 KiB compressed -> pools (>= MinMid), compHint small
-	bigPayload := randPayload(600 << 10)   // ~600 KiB compressed -> exceeds the stale-small pooled cap
+	smallPayload := randPayload(130 << 10)
+	bigPayload := randPayload(600 << 10)
 	smallComp := deflateBody(smallPayload)
 	bigComp := deflateBody(bigPayload)
 	if len(smallComp) < pool.MinMid {
@@ -1105,7 +942,6 @@ func TestDeflateFragmentedStaleSmallCompHint(t *testing.T) {
 	}
 	p := NewParser(cfg)
 
-	// 1) Small fragmented message primes compHint to the SMALL realized length.
 	s1 := &recSink{}
 	if _, err := p.Parse(fragmentedCompressed(smallComp, 16), s1); err != nil {
 		t.Fatalf("small parse: %v", err)
@@ -1117,8 +953,6 @@ func TestDeflateFragmentedStaleSmallCompHint(t *testing.T) {
 		t.Fatalf("compHint = %d after small message, want %d", p.compHint, len(smallComp))
 	}
 
-	// 2) Big fragmented message: its first (FIN=0) frame pre-sizes compBuf from the
-	// stale-SMALL compHint, so append grows it past the pooled cap to a new backing.
 	s2 := &recSink{}
 	if _, err := p.Parse(fragmentedCompressed(bigComp, 64), s2); err != nil {
 		t.Fatalf("big parse (stale-small hint): %v", err)
@@ -1130,9 +964,6 @@ func TestDeflateFragmentedStaleSmallCompHint(t *testing.T) {
 		t.Fatalf("compHint = %d after big message, want self-correct to %d", p.compHint, len(bigComp))
 	}
 
-	// 3) Pool integrity: the ORIGINAL pooled buffer (not the grown backing) was
-	// returned, and compHint self-corrected, so a repeat big message (now warm-sized)
-	// still delivers correctly.
 	s3 := &recSink{}
 	if _, err := p.Parse(fragmentedCompressed(bigComp, 64), s3); err != nil {
 		t.Fatalf("repeat big parse: %v", err)
@@ -1142,21 +973,16 @@ func TestDeflateFragmentedStaleSmallCompHint(t *testing.T) {
 	}
 }
 
-// TestDeflateFragmentedWonBandStaysOffPool proves the won <=64 KiB band is
-// unchanged: a 64 KiB incompressible body's compressed length is < MinMid, so in
-// steady state compHint stays < MinMid and the fragmented first frame's pre-size
-// gate (size >= MinMid) is false — compBuf never leaves the zero-pool per-conn
-// append path (compRef stays nil even while a message is in flight).
 func TestDeflateFragmentedWonBandStaysOffPool(t *testing.T) {
 	cfg := Config{IsServer: true, Deflate: true, ReadLimit: 16 << 20}
-	payload := randPayload(64 << 10) // 64 KiB incompressible -> compressed ~64 KiB < MinMid
+	payload := randPayload(64 << 10)
 	comp := deflateBody(payload)
 	if len(comp) >= pool.MinMid {
 		t.Fatalf("setup: 64 KiB compressed body %d >= MinMid %d (would pool)", len(comp), pool.MinMid)
 	}
 	stream := fragmentedCompressed(comp, 16)
 	p := NewParser(cfg)
-	for i := 0; i < 3; i++ { // converge compHint to the realized length
+	for i := 0; i < 3; i++ {
 		s := &recSink{}
 		if _, err := p.Parse(append([]byte(nil), stream...), s); err != nil {
 			t.Fatalf("warmup %d: %v", i, err)
@@ -1168,8 +994,6 @@ func TestDeflateFragmentedWonBandStaysOffPool(t *testing.T) {
 	if p.compHint >= pool.MinMid {
 		t.Fatalf("small-message compHint %d >= MinMid %d: steady state would force the pool", p.compHint, pool.MinMid)
 	}
-	// STALL mid-message (drop the last payload byte) so the in-flight compBuf is
-	// observable: with compHint < MinMid the gate is false, so compRef must be nil.
 	partial := stream[:len(stream)-1]
 	s := &recSink{}
 	if _, err := p.Parse(append([]byte(nil), partial...), s); err != nil {

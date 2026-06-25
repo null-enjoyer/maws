@@ -9,12 +9,8 @@ import (
 	ws "github.com/null-enjoyer/maws"
 )
 
-// compile-time guard: Factory satisfies the ws.FlateFactory seam exactly as the
-// Upgrader/Dialer/EngineOptions FlateFactory field requires.
 var _ ws.FlateFactory = Factory{}
 
-// deflate runs payload through a Factory FlateWriter and returns the raw,
-// sync-flush-terminated DEFLATE stream (the engine's wire output).
 func deflate(t *testing.T, payload []byte, level int) []byte {
 	t.Helper()
 	w, err := Factory{}.NewFlateWriter(level)
@@ -35,9 +31,6 @@ func deflate(t *testing.T, payload []byte, level int) []byte {
 	return buf.Bytes()
 }
 
-// inflateAll drains an io.Reader fed a sync-flush-terminated stream; the trailing
-// non-final block surfaces as ErrUnexpectedEOF after the full payload, which is
-// the expected terminal condition (RFC 7692 §7.2.1).
 func inflateAll(t *testing.T, r io.Reader) []byte {
 	t.Helper()
 	got, err := io.ReadAll(r)
@@ -47,8 +40,6 @@ func inflateAll(t *testing.T, r io.Reader) []byte {
 	return got
 }
 
-// TestFactoryRoundTrip compresses then decompresses through the klauspost engine
-// and recovers the byte-identical payload across sizes and levels.
 func TestFactoryRoundTrip(t *testing.T) {
 	cases := [][]byte{
 		{},
@@ -72,10 +63,6 @@ func TestFactoryRoundTrip(t *testing.T) {
 	}
 }
 
-// TestFactoryWireCompatibleWithStdlib proves the klauspost engine emits a
-// wire-compatible RFC 1951 stream: output produced by the klauspost writer
-// inflates correctly through stdlib compress/flate (so a peer using any conformant
-// inflater — including maws's stdlib default — decodes it).
 func TestFactoryWireCompatibleWithStdlib(t *testing.T) {
 	payload := bytes.Repeat([]byte("cross-engine wire compatibility "), 1000)
 	stream := deflate(t, payload, stdflate.DefaultCompression)
@@ -86,15 +73,12 @@ func TestFactoryWireCompatibleWithStdlib(t *testing.T) {
 	}
 }
 
-// TestNewFlateWriterRejectsInvalidLevel mirrors the seam's level-error contract.
 func TestNewFlateWriterRejectsInvalidLevel(t *testing.T) {
 	if _, err := (Factory{}).NewFlateWriter(99); err == nil {
 		t.Fatal("NewFlateWriter(99) returned nil error for an invalid level")
 	}
 }
 
-// incompressible returns n deterministic pseudo-random bytes so deflate emits
-// STORED blocks (an incompressible corpus that still must round-trip exactly).
 func incompressible(n int) []byte {
 	b := make([]byte, n)
 	x := uint64(0x9e3779b97f4a7c15)
