@@ -38,7 +38,7 @@ go test -short -run TestAutobahn ./internal/conformance/autobahn/
 ```
 
 It starts an in-process `httptest.Server` whose handler upgrades with
-`ws.Upgrader{OriginPatterns: ["*"]}` and runs the reference streaming echo loop
+`maws.Upgrader{OriginPatterns: ["*"]}` and runs the reference streaming echo loop
 (`NextReader` → `NextWriter` via `io.Copy`, then `wtr.Close`) with
 `SetReadLimit(64<<20)` — i.e. exactly `examples/echo`. A raw RFC 6455 client
 (no use of `internal/frame` for sending, so it can emit malformed frames)

@@ -11,46 +11,46 @@ import (
 	"syscall"
 	"time"
 
-	ws "github.com/null-enjoyer/maws"
+	"github.com/null-enjoyer/maws"
 )
 
 type chatRoom struct {
 	mu    sync.Mutex
-	conns map[*ws.Conn]struct{}
+	conns map[*maws.Conn]struct{}
 }
 
-func (r *chatRoom) HandleOpen(c *ws.Conn) {
+func (r *chatRoom) HandleOpen(c *maws.Conn) {
 	r.mu.Lock()
 	r.conns[c] = struct{}{}
 	r.mu.Unlock()
 	log.Printf("[+] %s  (total: %d)", c.NetConn().RemoteAddr(), r.count())
 }
 
-func (r *chatRoom) Handle(c *ws.Conn, typ ws.MessageType, data []byte) error {
+func (r *chatRoom) Handle(c *maws.Conn, typ maws.MessageType, data []byte) error {
 	msg := make([]byte, len(data))
 	copy(msg, data)
 
 	r.mu.Lock()
-	peers := make([]*ws.Conn, 0, len(r.conns))
+	peers := make([]*maws.Conn, 0, len(r.conns))
 	for conn := range r.conns {
 		peers = append(peers, conn)
 	}
 	r.mu.Unlock()
 
 	for _, peer := range peers {
-		go func(p *ws.Conn) {
+		go func(p *maws.Conn) {
 			_ = p.WriteMessage(typ, msg)
 		}(peer)
 	}
 	return nil
 }
 
-func (r *chatRoom) HandleClose(c *ws.Conn, err error) {
+func (r *chatRoom) HandleClose(c *maws.Conn, err error) {
 	r.mu.Lock()
 	delete(r.conns, c)
 	r.mu.Unlock()
 
-	if code := ws.CloseStatus(err); code != ws.StatusNoClose {
+	if code := maws.CloseStatus(err); code != maws.StatusNoClose {
 		log.Printf("[-] %s  close %d  (total: %d)", c.NetConn().RemoteAddr(), code, r.count())
 		return
 	}
@@ -64,10 +64,10 @@ func (r *chatRoom) count() int {
 }
 
 func main() {
-	room := &chatRoom{conns: make(map[*ws.Conn]struct{})}
+	room := &chatRoom{conns: make(map[*maws.Conn]struct{})}
 
-	eng, err := ws.NewEngine(room, ws.EngineOptions{
-		Upgrader: ws.Upgrader{
+	eng, err := maws.NewEngine(room, maws.EngineOptions{
+		Upgrader: maws.Upgrader{
 			OriginPatterns: []string{"*"},
 			Compression:    true,
 		},

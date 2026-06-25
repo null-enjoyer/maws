@@ -10,21 +10,21 @@ import (
 	"syscall"
 	"time"
 
-	ws "github.com/null-enjoyer/maws"
+	"github.com/null-enjoyer/maws"
 )
 
 type echoHandler struct{}
 
-func (echoHandler) HandleOpen(c *ws.Conn) {
+func (echoHandler) HandleOpen(c *maws.Conn) {
 	log.Printf("open: %s", c.NetConn().RemoteAddr())
 }
 
-func (echoHandler) Handle(c *ws.Conn, typ ws.MessageType, data []byte) error {
+func (echoHandler) Handle(c *maws.Conn, typ maws.MessageType, data []byte) error {
 	return c.WriteMessage(typ, data)
 }
 
-func (echoHandler) HandleClose(c *ws.Conn, err error) {
-	if code := ws.CloseStatus(err); code != ws.StatusNoClose {
+func (echoHandler) HandleClose(c *maws.Conn, err error) {
+	if code := maws.CloseStatus(err); code != maws.StatusNoClose {
 		log.Printf("close: %s peer-close %d", c.NetConn().RemoteAddr(), code)
 		return
 	}
@@ -32,8 +32,8 @@ func (echoHandler) HandleClose(c *ws.Conn, err error) {
 }
 
 func main() {
-	eng, err := ws.NewEngine(echoHandler{}, ws.EngineOptions{
-		Upgrader: ws.Upgrader{
+	eng, err := maws.NewEngine(echoHandler{}, maws.EngineOptions{
+		Upgrader: maws.Upgrader{
 			OriginPatterns: []string{"*"},
 			Compression:    true,
 		},

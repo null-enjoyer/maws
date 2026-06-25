@@ -5,7 +5,7 @@
 [![Go Report Card](https://goreportcard.com/badge/github.com/null-enjoyer/maws)](https://goreportcard.com/report/github.com/null-enjoyer/maws)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-**Faster-than-light WebSocket for Go** — a fast, low-allocation RFC 6455 / RFC 7692
+**A high-performance WebSocket library for Go** — a fast, low-allocation RFC 6455 / RFC 7692
 WebSocket library with two **server** runtimes and a **client**, over one protocol core:
 
 - a **blocking `Conn`** server (goroutine-per-connection) — the easy default,
@@ -20,7 +20,7 @@ library has **zero third-party dependencies** (stdlib + `internal/` only); the o
 compression engine is a separate opt-in module.
 
 ```go
-import ws "github.com/null-enjoyer/maws"
+import "github.com/null-enjoyer/maws"
 ```
 
 API docs: [pkg.go.dev/github.com/null-enjoyer/maws](https://pkg.go.dev/github.com/null-enjoyer/maws).
@@ -32,7 +32,7 @@ API docs: [pkg.go.dev/github.com/null-enjoyer/maws](https://pkg.go.dev/github.co
 
 maws is the **performance-first** WebSocket library — it owns its API (no gorilla-compat
 baggage) and ships an epoll event loop the goroutine-per-conn model can't match at scale. Need a
-drop-in anyway? The optional [`compat/*`](#drop-in-migration-compat) packages present the
+drop-in anyway? The optional [`mawscompat/*`](#drop-in-migration-mawscompat) packages present the
 gorilla, coder, and gws APIs on top of maws, so the core keeps its lean API while a migration
 stays close to a single import swap.
 
@@ -50,7 +50,7 @@ goroutine-per-connection runtime with the identical handler contract.
 ### Blocking server (the default)
 
 ```go
-var up = ws.Upgrader{} // same-origin by default; set OriginPatterns / Compression as needed
+var up = maws.Upgrader{} // same-origin by default; set OriginPatterns / Compression as needed
 
 func handler(w http.ResponseWriter, r *http.Request) {
 	c, err := up.Upgrade(w, r)
@@ -61,7 +61,7 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	for {
 		typ, msg, err := c.ReadMessage()
 		if err != nil {
-			return // peer closed (ws.CloseStatus(err)) or a transport error
+			return // peer closed (maws.CloseStatus(err)) or a transport error
 		}
 		if err := c.WriteMessage(typ, msg); err != nil {
 			return
@@ -87,12 +87,12 @@ type echo struct{}
 // Handle runs on a shared event-loop goroutine: it MUST NOT block, and `data`
 // is valid only until it returns (copy to retain). WriteMessage copies, so echo
 // is safe as-is.
-func (echo) Handle(c *ws.Conn, typ ws.MessageType, data []byte) error {
+func (echo) Handle(c *maws.Conn, typ maws.MessageType, data []byte) error {
 	return c.WriteMessage(typ, data)
 }
 
 func main() {
-	eng, _ := ws.NewEngine(echo{}, ws.EngineOptions{})
+	eng, _ := maws.NewEngine(echo{}, maws.EngineOptions{})
 	http.Handle("/ws", eng.Handler()) // upgrades, then the loop drives I/O
 	http.ListenAndServe(":8080", nil)
 }
@@ -101,14 +101,14 @@ func main() {
 ### Client (Dialer)
 
 ```go
-c, resp, err := ws.Dial(context.Background(), "wss://echo.example.com/ws")
+c, resp, err := maws.Dial(context.Background(), "wss://echo.example.com/ws")
 if err != nil {
-	// errors.Is(err, ws.ErrBadHandshake) on a non-101; resp is returned for inspection.
+	// errors.Is(err, maws.ErrBadHandshake) on a non-101; resp is returned for inspection.
 	log.Fatal(err)
 }
 defer c.CloseNow()
 
-c.WriteMessage(ws.Text, []byte("hello"))
+c.WriteMessage(maws.Text, []byte("hello"))
 typ, msg, err := c.ReadMessage()
 ```
 
@@ -117,16 +117,16 @@ outbound frames per RFC 6455. For TLS config, subprotocols, compression, a custo
 headers, or a handshake timeout, use a `Dialer`:
 
 ```go
-d := &ws.Dialer{Subprotocols: []string{"chat"}, Compression: true, HandshakeTimeout: 10 * time.Second}
+d := &maws.Dialer{Subprotocols: []string{"chat"}, Compression: true, HandshakeTimeout: 10 * time.Second}
 c, _, err := d.Dial(ctx, "wss://host/ws")
 ```
 
 `Dialer.DialConn(ctx, nc, url)` runs the handshake over a `net.Conn` you already established (e.g. a
 proxied or pre-TLS-wrapped connection).
 
-## Drop-in migration (`compat`)
+## Drop-in migration (`mawscompat`)
 
-Already using gorilla, coder, or gws? The `compat/*` packages present each library's public API —
+Already using gorilla, coder, or gws? The `mawscompat/*` packages present each library's public API —
 backed entirely by maws, **importing no third-party WebSocket dependency**. For the common
 surface they are **near drop-in / source-compatible**: many apps migrate by changing a single
 import, but some APIs differ or need small edits (see the divergences below). Both server and client
@@ -134,15 +134,15 @@ sides are covered.
 
 | from | change the import to | divergences |
 |------|----------------------|-------------|
-| `github.com/gorilla/websocket` | `github.com/null-enjoyer/maws/compat/gorilla` | [`gorilla/doc.go`](compat/gorilla/doc.go) |
-| `github.com/coder/websocket` | `github.com/null-enjoyer/maws/compat/coder` | [`coder/doc.go`](compat/coder/doc.go) |
-| `github.com/lxzan/gws` | `github.com/null-enjoyer/maws/compat/gws` | [`gws/doc.go`](compat/gws/doc.go) |
+| `github.com/gorilla/websocket` | `github.com/null-enjoyer/maws/mawscompat/gorilla` | [`gorilla/doc.go`](mawscompat/gorilla/doc.go) |
+| `github.com/coder/websocket` | `github.com/null-enjoyer/maws/mawscompat/coder` | [`coder/doc.go`](mawscompat/coder/doc.go) |
+| `github.com/lxzan/gws` | `github.com/null-enjoyer/maws/mawscompat/gws` | [`gws/doc.go`](mawscompat/gws/doc.go) |
 
 ```go
 // before
 import gorilla "github.com/gorilla/websocket"
 // after — same Upgrader / Dialer / Conn calls, maws underneath
-import gorilla "github.com/null-enjoyer/maws/compat/gorilla"
+import gorilla "github.com/null-enjoyer/maws/mawscompat/gorilla"
 ```
 
 The shims cover the common server + client surface (upgrade/dial, read/write, JSON helpers, close
@@ -196,7 +196,7 @@ non-empty text/binary messages, and enforces a zip-bomb cap on the *decompressed
 
 ### Pluggable compression engine
 
-`package ws` exposes the deflate seam as exported type aliases — `FlateFactory`, `FlateWriter`,
+`package maws` exposes the deflate seam as exported type aliases — `FlateFactory`, `FlateWriter`,
 `FlateReader` — and both `Upgrader` and `Dialer` carry a `FlateFactory` field. A **nil
 `FlateFactory` selects the default: stdlib `compress/flate`**, which keeps the core
 dependency-free. The `Engine` inherits the factory from its embedded `Upgrader`.
@@ -207,9 +207,9 @@ add the separate `compress/klauspost` module and supply its factory:
 ```go
 import "github.com/null-enjoyer/maws/compress/klauspost"
 
-up := ws.Upgrader{Compression: true, FlateFactory: klauspost.Factory{}}
+up := maws.Upgrader{Compression: true, FlateFactory: klauspost.Factory{}}
 // same field on the client:
-d := &ws.Dialer{Compression: true, FlateFactory: klauspost.Factory{}}
+d := &maws.Dialer{Compression: true, FlateFactory: klauspost.Factory{}}
 ```
 
 The wire output is identical RFC 1951 deflate either way — only the encoder implementation (and its

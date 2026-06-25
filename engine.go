@@ -1,4 +1,4 @@
-package ws
+package maws
 
 type Handler interface {
 	Handle(c *Conn, typ MessageType, data []byte) error

@@ -4,24 +4,24 @@ import (
 	"net/http/httptest"
 	"strings"
 
-	ws "github.com/null-enjoyer/maws"
+	"github.com/null-enjoyer/maws"
 )
 
 type engineEchoServer struct {
 	srv  *httptest.Server
-	eng  *ws.Engine
+	eng  *maws.Engine
 	addr string
 }
 
 type engineEcho struct{}
 
-func (engineEcho) Handle(c *ws.Conn, typ ws.MessageType, data []byte) error {
+func (engineEcho) Handle(c *maws.Conn, typ maws.MessageType, data []byte) error {
 	return c.WriteMessage(typ, data)
 }
 
 func newEngineEchoServer() *engineEchoServer {
-	eng, err := ws.NewEngine(engineEcho{}, ws.EngineOptions{
-		Upgrader: ws.Upgrader{
+	eng, err := maws.NewEngine(engineEcho{}, maws.EngineOptions{
+		Upgrader: maws.Upgrader{
 			OriginPatterns: []string{"*"},
 			Compression:    true,
 			MaxMessageSize: 64 << 20,

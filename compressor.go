@@ -1,4 +1,4 @@
-package ws
+package maws
 
 import "github.com/null-enjoyer/maws/internal/pmd"
 

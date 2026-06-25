@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	ws "github.com/null-enjoyer/maws"
+	"github.com/null-enjoyer/maws"
 )
 
 func TestAutobahnClient(t *testing.T) {
@@ -128,7 +128,7 @@ func runClientCase(t *testing.T, cs acase) (runErr error) {
 		accCh <- accepted{p: p, err: err}
 	}()
 
-	d := &ws.Dialer{
+	d := &maws.Dialer{
 		MaxMessageSize:   64 << 20,
 		Compression:      cs.dialOffer != "",
 		HandshakeTimeout: 5 * time.Second,
@@ -201,7 +201,7 @@ func acceptPeer(nc net.Conn, compress bool) (*client, error) {
 	return c, nil
 }
 
-func clientEchoLoop(c *ws.Conn) {
+func clientEchoLoop(c *maws.Conn) {
 	c.SetReadLimit(64 << 20)
 	for {
 		typ, rdr, err := c.NextReader()

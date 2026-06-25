@@ -1,6 +1,6 @@
 //go:build linux
 
-package ws
+package maws
 
 import (
 	"bufio"

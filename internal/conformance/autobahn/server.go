@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	ws "github.com/null-enjoyer/maws"
+	"github.com/null-enjoyer/maws"
 )
 
 type echoServer struct {
@@ -24,7 +24,7 @@ func newEchoServer() *echoServer {
 func (e *echoServer) Close() { e.srv.Close() }
 
 func echoHandler(w http.ResponseWriter, r *http.Request) {
-	u := &ws.Upgrader{OriginPatterns: []string{"*"}, Compression: true}
+	u := &maws.Upgrader{OriginPatterns: []string{"*"}, Compression: true}
 	c, err := u.Upgrade(w, r)
 	if err != nil {
 		return
