@@ -6,10 +6,10 @@ import (
 	"io"
 	"testing"
 
-	ws "github.com/null-enjoyer/maws"
+	"github.com/null-enjoyer/maws"
 )
 
-var _ ws.FlateFactory = Factory{}
+var _ maws.FlateFactory = Factory{}
 
 func deflate(t *testing.T, payload []byte, level int) []byte {
 	t.Helper()

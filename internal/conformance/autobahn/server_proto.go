@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	ws "github.com/null-enjoyer/maws"
+	"github.com/null-enjoyer/maws"
 	"github.com/null-enjoyer/maws/internal/frame"
 	"github.com/null-enjoyer/maws/internal/httphead"
 	"github.com/null-enjoyer/maws/internal/pmd"
@@ -32,7 +32,7 @@ func (e *protoEchoServer) Close() { e.srv.Close() }
 const protoReadLimit = 64 << 20
 
 func protoEchoHandler(w http.ResponseWriter, r *http.Request) {
-	u := &ws.Upgrader{OriginPatterns: []string{"*"}, Compression: true}
+	u := &maws.Upgrader{OriginPatterns: []string{"*"}, Compression: true}
 	c, err := u.Upgrade(w, r)
 	if err != nil {
 		return

@@ -11,11 +11,11 @@ import (
 	"syscall"
 	"time"
 
-	ws "github.com/null-enjoyer/maws"
+	"github.com/null-enjoyer/maws"
 )
 
 func echo(w http.ResponseWriter, r *http.Request) {
-	u := &ws.Upgrader{
+	u := &maws.Upgrader{
 		OriginPatterns: []string{"*"},
 
 		Compression: true,

@@ -4,22 +4,22 @@ import (
 	"io"
 
 	kpflate "github.com/klauspost/compress/flate"
-	ws "github.com/null-enjoyer/maws"
+	"github.com/null-enjoyer/maws"
 )
 
 type Factory struct{}
 
-var _ ws.FlateFactory = Factory{}
+var _ maws.FlateFactory = Factory{}
 
-func (Factory) NewFlateWriter(level int) (ws.FlateWriter, error) {
+func (Factory) NewFlateWriter(level int) (maws.FlateWriter, error) {
 	return kpflate.NewWriter(io.Discard, level)
 }
 
-func (Factory) NewFlateReader() ws.FlateReader {
+func (Factory) NewFlateReader() maws.FlateReader {
 	fr := kpflate.NewReader(nil)
-	r, ok := fr.(ws.FlateReader)
+	r, ok := fr.(maws.FlateReader)
 	if !ok {
-		panic("klauspost: flate.NewReader did not return a ws.FlateReader (no dictionary-aware Reset)")
+		panic("klauspost: flate.NewReader did not return a maws.FlateReader (no dictionary-aware Reset)")
 	}
 	return r
 }

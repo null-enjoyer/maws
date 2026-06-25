@@ -1,4 +1,4 @@
-package ws_test
+package maws_test
 
 import (
 	"context"
@@ -7,20 +7,20 @@ import (
 	"net/http"
 	"time"
 
-	ws "github.com/null-enjoyer/maws"
+	"github.com/null-enjoyer/maws"
 )
 
 func ExampleDial() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	conn, _, err := ws.Dial(ctx, "ws://localhost:8080/echo")
+	conn, _, err := maws.Dial(ctx, "ws://localhost:8080/echo")
 	if err != nil {
 		log.Fatalf("dial: %v", err)
 	}
 	defer conn.CloseNow()
 
-	if err := conn.WriteMessage(ws.Text, []byte("hello")); err != nil {
+	if err := conn.WriteMessage(maws.Text, []byte("hello")); err != nil {
 		log.Fatal(err)
 	}
 	_, data, err := conn.ReadMessage()
@@ -31,7 +31,7 @@ func ExampleDial() {
 }
 
 func ExampleUpgrader() {
-	var upgrader ws.Upgrader
+	var upgrader maws.Upgrader
 
 	http.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r)
@@ -55,7 +55,7 @@ func ExampleUpgrader() {
 }
 
 func ExampleConn_ReadMessage() {
-	conn, _, err := ws.Dial(context.Background(), "ws://localhost:8080/echo")
+	conn, _, err := maws.Dial(context.Background(), "ws://localhost:8080/echo")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func ExampleConn_ReadMessage() {
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
-			if ws.CloseStatus(err) == ws.StatusNormalClosure {
+			if maws.CloseStatus(err) == maws.StatusNormalClosure {
 				return
 			}
 			log.Fatal(err)
@@ -75,13 +75,13 @@ func ExampleConn_ReadMessage() {
 
 type echoHandler struct{}
 
-func (echoHandler) Handle(c *ws.Conn, typ ws.MessageType, data []byte) error {
+func (echoHandler) Handle(c *maws.Conn, typ maws.MessageType, data []byte) error {
 	return c.WriteMessage(typ, data)
 }
 
 func ExampleNewEngine() {
-	engine, err := ws.NewEngine(echoHandler{}, ws.EngineOptions{
-		Upgrader: ws.Upgrader{Compression: true},
+	engine, err := maws.NewEngine(echoHandler{}, maws.EngineOptions{
+		Upgrader: maws.Upgrader{Compression: true},
 	})
 	if err != nil {
 		log.Fatal(err)
