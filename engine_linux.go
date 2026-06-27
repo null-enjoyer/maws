@@ -360,14 +360,12 @@ func (s *shard) runTasks() {
 // defaultSpinBudget is the SpinBudget used when EngineOptions leaves it unset.
 const defaultSpinBudget = 128
 
-// Tunables for the read-coalescing loop in onReadable. They bound how long a
-// single connection may keep reading before the loop moves on, preventing one
-// busy connection from starving the rest of the shard.
+// Tunables for the read-drain loop in onReadable. They bound how long a single
+// connection may keep reading available data before the loop moves on,
+// preventing one busy connection from starving the rest of the shard.
 const (
-	coalesceSpinBudget  = 256       // max EAGAIN spin-pauses while mid-message
-	coalesceReadBudget  = 1024      // max successful reads per onReadable call
-	coalescePauseCycles = 512       // procyield cycles per spin-pause
-	coalesceMaxNanos    = 1_000_000 // wall-clock cap per onReadable call (1ms)
+	coalesceReadBudget = 1024      // max successful reads per onReadable call
+	coalesceMaxNanos   = 1_000_000 // wall-clock cap per onReadable call (1ms)
 )
 
 // loop is the shard's event-loop goroutine. It waits for epoll readiness, runs
@@ -476,32 +474,21 @@ func (s *shard) handleReady(r epoll.Ready) {
 // spin count and a wall-clock deadline so one connection cannot monopolize the
 // shard. Runs on the shard loop.
 func (s *shard) onReadable(ec *engineConn) {
-	pauses, reads := 0, 0
+	reads := 0
 	var deadline int64
 	for {
 		n, err := syscall.Read(ec.fd, s.readBuf)
 		if err != nil {
 			switch err {
 			case syscall.EAGAIN:
-				// Socket buffer is empty. If we are between messages (or
-				// lingering after a close), the edge is fully drained: stop.
-				if ec.lingering || !ec.parser.InMessage() {
-					return
-				}
-				// Mid-message: spin briefly for the rest, but respect the
-				// spin and time budgets so we don't starve other conns.
-				if pauses >= coalesceSpinBudget {
-					return
-				}
-				if deadline == 0 {
-					deadline = nanotime() + coalesceMaxNanos
-				}
-				if nanotime() >= deadline {
-					return
-				}
-				pauses++
-				procyield(coalescePauseCycles)
-				continue
+				// Socket fully drained: stop, whether or not we are mid-frame.
+				// The epoll is edge-triggered, so the kernel re-signals readable
+				// the moment more bytes arrive and a frame split across reads
+				// resumes incrementally on the next edge. We must NOT busy-wait
+				// here for the rest: spinning pins the CPU and starves the peer
+				// that still has to send those bytes (pathological when client
+				// and server share a host), and buys no throughput.
+				return
 			case syscall.EINTR:
 				continue
 			default:
