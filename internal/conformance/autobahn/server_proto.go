@@ -16,6 +16,8 @@ import (
 	"github.com/null-enjoyer/maws/internal/proto"
 )
 
+// protoEchoServer drives the echo through the low-level proto.Parser directly,
+// bypassing the high-level Conn so the parser/sink layer can be gated on its own.
 type protoEchoServer struct {
 	srv  *httptest.Server
 	addr string
@@ -31,6 +33,8 @@ func (e *protoEchoServer) Close() { e.srv.Close() }
 
 const protoReadLimit = 64 << 20
 
+// protoEchoHandler upgrades the request, then feeds raw connection bytes through
+// proto.Parser and echoes via protoSink, doing its own framing and close handling.
 func protoEchoHandler(w http.ResponseWriter, r *http.Request) {
 	u := &maws.Upgrader{OriginPatterns: []string{"*"}, Compression: true}
 	c, err := u.Upgrade(w, r)
@@ -62,10 +66,13 @@ func protoEchoHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Drain trailing bytes after the loop so the TCP teardown stays graceful.
 	_ = nc.SetReadDeadline(time.Now().Add(2 * time.Second))
 	_, _ = io.Copy(io.Discard, nc)
 }
 
+// handleParseErr turns a parser error into the matching Close frame: a CloseError
+// echoes the peer's close payload, a ProtocolError reports its status code.
 func handleParseErr(s *protoSink, err error) {
 	var ce *proto.CloseError
 	var pe *proto.ProtocolError
@@ -77,6 +84,9 @@ func handleParseErr(s *protoSink, err error) {
 	}
 }
 
+// protoNegotiatedCompression mirrors the server's deflate negotiation so the
+// sink knows whether to compress echoes. DeclineReducedServerWindow matches the
+// §13 decline rule (reduced server windows cannot be honored).
 func protoNegotiatedCompression(r *http.Request) bool {
 	offers, err := httphead.ParseExtensions(r.Header.Values("Sec-WebSocket-Extensions"))
 	if err != nil {
@@ -90,13 +100,17 @@ func protoNegotiatedCompression(r *http.Request) bool {
 	return ok
 }
 
+// protoSink is the proto.Parser callback target: it serializes echoed messages
+// and control replies straight onto the connection.
 type protoSink struct {
 	conn    net.Conn
 	deflate bool
-	compBuf []byte
-	hdr     [frame.MaxHeaderSize]byte
+	compBuf []byte                    // reused compression scratch buffer
+	hdr     [frame.MaxHeaderSize]byte // reused frame-header scratch buffer
 }
 
+// Message echoes a completed data message, compressing it and setting RSV1 when
+// permessage-deflate was negotiated.
 func (s *protoSink) Message(typ proto.MessageType, data []byte) error {
 	op := frame.OpText
 	if typ == proto.Binary {
@@ -116,6 +130,8 @@ func (s *protoSink) Message(typ proto.MessageType, data []byte) error {
 	return s.writeFrame(frame.Header{FIN: true, Opcode: op, RSV1: rsv1, Length: int64(len(payload))}, payload)
 }
 
+// Control replies to a ping with a pong; other control frames need no response
+// here (the parser handles close itself via handleParseErr).
 func (s *protoSink) Control(op proto.Opcode, data []byte) error {
 	if op == proto.Ping {
 		return s.writeControl(frame.OpPong, data)
@@ -143,6 +159,7 @@ func (s *protoSink) writeFrame(h frame.Header, payload []byte) error {
 	return nil
 }
 
+// statusPayload encodes a close status code as its two-byte big-endian body.
 func statusPayload(st proto.Status) []byte {
 	return []byte{byte(uint16(st) >> 8), byte(uint16(st))}
 }

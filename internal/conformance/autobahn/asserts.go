@@ -8,8 +8,11 @@ import (
 	"time"
 )
 
+// caseDeadline bounds how long a single case waits on the connection before
+// giving up and reporting a timeout.
 const caseDeadline = 15 * time.Second
 
+// mustHex decodes a hex literal or panics; used for compile-time-fixed vectors.
 func mustHex(s string) []byte {
 	b, err := hex.DecodeString(s)
 	if err != nil {
@@ -34,6 +37,8 @@ func repeat(b byte, n int) []byte {
 	return out
 }
 
+// closeFrame builds a Close frame. A negative code yields a bodyless Close (no
+// status payload at all), used to exercise empty-close handling.
 func closeFrame(code int, reason []byte) rawFrame {
 	if code < 0 {
 		return rawFrame{fin: true, opcode: opClose}
@@ -48,6 +53,9 @@ func dataFrame(opcode byte, payload []byte) rawFrame {
 	return rawFrame{fin: true, opcode: opcode, payload: payload}
 }
 
+// fragmentFrames splits payload into FIN-terminated fragments of fragSize bytes:
+// the first carries opcode, the rest are continuations. A non-positive or
+// oversized fragSize yields a single unfragmented frame.
 func fragmentFrames(opcode byte, payload []byte, fragSize int) []rawFrame {
 	if fragSize <= 0 || fragSize >= len(payload) {
 		return []rawFrame{dataFrame(opcode, payload)}
@@ -68,6 +76,8 @@ func fragmentFrames(opcode byte, payload []byte, fragSize int) []rawFrame {
 	return frames
 }
 
+// reassemble joins the data frames of an echoed message into (type, payload),
+// ignoring ping/pong and rejecting a second data opcode or any unexpected opcode.
 func reassemble(frames []recvFrame) (byte, []byte, error) {
 	var typ byte
 	var buf []byte
@@ -123,6 +133,10 @@ func contains(s []int, v int) bool {
 	return false
 }
 
+// fireSend writes frames (and an optional trailing Close) from a separate
+// goroutine so the case can call collect concurrently. The server may begin
+// echoing before all input is written, and writing inline would deadlock on a
+// full socket buffer for the large §9 payloads.
 func (c *client) fireSend(chop int, frames []rawFrame, closeF *rawFrame) {
 	go func() {
 		if err := c.sendAll(chop, frames...); err != nil {
@@ -134,6 +148,8 @@ func (c *client) fireSend(chop int, frames []rawFrame, closeF *rawFrame) {
 	}()
 }
 
+// expectEcho sends frames followed by a clean Close and asserts the server
+// echoes back exactly (wantType, wantPayload) and replies with close code 1000.
 func expectEcho(c *client, chop int, wantType byte, wantPayload []byte, frames ...rawFrame) error {
 	c.setDeadline(caseDeadline)
 	cf := closeFrame(1000, nil)
@@ -161,6 +177,8 @@ func expectEcho(c *client, chop int, wantType byte, wantPayload []byte, frames .
 	return nil
 }
 
+// expectPongs sends frames followed by a clean Close and asserts the pong
+// payloads received, in order, equal wantPongs with a 1000 close.
 func expectPongs(c *client, chop int, wantPongs [][]byte, frames ...rawFrame) error {
 	c.setDeadline(caseDeadline)
 	cf := closeFrame(1000, nil)
@@ -187,6 +205,9 @@ func expectPongs(c *client, chop int, wantPongs [][]byte, frames ...rawFrame) er
 	return nil
 }
 
+// expectFail asserts the server fails the connection: it accepts either a Close
+// frame carrying one of codes or an outright TCP drop (failing by drop is
+// conformant). When noPong is set, any pong before the failure is a failure.
 func expectFail(c *client, chop int, codes []int, noPong bool, frames ...rawFrame) error {
 	c.setDeadline(caseDeadline)
 	if err := c.sendAll(chop, frames...); err != nil {
@@ -211,6 +232,8 @@ func expectFail(c *client, chop int, codes []int, noPong bool, frames ...rawFram
 	return fmt.Errorf("no close and no drop")
 }
 
+// expectCleanClose drives the close handshake and asserts the server's echoed
+// close code is one of wantCodes, with no pong in between.
 func expectCleanClose(c *client, wantCodes []int, frames ...rawFrame) error {
 	c.setDeadline(caseDeadline)
 	if err := c.sendAll(0, frames...); err != nil {
@@ -232,6 +255,8 @@ func expectCleanClose(c *client, wantCodes []int, frames ...rawFrame) error {
 	return nil
 }
 
+// exercise fires frames and discards whatever comes back; used by informational
+// cases that only need to confirm the server stays alive (never returns an error).
 func exercise(c *client, frames ...rawFrame) error {
 	c.setDeadline(caseDeadline)
 	c.fireSend(0, frames, nil)

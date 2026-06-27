@@ -11,30 +11,62 @@ import (
 	"github.com/null-enjoyer/maws/internal/httphead"
 )
 
+// Upgrader promotes an HTTP request into a server-side WebSocket Conn by
+// performing the RFC 6455 opening handshake. The zero value is usable; all
+// fields are optional and tune subprotocol selection, origin checking,
+// compression, and buffer sizing.
 type Upgrader struct {
+	// Subprotocols lists the application subprotocols this server supports, in
+	// order of preference. The first offered protocol that matches is selected.
+	// If nil, no subprotocol is negotiated.
 	Subprotocols []string
 
+	// OriginPatterns lists allowed Origin host patterns (path.Match syntax, "*"
+	// matches any). A same-origin request is always allowed; cross-origin
+	// requests are rejected unless they match a pattern. If nil, only
+	// same-origin requests are permitted.
 	OriginPatterns []string
 
+	// Compression enables negotiation of the permessage-deflate extension when
+	// the client offers it.
 	Compression bool
 
+	// FlateFactory supplies the flate codec used for permessage-deflate. If nil,
+	// the package default is used.
 	FlateFactory FlateFactory
 
+	// MaxMessageSize is the maximum accepted inbound message size in bytes. If
+	// zero or negative, defaultMaxMessageSize is used.
 	MaxMessageSize int64
 
-	ReadBufferSize  int
+	// ReadBufferSize sets the size of the connection read buffer in bytes. If
+	// zero, the buffer from the hijacked connection is reused as-is.
+	ReadBufferSize int
+	// WriteBufferSize sets the size of the connection write buffer in bytes. If
+	// zero, defaultWriteBufferSize is used.
 	WriteBufferSize int
 }
 
-type HandshakeError struct{ Reason string }
+// HandshakeError reports that the WebSocket opening handshake was rejected. The
+// HTTP error response has already been written to the client when this is
+// returned.
+type HandshakeError struct{ Reason string } // Reason is the human-readable cause of the rejection
 
+// Error implements the error interface.
 func (e *HandshakeError) Error() string { return "ws: " + e.Reason }
 
+// rejectErr writes an HTTP error response with the given status and returns a
+// HandshakeError describing the rejection, matching the handshake helper's
+// multi-value signature so callers can return it directly.
 func rejectErr(w http.ResponseWriter, status int, reason string) (net.Conn, *bufio.Reader, string, bool, error) {
 	http.Error(w, http.StatusText(status), status)
 	return nil, nil, "", false, &HandshakeError{Reason: reason}
 }
 
+// Upgrade performs the server-side WebSocket handshake on r, hijacks the
+// underlying connection, and returns an established Conn. On failure it writes
+// an HTTP error response and returns a non-nil error (a *HandshakeError for
+// protocol-level rejections).
 func (u *Upgrader) Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error) {
 	netConn, br, subprotocol, compressed, err := u.handshake(w, r)
 	if err != nil {
@@ -43,6 +75,9 @@ func (u *Upgrader) Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error
 
 	connForWS := netConn
 	if u.ReadBufferSize > 0 {
+		// Replacing the reader would drop any bytes the old buffer already read
+		// past the request (e.g. an early client frame). Stash them in a
+		// prefixConn so the new sized reader serves them before the socket.
 		if n := br.Buffered(); n > 0 {
 			buffered, _ := br.Peek(n)
 			connForWS = &prefixConn{Conn: netConn, prefix: append([]byte(nil), buffered...)}
@@ -59,6 +94,10 @@ func (u *Upgrader) Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error
 	}), nil
 }
 
+// handshake validates the WebSocket upgrade request, negotiates the subprotocol
+// and compression extension, hijacks the connection, and writes the 101
+// Switching Protocols response. It returns the raw connection, its buffered
+// reader, the selected subprotocol, and whether compression was negotiated.
 func (u *Upgrader) handshake(w http.ResponseWriter, r *http.Request) (net.Conn, *bufio.Reader, string, bool, error) {
 	if r.Method != http.MethodGet {
 		return rejectErr(w, http.StatusMethodNotAllowed, "request method is not GET")
@@ -70,6 +109,7 @@ func (u *Upgrader) handshake(w http.ResponseWriter, r *http.Request) (net.Conn, 
 		return rejectErr(w, http.StatusBadRequest, "'Upgrade' header missing 'websocket' token")
 	}
 	if !httphead.TokenListContains(r.Header["Sec-Websocket-Version"], "13") {
+		// RFC 6455 §4.4: advertise the version we support so the client can retry.
 		w.Header().Set("Sec-WebSocket-Version", "13")
 		return rejectErr(w, http.StatusBadRequest, "unsupported Sec-WebSocket-Version (need 13)")
 	}
@@ -103,6 +143,8 @@ func (u *Upgrader) handshake(w http.ResponseWriter, r *http.Request) (net.Conn, 
 		return rejectErr(w, http.StatusInternalServerError, err.Error())
 	}
 
+	// Build and write the 101 response by hand: after hijacking, the net/http
+	// ResponseWriter is no longer usable.
 	var resp []byte
 	resp = append(resp, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "...)
 	resp = append(resp, httphead.ComputeAcceptKey(challengeKey)...)
@@ -126,6 +168,8 @@ func (u *Upgrader) handshake(w http.ResponseWriter, r *http.Request) (net.Conn, 
 	return netConn, brw.Reader, subprotocol, compressionResponse != "", nil
 }
 
+// maxMessageSize returns the configured inbound message limit, falling back to
+// defaultMaxMessageSize when MaxMessageSize is unset.
 func (u *Upgrader) maxMessageSize() int64 {
 	if u.MaxMessageSize > 0 {
 		return u.MaxMessageSize
@@ -133,6 +177,9 @@ func (u *Upgrader) maxMessageSize() int64 {
 	return defaultMaxMessageSize
 }
 
+// originAllowed reports whether the request's Origin header is permitted. A
+// missing Origin and a same-origin request are always allowed; otherwise the
+// origin host must match one of OriginPatterns.
 func (u *Upgrader) originAllowed(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
@@ -160,11 +207,16 @@ func (u *Upgrader) originAllowed(r *http.Request) bool {
 	return false
 }
 
+// prefixConn wraps a net.Conn so that a prerecorded byte prefix is served
+// before any data is read from the underlying connection. It lets the upgrader
+// preserve bytes already buffered past the handshake when swapping readers.
 type prefixConn struct {
-	net.Conn
-	prefix []byte
+	net.Conn        // underlying connection, read from once the prefix is drained
+	prefix   []byte // bytes to return before reading from net.Conn
 }
 
+// Read returns buffered prefix bytes first, then delegates to the wrapped
+// connection once the prefix is exhausted.
 func (c *prefixConn) Read(p []byte) (int, error) {
 	if len(c.prefix) > 0 {
 		n := copy(p, c.prefix)

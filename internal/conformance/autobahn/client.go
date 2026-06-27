@@ -14,6 +14,7 @@ import (
 	"time"
 )
 
+// RFC 6455 frame opcodes.
 const (
 	opCont   byte = 0x0
 	opText   byte = 0x1
@@ -23,8 +24,14 @@ const (
 	opPong   byte = 0xA
 )
 
+// rsvAcceptGUID is the RFC 6455 magic GUID appended to the client key to compute
+// the Sec-WebSocket-Accept response value.
 const rsvAcceptGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
+// rawFrame is a hand-built frame that can deliberately violate RFC 6455 (bad RSV
+// bits, reserved opcodes, non-minimal length encodings, fixed mask keys). The
+// test client emits these directly instead of using internal/frame so it can
+// send malformed input.
 type rawFrame struct {
 	fin     bool
 	rsv1    bool
@@ -33,11 +40,11 @@ type rawFrame struct {
 	opcode  byte
 	payload []byte
 
-	masked  bool
-	maskKey [4]byte
-	keySet  bool
+	masked  bool    // emit with the mask bit set and the payload masked
+	maskKey [4]byte // mask key to use; a random one is generated unless keySet is set
+	keySet  bool    // maskKey was chosen explicitly (permits an all-zero key)
 
-	lenForm int
+	lenForm int // force a length form (7, 16, or 64 bits); 0 selects the minimal form
 }
 
 func (f *rawFrame) rsvFromBits(bits byte) {
@@ -70,6 +77,8 @@ func encodeFrame(f rawFrame) []byte {
 		b1 = 0x80
 	}
 
+	// Pick the minimal length encoding unless the case pinned a specific form
+	// to exercise non-minimal lengths.
 	form := f.lenForm
 	if form == 0 {
 		switch {
@@ -98,6 +107,7 @@ func encodeFrame(f rawFrame) []byte {
 
 	if f.masked {
 		key := f.maskKey
+		// Generate a random mask key unless the case pinned one explicitly.
 		if !f.keySet && key == ([4]byte{}) {
 			k := mrand.Uint32()
 			key = [4]byte{byte(k), byte(k >> 8), byte(k >> 16), byte(k >> 24)}
@@ -119,18 +129,23 @@ type recvFrame struct {
 	payload []byte
 }
 
+// client is the raw RFC 6455 peer used to drive cases. In the server-direction
+// gate it acts as the WebSocket client; in the inverted client-direction gate it
+// acts as the fuzzingserver peer (with maskSends cleared).
 type client struct {
 	conn net.Conn
 	br   *bufio.Reader
 
-	maskSends bool
+	maskSends bool // mask outgoing frames (clients must per RFC 6455; cleared for the server role)
 
-	compressed  bool
-	acceptedExt string
+	compressed  bool   // permessage-deflate was negotiated on the handshake
+	acceptedExt string // raw Sec-WebSocket-Extensions value the peer returned
 }
 
 func dial(addr string) (*client, error) { return dialExt(addr, "") }
 
+// dialExt opens a TCP connection and performs the WebSocket opening handshake,
+// optionally sending extOffer as the Sec-WebSocket-Extensions offer.
 func dialExt(addr, extOffer string) (*client, error) {
 	nc, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
@@ -144,6 +159,9 @@ func dialExt(addr, extOffer string) (*client, error) {
 	return c, nil
 }
 
+// handshake performs the opening handshake by hand (a literal HTTP request
+// rather than a library) so the client can stay a strict RFC 6455 peer, and
+// records any negotiated extensions after validating the 101 response.
 func (c *client) handshake(host, extOffer string) error {
 	var keyBytes [16]byte
 	binary.LittleEndian.PutUint64(keyBytes[0:8], mrand.Uint64())
@@ -196,6 +214,9 @@ func (c *client) setDeadline(d time.Duration) {
 	_ = c.conn.SetDeadline(time.Now().Add(d))
 }
 
+// writeBytes writes b in chopsize-byte chunks (one syscall each) to exercise the
+// peer's reader across TCP segment boundaries; a non-positive or oversized
+// chopsize writes b in one go.
 func (c *client) writeBytes(b []byte, chopsize int) error {
 	if chopsize <= 0 || chopsize >= len(b) {
 		_, err := c.conn.Write(b)
@@ -275,14 +296,18 @@ func (c *client) readFrame() (recvFrame, error) {
 	return rf, nil
 }
 
+// result is the outcome of collect: the non-close frames received plus how the
+// stream ended (exactly one of closed/dropped/timedOut).
 type result struct {
 	frames    []recvFrame
-	closed    bool
-	closeCode int
-	dropped   bool
-	timedOut  bool
+	closed    bool // a Close frame was received
+	closeCode int  // close code from that frame (see closeCodeOf)
+	dropped   bool // the connection ended without a Close (TCP drop / EOF)
+	timedOut  bool // the read deadline fired first
 }
 
+// collect reads frames until a Close, a drop, or the deadline, accumulating any
+// non-close frames seen along the way.
 func (c *client) collect() result {
 	var res result
 	for {
@@ -304,6 +329,8 @@ func (c *client) collect() result {
 	}
 }
 
+// closeCodeOf extracts the close code from a Close payload: an empty body maps to
+// 1005 (no code present) and a malformed single-byte body to -1.
 func closeCodeOf(p []byte) int {
 	switch {
 	case len(p) == 0:

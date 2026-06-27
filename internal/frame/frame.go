@@ -1,3 +1,5 @@
+// Package frame implements WebSocket (RFC 6455) frame header encoding and
+// decoding, in-place payload masking, and close-frame parsing.
 package frame
 
 import (
@@ -29,12 +31,16 @@ const (
 	RSV3Bit byte = 0x10
 )
 
+// Bit masks for the two mandatory header bytes. Byte 0 carries FIN plus the
+// opcode; byte 1 carries the MASK flag and the 7-bit payload length field.
+// bitFIN and bitMasked share the value 0x80 because each is the high bit of its
+// own byte.
 const (
-	bitFIN      byte = 0x80
-	bitMasked   byte = 0x80
-	len7Bits    byte = 0x7F
-	len16Marker byte = 126
-	len64Marker byte = 127
+	bitFIN      byte = 0x80 // high bit of byte 0
+	bitMasked   byte = 0x80 // high bit of byte 1
+	len7Bits    byte = 0x7F // low 7 bits of byte 1: payload length or marker
+	len16Marker byte = 126  // length field value selecting a following 16-bit length
+	len64Marker byte = 127  // length field value selecting a following 64-bit length
 )
 
 const CloseNoStatusReceived = 1005
@@ -98,7 +104,7 @@ func ValidateRSV(h Header, allowed byte) error {
 }
 
 func HeaderSize(b0, b1 byte) int {
-	_ = b0
+	_ = b0 // only byte 1 determines the size; b0 is accepted for a symmetric call site
 	n := MinHeaderSize
 	switch b1 & len7Bits {
 	case len16Marker:
@@ -146,6 +152,8 @@ func DecodeHeader(buf []byte) (Header, int, error) {
 			return Header{}, 0, ErrShortHeader
 		}
 		v := binary.BigEndian.Uint16(buf[n:])
+		// RFC 6455 mandates the shortest length encoding: a value that fits in
+		// the 7-bit field must not be sent in the 16-bit form.
 		if v <= MaxControlPayload {
 			return Header{}, 0, ErrNonMinimalLength
 		}
@@ -156,9 +164,11 @@ func DecodeHeader(buf []byte) (Header, int, error) {
 			return Header{}, 0, ErrShortHeader
 		}
 		v := binary.BigEndian.Uint64(buf[n:])
+		// The most significant bit of a 64-bit length must be 0.
 		if v&(1<<63) != 0 {
 			return Header{}, 0, ErrLengthHighBit
 		}
+		// Values that fit in 16 bits must use the shorter 16-bit form.
 		if v <= 65535 {
 			return Header{}, 0, ErrNonMinimalLength
 		}

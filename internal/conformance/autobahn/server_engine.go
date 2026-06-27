@@ -7,12 +7,15 @@ import (
 	"github.com/null-enjoyer/maws"
 )
 
+// engineEchoServer runs the same echo as echoServer but over the callback-driven
+// maws.Engine API instead of the blocking Conn loop.
 type engineEchoServer struct {
 	srv  *httptest.Server
 	eng  *maws.Engine
 	addr string
 }
 
+// engineEcho is the engine handler that echoes each completed message back.
 type engineEcho struct{}
 
 func (engineEcho) Handle(c *maws.Conn, typ maws.MessageType, data []byte) error {

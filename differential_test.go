@@ -246,6 +246,16 @@ func deflateBody(t *testing.T, src []byte) []byte {
 	return append([]byte(nil), comp...)
 }
 
+// TestDifferentialPullVsPush pins the blocking pull-mode reader (Conn.ReadMessage
+// in read.go) and the push-mode parser (internal/proto) to identical behavior over
+// a shared corpus of raw frame vectors: well-formed, fragmented, interleaved
+// control, every protocol violation, and permessage-deflate. The two code paths
+// implement the same RFC 6455 wire format through entirely separate machinery, so
+// for each vector both must agree on the decoded message sequence (type and bytes),
+// the pongs emitted in reply to pings, and the terminal outcome (clean EOF, a close
+// frame with its status code, or a protocol error with its status code). Any
+// divergence means one of the two parsers has drifted from the protocol the other
+// enforces.
 func TestDifferentialPullVsPush(t *testing.T) {
 	const (
 		opCont   = byte(frame.OpContinuation)
