@@ -25,7 +25,7 @@ Other approaches you thought about and why you ruled them out.
 - [ ] Blocking `Conn`
 - [ ] epoll `Engine`
 - [ ] Client `Dialer`
-- [ ] `mawscompat` shim
+- [ ] `compat` shim
 - [ ] Compression (`compress.go`)
 - [ ] Benchmarks / examples
 - [ ] Documentation

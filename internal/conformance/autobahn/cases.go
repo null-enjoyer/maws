@@ -1,3 +1,7 @@
+// Package autobahn is an in-process, Docker-free reproduction of the Autobahn
+// WebSocket testsuite: it drives maws's echo servers (and, inverted, the maws
+// client) with hand-built frames and asserts their exact close behaviour against
+// the byte-level case catalog described in CASES.md.
 package autobahn
 
 import (
@@ -6,15 +10,18 @@ import (
 	"strings"
 )
 
+// acase is one entry in the Autobahn catalog: a single fuzz case identified by
+// its dotted id together with the closure that drives and verifies it.
 type acase struct {
-	id        string
-	info      bool
-	heavy     bool
-	declined  bool
-	dialOffer string
-	run       func(c *client) error
+	id        string                // dotted case id, e.g. "6.4.1"; the section number is parsed by sectionOf
+	info      bool                  // informational: a deviation is logged but never fails the run
+	heavy     bool                  // skipped under -short (large payloads or timing groups)
+	declined  bool                  // the conformant outcome is the server declining the extension offer
+	dialOffer string                // Sec-WebSocket-Extensions offer to send on the handshake ("" sends none)
+	run       func(c *client) error // drives the case; a non-nil return is a conformance failure
 }
 
+// sectionOf extracts the leading section number from a dotted case id ("6.4.1" -> 6).
 func sectionOf(id string) int {
 	dot := strings.IndexByte(id, '.')
 	if dot < 0 {
@@ -24,8 +31,12 @@ func sectionOf(id string) int {
 	return n
 }
 
+// vss is the UTF-8 encoding of the canonical "κόσμε" sample, reused as a
+// known-good multi-byte payload (Autobahn case 6.2.4).
 var vss = mustHex("cebae1bdb9cf83cebcceb5")
 
+// allCases returns the full catalog in section order. Sections 8 and 11 have no
+// cases; 12 and 13 are the permessage-deflate families defined in pmd.go.
 func allCases() []acase {
 	var cs []acase
 	cs = append(cs, section1()...)
@@ -42,6 +53,8 @@ func allCases() []acase {
 	return cs
 }
 
+// section1 covers framing of text (1.1.*) and binary (1.2.*) echoes across the
+// payload sizes that straddle the 7/16/64-bit length-encoding boundaries.
 func section1() []acase {
 	sizes := []int{0, 125, 126, 127, 128, 65535, 65536}
 	var cs []acase
@@ -70,6 +83,8 @@ func section1() []acase {
 	return cs
 }
 
+// section2 covers ping/pong handling (2.*): pong echoes, unsolicited pongs, and
+// rejection of oversized control payloads.
 func section2() []acase {
 	return []acase{
 		{id: "2.1", run: func(c *client) error {
@@ -111,6 +126,8 @@ func section2() []acase {
 	}
 }
 
+// tenPings sends ten distinct pings and expects their payloads echoed back as
+// pongs in order (cases 2.10/2.11). chop sets the TCP write chunk size.
 func tenPings(c *client, chop int) error {
 	var frames []rawFrame
 	var want [][]byte
@@ -122,6 +139,7 @@ func tenPings(c *client, chop int) error {
 	return expectPongs(c, chop, want, frames...)
 }
 
+// section3 covers rejection of frames with reserved bits (RSV1/2/3) set (3.*).
 func section3() []acase {
 	rsvFrame := func(opcode byte, bits byte, payload []byte) rawFrame {
 		f := dataFrame(opcode, payload)
@@ -165,6 +183,8 @@ func section3() []acase {
 	}
 }
 
+// section4 covers rejection of reserved opcodes, both non-control (4.1.*) and
+// control (4.2.*).
 func section4() []acase {
 	hello := []byte("Hello, world!")
 	ping := dataFrame(opPing, []byte("payload"))
@@ -208,10 +228,15 @@ func section4() []acase {
 	}
 }
 
+// frag, contFrame, and lastCont build the pieces of a fragmented message: a
+// non-FIN initial data frame, a non-FIN continuation, and a final (FIN)
+// continuation respectively.
 func frag(opcode byte, payload []byte) rawFrame { return rawFrame{opcode: opcode, payload: payload} }
 func contFrame(payload []byte) rawFrame         { return rawFrame{opcode: opCont, payload: payload} }
 func lastCont(payload []byte) rawFrame          { return rawFrame{fin: true, opcode: opCont, payload: payload} }
 
+// section5 covers fragmentation rules (5.*): fragmented control frames, missing
+// or dangling continuations, and pings interleaved between fragments.
 func section5() []acase {
 	f1, f2 := []byte("fragment1"), []byte("fragment2")
 	joined := []byte("fragment1fragment2")
@@ -309,6 +334,9 @@ func section5() []acase {
 	}
 }
 
+// section519 drives cases 5.19/5.20: a five-part fragmented text message with two
+// pings interleaved between the fragments, expecting both pongs and the joined
+// echo back.
 func section519(c *client, sync bool) error {
 	c.setDeadline(caseDeadline)
 	p1 := []byte("pong1")
@@ -346,6 +374,8 @@ func section519(c *client, sync bool) error {
 	return nil
 }
 
+// section6 covers UTF-8 validation of text payloads (6.*): well-formed sequences
+// echo cleanly while malformed ones must fail with close code 1007.
 func section6() []acase {
 	var cs []acase
 
@@ -596,6 +626,8 @@ func section6() []acase {
 	return cs
 }
 
+// section7 covers the close handshake (7.*): clean closes, the full range of
+// valid and invalid close codes, and malformed close payloads.
 func section7() []acase {
 	var cs []acase
 
@@ -680,6 +712,8 @@ func section7() []acase {
 	return cs
 }
 
+// section9 covers performance and limit echoes (9.*): large messages, the
+// fragment-size and chop-size ladders, and the 9.7/9.8 round-trip timing groups.
 func section9() []acase {
 	var cs []acase
 	textPat := []byte("BAsd7&jh23")
@@ -755,6 +789,10 @@ func section9() []acase {
 	return cs
 }
 
+// roundtrip is the 9.7/9.8 timing driver: it sends count messages of the given
+// length and reads each echo back. Any failure returns nil (not an error)
+// because these cases are informational and must never fail the run; the loop
+// simply stops early.
 func roundtrip(c *client, opcode byte, fill byte, length, count int) error {
 	c.setDeadline(caseDeadline)
 	payload := repeat(fill, length)
@@ -775,6 +813,8 @@ func roundtrip(c *client, opcode byte, fill byte, length, count int) error {
 	return nil
 }
 
+// readMessageEcho reads frames until a complete data message (FIN) is assembled,
+// skipping any interleaved ping/pong control frames.
 func (c *client) readMessageEcho() ([]byte, error) {
 	var buf []byte
 	for {
@@ -795,6 +835,7 @@ func (c *client) readMessageEcho() ([]byte, error) {
 	}
 }
 
+// section10 covers auto-fragmentation of a large echo (10.1.1).
 func section10() []acase {
 	return []acase{
 		{id: "10.1.1", run: func(c *client) error {

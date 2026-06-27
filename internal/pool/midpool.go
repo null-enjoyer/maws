@@ -5,16 +5,19 @@ import (
 	"sync"
 )
 
+// The mid tier mirrors the big tier's bounded, mutex-protected free-list for
+// medium buffers, again to survive the inter-message GC that would drain a
+// sync.Pool, under its own per-class cap and total retained budget.
 const (
-	midMinBits = 17
-	midMaxBits = 21
+	midMinBits = 17 // smallest mid class: 128 KiB
+	midMaxBits = 21 // largest mid class: 2 MiB
 
-	MinMid = 1 << midMinBits
-	MaxMid = 1 << midMaxBits
+	MinMid = 1 << midMinBits // smallest length served by the mid tier
+	MaxMid = 1 << midMaxBits // largest length served by the mid tier
 
-	midPerClass = 64
+	midPerClass = 64 // max buffers retained per size class
 
-	midBudget = 256 << 20
+	midBudget = 256 << 20 // max total bytes held idle across all classes
 )
 
 type midBucket struct {
@@ -25,7 +28,7 @@ type midBucket struct {
 var (
 	midMu       sync.Mutex
 	midBuckets  [midMaxBits - midMinBits + 1]midBucket
-	midRetained int64
+	midRetained int64 // total bytes currently pooled, kept <= midBudget; guarded by midMu
 )
 
 func midClass(n int) (idx, size int, ok bool) {
@@ -39,6 +42,7 @@ func midClass(n int) (idx, size int, ok bool) {
 	return b - midMinBits, 1 << b, true
 }
 
+// GetMid returns a buffer of length n from the mid tier, reusing a recycled buffer when available; see GetBig for the size-class semantics.
 func GetMid(n int) *[]byte {
 	idx, size, ok := midClass(n)
 	if !ok {
@@ -61,6 +65,7 @@ func GetMid(n int) *[]byte {
 	return &b
 }
 
+// PutMid returns a buffer to the mid tier, subject to the per-class cap and retained budget; see PutBig for the acceptance rules.
 func PutMid(p *[]byte) {
 	if p == nil {
 		return

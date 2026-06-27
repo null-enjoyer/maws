@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **permessage-deflate** — no-context-takeover compression (RFC 7692). Dependency-free
   stdlib default (`compress/flate`); optional klauspost engine available as a separate
   submodule.
-- **mawscompat drop-in shims** — `mawscompat/gorilla`, `mawscompat/coder`, and `mawscompat/gws`
+- **compat drop-in shims** — `compat/gorilla`, `compat/coder`, and `compat/gws`
   packages provide interface-compatible replacements for popular WebSocket libraries, enabling
   migration without rewriting handler code.
 - **Go-native Autobahn conformance harness** — `conformance/autobahn` runs the full 517-case

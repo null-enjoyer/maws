@@ -10,6 +10,8 @@ import (
 	"github.com/null-enjoyer/maws"
 )
 
+// echoServer is an in-process httptest server running the reference streaming
+// echo loop over the high-level maws.Conn API (mirrors examples/echo).
 type echoServer struct {
 	srv  *httptest.Server
 	addr string
@@ -23,6 +25,8 @@ func newEchoServer() *echoServer {
 
 func (e *echoServer) Close() { e.srv.Close() }
 
+// echoHandler upgrades the request and streams every message straight back via
+// NextReader/NextWriter until the peer closes or errors.
 func echoHandler(w http.ResponseWriter, r *http.Request) {
 	u := &maws.Upgrader{OriginPatterns: []string{"*"}, Compression: true}
 	c, err := u.Upgrade(w, r)
@@ -49,6 +53,8 @@ func echoHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// After the echo loop ends, drain any bytes still in flight (e.g. the peer's
+	// Close echo) so the TCP teardown is graceful rather than an RST mid-handshake.
 	nc := c.NetConn()
 	_ = nc.SetReadDeadline(time.Now().Add(2 * time.Second))
 	_, _ = io.Copy(io.Discard, nc)

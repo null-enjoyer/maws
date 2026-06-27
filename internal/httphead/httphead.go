@@ -1,3 +1,6 @@
+// Package httphead parses and builds the HTTP headers used in the WebSocket
+// opening handshake: the Sec-WebSocket-Key/Accept exchange, comma-separated
+// token lists, subprotocol selection, and Sec-WebSocket-Extensions.
 package httphead
 
 import (
@@ -7,8 +10,12 @@ import (
 	"strings"
 )
 
+// keyGUID is the fixed magic string RFC 6455 appends to Sec-WebSocket-Key
+// before hashing to derive the Sec-WebSocket-Accept value.
 const keyGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
+// ComputeAcceptKey derives the Sec-WebSocket-Accept value from the client's
+// Sec-WebSocket-Key per RFC 6455: base64(SHA1(key + keyGUID)).
 func ComputeAcceptKey(key string) string {
 	h := sha1.New()
 	h.Write([]byte(key))
@@ -32,6 +39,9 @@ func IsValidKey(key string) bool {
 	return err == nil && len(p) == 16
 }
 
+// TokenListContains reports whether token appears (case-insensitively) in the
+// values, which may be several occurrences of one header field each holding a
+// comma-separated list, so it iterates both the slice and each comma split.
 func TokenListContains(values []string, token string) bool {
 	for _, v := range values {
 		for len(v) > 0 {

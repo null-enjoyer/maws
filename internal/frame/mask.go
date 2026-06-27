@@ -5,13 +5,18 @@ import (
 	"math/bits"
 )
 
+// Mask XORs b in place with the 4-byte WebSocket masking key, where pos is the
+// index (mod 4) of the key byte aligned with b[0]. It returns the key position
+// for the next contiguous chunk, so one payload can be masked across several
+// calls.
 func Mask(key [4]byte, pos int, b []byte) int {
 	pos &= 3
 	if len(b) >= 8 {
+		// Fast path: mask 8 bytes per XOR using the key packed into a 64-bit word.
 		k := maskWord(key, pos)
 		le := binary.LittleEndian
 		for len(b) >= 64 {
-			_ = b[63]
+			_ = b[63] // bounds-check elimination hint for the indexed slices below
 			le.PutUint64(b[0:8], le.Uint64(b[0:8])^k)
 			le.PutUint64(b[8:16], le.Uint64(b[8:16])^k)
 			le.PutUint64(b[16:24], le.Uint64(b[16:24])^k)
@@ -35,12 +40,19 @@ func Mask(key [4]byte, pos int, b []byte) int {
 			b = b[8:]
 		}
 	}
+	// Each fast-path block is a multiple of 8, hence a whole number of 4-byte
+	// key cycles, so pos still aligns key[pos] with b[0] for the byte-wise tail
+	// and for the returned next position.
 	for i := range b {
 		b[i] ^= key[(pos+i)&3]
 	}
 	return (pos + len(b)) & 3
 }
 
+// maskWord packs the 4-byte key into a 64-bit little-endian word, duplicates it
+// into the upper 32 bits, then rotates it so the byte at key index pos lands in
+// the lowest position. XORing a little-endian 8-byte chunk of the payload
+// against this word masks 8 bytes at once while staying aligned with the key.
 func maskWord(key [4]byte, pos int) uint64 {
 	k := uint64(key[0]) | uint64(key[1])<<8 | uint64(key[2])<<16 | uint64(key[3])<<24
 	k |= k << 32

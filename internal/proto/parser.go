@@ -16,50 +16,72 @@ const (
 	len7Bits byte = 0x7f
 )
 
+// Parser is the push-mode WebSocket frame parser. Parse is fed byte slices as
+// they arrive off the wire and drives a per-connection state machine, emitting
+// completed messages and control frames through a Sink. All decoding state
+// (partial header, partial frame, in-progress fragmented message, pooled output
+// buffers) persists on the Parser between calls, so a single logical frame or
+// message may span many Parse invocations.
 type Parser struct {
 	cfg Config
 
+	// Incremental fixed/extended header accumulation. hdrNeed is the total
+	// header size, learned once the first 2 bytes are in.
 	hdr     [frame.MaxHeaderSize]byte
 	hdrLen  int
 	hdrNeed int
 
+	// Current frame state, valid while inFrame.
 	inFrame   bool
-	remaining int64
+	remaining int64 // payload bytes of the current frame not yet consumed
 	masked    bool
 	maskKey   [4]byte
-	maskPos   int
+	maskPos   int // rolling mask offset across split reads of one frame
 	opcode    frame.Opcode
 	fin       bool
 
+	// Current message (data) state, spanning continuation frames.
 	msgType    MessageType
 	compressed bool
-	canAlias   bool
-	msgCount   int64
+	canAlias   bool  // current frame is eligible for the zero-copy fast path
+	msgCount   int64 // total payload bytes counted toward the read limit
 	msgBuf     []byte
 	compBuf    []byte
 	inflated   []byte
 	utf8       utf8x.Validator
 
-	bigRef   *[]byte
-	peakHint int
+	bigRef   *[]byte // pooled big buffer currently backing msgBuf, if any
+	peakHint int     // largest message seen, used to presize future big buffers
 
-	compRef      *[]byte
-	inflatedRef  *[]byte
-	inflatedHint int
-	compHint     int
+	compRef      *[]byte // pooled mid buffer backing compBuf, if any
+	inflatedRef  *[]byte // pooled mid buffer backing inflated, if any
+	inflatedHint int     // previous inflated size, used to presize the output
+	compHint     int     // previous compressed size, used to presize compBuf
 
+	// Control-frame payload accumulation (payloads are <= 125 bytes).
 	ctlBuf [frame.MaxControlPayload]byte
 	ctlLen int
 }
 
 func NewParser(cfg Config) *Parser { return &Parser{cfg: cfg} }
 
+// InMessage reports whether the parser is partway through a (possibly
+// fragmented) data message: either bytes of the current frame remain, or a data
+// frame has established a message type whose final FIN has not yet arrived.
 func (p *Parser) InMessage() bool { return p.remaining > 0 || p.msgType != 0 }
 
+// Parse consumes as many bytes from in as it can, invoking sink for each
+// completed message and control frame, and returns the count consumed. A nil
+// error with consumed < len(in) cannot happen on a complete frame boundary; a
+// short return signals that more bytes are required to finish a partial header
+// or partial frame, so the caller re-presents the unconsumed tail on the next
+// read. A non-nil error is fatal for the connection.
 func (p *Parser) Parse(in []byte, sink Sink) (consumed int, err error) {
 	i := 0
 	for i < len(in) {
 		if !p.inFrame {
+			// Read the 2-byte fixed header first: its length/mask bits
+			// determine how many further header bytes are needed.
 			for p.hdrLen < 2 && i < len(in) {
 				p.hdr[p.hdrLen] = in[i]
 				p.hdrLen++
@@ -68,6 +90,8 @@ func (p *Parser) Parse(in []byte, sink Sink) (consumed int, err error) {
 			if p.hdrLen < 2 {
 				return i, nil
 			}
+			// Validate before reading the variable-length tail so malformed
+			// frames are rejected without buffering their (possibly huge) length.
 			if p.hdrNeed == 0 {
 				if e := p.validateFixedHeader(); e != nil {
 					return i, e
@@ -88,6 +112,9 @@ func (p *Parser) Parse(in []byte, sink Sink) (consumed int, err error) {
 		}
 
 		avail := int64(len(in) - i)
+		// Dispatch the frame body by class. Each consumer returns with inFrame
+		// still set when the input ran out mid-frame; in that case yield and
+		// wait for the next read to deliver the rest.
 		if p.opcode.IsControl() {
 			n, e := p.consumeControl(in[i:], sink)
 			i += n
@@ -122,10 +149,15 @@ func (p *Parser) Parse(in []byte, sink Sink) (consumed int, err error) {
 	return i, nil
 }
 
+// validateFixedHeader checks the first two header bytes, before the full header
+// length is known: RSV bits, opcode legality, control-frame constraints,
+// continuation ordering, and the client/server mask rule.
 func (p *Parser) validateFixedHeader() error {
 	b0, b1 := p.hdr[0], p.hdr[1]
 	op := frame.Opcode(b0 & 0x0f)
 
+	// RSV1 (per-message-deflate) is permitted only on the first frame of a
+	// message (msgType == 0) when deflate was negotiated; RSV2/RSV3 never are.
 	rsv1OK := p.cfg.Deflate && p.msgType == 0 && (op == frame.OpText || op == frame.OpBinary)
 	if b0&(frame.RSV2Bit|frame.RSV3Bit) != 0 || (b0&frame.RSV1Bit != 0 && !rsv1OK) {
 		return protoErr("RSV bit set without negotiated extension")
@@ -159,6 +191,9 @@ func (p *Parser) validateFixedHeader() error {
 	return nil
 }
 
+// beginFrame decodes the complete header into per-frame state and, for the
+// first frame of a data message, initializes message-level state: type,
+// compression flag, UTF-8 validator, output buffers, and read-limit counter.
 func (p *Parser) beginFrame() error {
 	h, _, err := frame.DecodeHeader(p.hdr[:p.hdrNeed])
 	if err != nil {
@@ -176,6 +211,8 @@ func (p *Parser) beginFrame() error {
 		p.ctlLen = 0
 		return nil
 	}
+	// Continuation frames extend the in-flight message; a data frame starts a
+	// fresh one and resets all message-level state.
 	if h.Opcode == frame.OpContinuation {
 		p.msgCount += h.Length
 	} else {
@@ -189,6 +226,9 @@ func (p *Parser) beginFrame() error {
 		}
 		p.msgBuf = p.msgBuf[:0]
 		p.compBuf = p.compBuf[:0]
+		// Size hint for the compressed coalescing buffer: the exact frame length
+		// for an unfragmented frame, otherwise the previous message's compressed
+		// size since the total is not yet known.
 		var size int
 		if h.FIN {
 			if h.Length <= int64(pool.MaxMid) {
@@ -202,6 +242,10 @@ func (p *Parser) beginFrame() error {
 			p.compRef = pool.GetMid(size)
 			p.compBuf = (*p.compRef)[:0]
 		}
+		// A single unfragmented, uncompressed frame can be delivered by aliasing
+		// the caller's buffer (see consumeData). Pre-grow msgBuf to the exact
+		// length anyway as a fallback: if the frame arrives split across reads
+		// the alias path is disabled and this avoids repeated reallocation.
 		p.canAlias = h.FIN && !p.compressed
 		if p.canAlias && int64(cap(p.msgBuf)) < h.Length && h.Length <= presizeCap {
 			p.msgBuf = make([]byte, 0, h.Length)
@@ -213,6 +257,9 @@ func (p *Parser) beginFrame() error {
 	return nil
 }
 
+// consumeControl accumulates a control frame's payload into the fixed ctlBuf,
+// and once complete unmasks it in one pass and dispatches ping/pong/close.
+// Control frames are never fragmented, so the whole payload is unmasked at once.
 func (p *Parser) consumeControl(src []byte, sink Sink) (int, error) {
 	take := int64(len(src))
 	if take > p.remaining {
@@ -240,12 +287,21 @@ func (p *Parser) consumeControl(src []byte, sink Sink) (int, error) {
 	}
 }
 
+// consumeData handles uncompressed data frames. When the entire frame is
+// present in src and nothing has been buffered yet, it takes the zero-copy fast
+// path: the payload is unmasked in place and handed to the sink as an alias of
+// the caller's buffer. Otherwise it coalesces into msgBuf (growing via
+// growMsgBuf), validating UTF-8 incrementally for text messages.
 func (p *Parser) consumeData(src []byte, avail int64, sink Sink) (int, error) {
 	take := avail
 	if take > p.remaining {
 		take = p.remaining
 	}
 
+	// Zero-copy fast path: an entire unfragmented frame is available in one
+	// slice and nothing has been buffered, so deliver the payload as an alias
+	// without copying into msgBuf. Requires full UTF-8 validation up front since
+	// the buffer is not retained after the sink returns.
 	if p.canAlias && len(p.msgBuf) == 0 && take == p.remaining {
 		payload := src[:int(take)]
 		if p.masked {
@@ -262,6 +318,8 @@ func (p *Parser) consumeData(src []byte, avail int64, sink Sink) (int, error) {
 		return int(take), sink.Message(mt, payload)
 	}
 
+	// Frame arrived in pieces (or a message already buffered): fall back to the
+	// copy-and-coalesce path for the remainder of this message.
 	p.canAlias = false
 	start := len(p.msgBuf)
 	need := start + int(take)
@@ -293,9 +351,12 @@ func (p *Parser) consumeData(src []byte, avail int64, sink Sink) (int, error) {
 	data := p.msgBuf
 	ref := p.bigRef
 	p.endFrame()
+	// Remember large message sizes so the next big allocation can be presized.
 	if len(data) > bigEngageThreshold {
 		p.peakHint = len(data)
 	}
+	// The big pool buffer (if used) is returned only after the sink has consumed
+	// the data it backs.
 	p.bigRef = nil
 	p.endMessage()
 	err := sink.Message(mt, data)
@@ -305,8 +366,11 @@ func (p *Parser) consumeData(src []byte, avail int64, sink Sink) (int, error) {
 	return int(take), err
 }
 
+// bigEngageThreshold is the message size at and above which msgBuf growth
+// switches from the heap to the big buffer pool.
 const bigEngageThreshold = pool.MinBig
 
+// nextPow2 returns the smallest power of two >= n (and 1 for n <= 1).
 func nextPow2(n int) int {
 	if n <= 1 {
 		return 1
@@ -314,6 +378,11 @@ func nextPow2(n int) int {
 	return 1 << bits.Len(uint(n-1))
 }
 
+// growMsgBuf enlarges msgBuf to hold need bytes, preserving the start-byte
+// prefix already written. Below bigEngageThreshold it grows on the heap by
+// powers of two (floored at 512); above it switches to the big buffer pool with
+// multiplicative (8x) growth seeded by peakHint. When FIN is known the target is
+// capped at the exact final message size to avoid over-allocating.
 func (p *Parser) growMsgBuf(start, need int) {
 	if need <= bigEngageThreshold {
 		newcap := nextPow2(need)
@@ -354,11 +423,18 @@ func (p *Parser) growMsgBuf(start, need int) {
 	p.msgBuf = (*nb)[:start]
 }
 
+// consumeCompressed coalesces a (possibly fragmented) per-message-deflate
+// message into compBuf, then inflates the whole thing once FIN arrives. The
+// compressed and inflated buffers are drawn from the mid pool when their sizes
+// fall in range, presized from hints recorded on the previous message.
 func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, error) {
 	take := avail
 	if take > p.remaining {
 		take = p.remaining
 	}
+	// Bound the buffered compressed input by the inflate cap: a small compressed
+	// frame can expand past the read limit, but there is no point accumulating
+	// more compressed bytes than could ever inflate within budget.
 	capLimit := p.decompressCap()
 	if len(p.compBuf) > capLimit {
 		if p.compRef != nil {
@@ -381,6 +457,8 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 		p.endFrame()
 		return int(take), nil
 	}
+	// FIN reached: inflate the coalesced payload in one shot. Seed the output
+	// from a pooled buffer sized by the previous message's inflated length.
 	p.compHint = len(p.compBuf)
 	dst := p.inflated[:0]
 	if p.inflatedHint >= pool.MinMid && p.inflatedHint <= pool.MaxMid {
@@ -416,6 +494,10 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 	}
 	mt := p.msgType
 	p.endFrame()
+	// Decompress may have outgrown the pooled buffer and returned a fresh
+	// allocation. If out still backs the pooled buffer, keep the pool buffer
+	// (cleared from p.inflated so it is held by ref until the sink is done);
+	// otherwise the pooled buffer is unused and goes straight back to the pool.
 	ref := p.inflatedRef
 	p.inflatedRef = nil
 	if ref != nil && cap(out) == cap(*ref) {
@@ -430,12 +512,17 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 	}
 	p.endMessage()
 	err := sink.Message(mt, out)
+	// Return the pooled buffer only after the sink has consumed the data.
 	if ref != nil {
 		pool.PutMid(ref)
 	}
 	return int(take), err
 }
 
+// handleClose validates a close frame payload and returns a CloseError carrying
+// the peer's code and reason. Checks run in a fixed order (payload length, then
+// code validity, then reason UTF-8) so that a frame with multiple defects always
+// reports the same first error, matching the pull-mode reader.
 func (p *Parser) handleClose(payload []byte) error {
 	code, reason, perr := frame.ParseClose(payload)
 	if perr == frame.ErrClosePayloadLength {
@@ -452,6 +539,8 @@ func (p *Parser) handleClose(payload []byte) error {
 	return &CloseError{Code: Status(code), Reason: string(reason)}
 }
 
+// decompressCap is the maximum allowed inflated message size: the configured
+// read limit, or a default cap when unlimited.
 func (p *Parser) decompressCap() int {
 	if p.cfg.ReadLimit > 0 {
 		return int(p.cfg.ReadLimit)
@@ -459,18 +548,26 @@ func (p *Parser) decompressCap() int {
 	return defaultMaxMessageSize
 }
 
+// endFrame clears per-frame state and resets the header accumulator so the next
+// frame is read from scratch.
 func (p *Parser) endFrame() {
 	p.inFrame = false
 	p.hdrLen = 0
 	p.hdrNeed = 0
 }
 
+// presizeCap bounds eager exact-length pre-allocation of msgBuf in beginFrame.
 const presizeCap = 64 << 10
 
+// peakBufThreshold / compressedPeakBufThreshold are the capacities above which a
+// reusable buffer is dropped rather than retained between messages.
 const peakBufThreshold = 64 << 10
 
 const compressedPeakBufThreshold = 128 << 10
 
+// shrinkPeak resets b for reuse between messages, but drops (returns nil) a
+// buffer that grew past peakBufThreshold so one outsized message does not pin a
+// large allocation for the connection's lifetime.
 func shrinkPeak(b []byte) []byte {
 	if cap(b) > peakBufThreshold {
 		return nil
@@ -478,6 +575,7 @@ func shrinkPeak(b []byte) []byte {
 	return b[:0]
 }
 
+// shrinkPeakComp is shrinkPeak with the larger compressed-buffer threshold.
 func shrinkPeakComp(b []byte) []byte {
 	if cap(b) > compressedPeakBufThreshold {
 		return nil
@@ -485,6 +583,8 @@ func shrinkPeakComp(b []byte) []byte {
 	return b[:0]
 }
 
+// endMessage clears message-level state and recycles the per-message buffers,
+// keeping moderately sized ones for reuse and dropping oversized ones.
 func (p *Parser) endMessage() {
 	p.msgType = 0
 	p.compressed = false

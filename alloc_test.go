@@ -15,6 +15,10 @@ func assertAllocs(t *testing.T, name string, want float64, f func()) {
 	}
 }
 
+// TestWriteMessageAllocs pins WriteMessage to zero heap allocations per call across
+// a range of payload sizes. The write path reuses pooled buffers and masks/frames in
+// place; a regression that introduces even one allocation per message would multiply
+// across every send and is treated as a correctness failure of the hot path.
 func TestWriteMessageAllocs(t *testing.T) {
 	for _, size := range []int{64, 1024, 16384, 262144} {
 		c := newWriteConn(false)
@@ -27,6 +31,10 @@ func TestWriteMessageAllocs(t *testing.T) {
 	}
 }
 
+// TestReadPathAllocs pins NextReader plus a full drain of the message to at most one
+// allocation per message across payload sizes. Reads stream into a caller-supplied
+// scratch buffer, so the steady-state read path must not allocate per frame or per
+// Read; the single permitted allocation budgets the reader object itself.
 func TestReadPathAllocs(t *testing.T) {
 	scratch := make([]byte, 32<<10)
 	drain := func(c *Conn) func() {
