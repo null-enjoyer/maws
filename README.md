@@ -27,9 +27,15 @@ optional faster compression engine is a separate opt-in module. API docs live at
 
 ## Why maws?
 
-maws is **performance-first**. It owns its API — no compatibility baggage — and ships an epoll event
-loop that the goroutine-per-connection model can't match for idle-connection density. Concretely:
+maws is **performance-first**, and its standout is the opt-in **epoll `Engine`** — an event loop that
+holds many thousands of mostly-idle connections without a goroutine apiece, for connection density
+the goroutine-per-connection model can't match. You don't pay for it up front: the blocking `Conn`
+is the easy default, and you reach for the `Engine` when connection scale is the bottleneck
+([which should I use?](#which-runtime-conn-vs-engine)).
 
+- **An opt-in epoll event loop.** The `Engine` drives I/O from a small worker pool over epoll (Linux;
+  a transparent goroutine-per-connection fallback elsewhere), so idle connections cost memory rather
+  than goroutines.
 - **Low, pinned allocations.** `WriteMessage` is **0 allocs/op** and streaming `NextReader` is **1
   alloc/op** — not an aspiration but a guarantee enforced on every CI run by `alloc_test.go`.
 - **Two runtimes, one verified protocol.** The blocking `Conn` and the epoll `Engine` share one set
@@ -135,6 +141,23 @@ proxied or pre-TLS-wrapped connection).
 
 See [`examples/`](examples/) for runnable echo, engine, client, chat, and compression programs.
 
+## Which runtime? `Conn` vs `Engine`
+
+Both serve the same protocol over the same codec; they differ only in the concurrency model. Start
+with the blocking `Conn`; move to the `Engine` when idle-connection density is your bottleneck.
+
+| | blocking `Conn` (default) | epoll `Engine` (opt-in) |
+|---|---|---|
+| **model** | goroutine per connection; you call `ReadMessage` / `WriteMessage` | event loop; you implement `Handle(conn, type, data)` |
+| **best for** | per-message work (DB, business logic), request/response, moderate connection counts | very many *mostly-idle* connections — presence, pub/sub, fan-out |
+| **handler may block?** | yes — it runs on your own goroutine | **no** — it runs on a shared event-loop goroutine; offload slow work and write back from another goroutine |
+| **reads & deadlines** | full: streaming `NextReader`, per-connection `SetReadDeadline` | the handler `Conn` is **write-only** (the loop drives reads); no per-connection deadline |
+| **platform** | all | epoll on Linux; transparent goroutine-per-connection fallback elsewhere |
+| **rule of thumb** | **start here** | switch when you hold tens of thousands of connections that are idle most of the time |
+
+In short: the `Conn` trades a goroutine per connection for a simple, fully-featured blocking API; the
+`Engine` trades that ergonomics for connection density. Most services should start with `Conn`.
+
 ## Drop-in migration (`compat`)
 
 Already using gorilla, coder, or gws? The `compat/*` packages present each library's public API —
@@ -205,7 +228,9 @@ non-empty text/binary messages, and enforces a zip-bomb cap on the *decompressed
 `package maws` exposes the deflate seam as exported type aliases — `FlateFactory`, `FlateWriter`,
 `FlateReader` — and both `Upgrader` and `Dialer` carry a `FlateFactory` field. A **nil
 `FlateFactory` selects the default: stdlib `compress/flate`**, which keeps the core dependency-free.
-The `Engine` inherits the factory from its embedded `Upgrader`.
+The `Engine` inherits the factory from its embedded `Upgrader`. Any type satisfying `FlateFactory`
+works — drop in a pooled or cgo-backed deflate codec of your own; the negotiated extension and wire
+format stay standard `permessage-deflate` (RFC 1951 deflate) either way.
 
 To opt into the faster [`klauspost/compress`](https://github.com/klauspost/compress) flate engine,
 add the separate `compress/klauspost` module and supply its factory:
