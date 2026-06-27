@@ -27,12 +27,21 @@
 // goroutine-per-connection implementation with the same API, so application
 // code is portable without build tags.
 //
+// As a rule of thumb, start with Conn and move to the Engine only when
+// idle-connection density is the bottleneck: the Engine trades ergonomics for
+// scale. Its Handler runs on a shared event-loop goroutine and must not block,
+// and the Conn it receives is write-only (the loop drives reads).
+//
 // # Compression
 //
-// permessage-deflate is negotiated during the handshake when enabled via the
-// Compression option on Upgrader or Dialer. The flate codec used for
-// compression and decompression is pluggable through a FlateFactory, allowing
-// callers to supply pooled or alternative implementations.
+// permessage-deflate (RFC 7692) is negotiated during the handshake when enabled
+// via the Compression option on Upgrader or Dialer; it is off by default and
+// uses no context takeover in either direction. The DEFLATE codec is pluggable
+// through a FlateFactory: a nil factory selects the standard library
+// compress/flate (keeping the core dependency-free), while the separate
+// github.com/null-enjoyer/maws/compress/klauspost module supplies a faster engine
+// that emits identical RFC 1951 bytes. Any implementation satisfying
+// FlateFactory may be supplied.
 //
 // # Allocations
 //
