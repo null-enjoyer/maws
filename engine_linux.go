@@ -46,7 +46,14 @@ var (
 const defaultWriteQueueLimitFloor = 4 << 20
 
 // engineReadBufSize is the size of each shard's reusable read scratch buffer.
-const engineReadBufSize = 256 << 10
+//
+// At 2 MiB a single syscall.Read can deliver an entire ≤~1 MiB WebSocket frame
+// in one fed slice, which lets the parser take its zero-copy aliasing path (see
+// internal/proto/parser.go) instead of copy-and-coalescing a frame split across
+// reads. The buffer is per-shard and loop-owned (one per event-loop goroutine,
+// reused across every connection on that shard), so it is independent of the
+// connection count: 32 shards × 2 MiB ≈ 64 MiB of resident scratch total.
+const engineReadBufSize = 2 << 20
 
 // engineReadyCap is the capacity of each shard's epoll ready-event buffer, i.e.
 // the maximum number of ready FDs reaped per Wait call.
@@ -192,14 +199,10 @@ func (e *Engine) register(netConn net.Conn, br *bufio.Reader, subprotocol string
 	// Pin the connection to a shard by fd; all of its I/O runs on that loop.
 	s := e.shards[fd%e.nShards]
 	ec := &engineConn{
-		fd:           fd,
-		shard:        s,
-		handler:      e.handler,
-		openHandler:  e.openHandler,
-		closeHandler: e.closeHandler,
-		remoteAddr:   raddr,
-		localAddr:    laddr,
-		wqLimit:      e.wqLimit,
+		fd:         fd,
+		shard:      s,
+		remoteAddr: raddr,
+		localAddr:  laddr,
 		parser: proto.NewParser(proto.Config{
 			IsServer:     true,
 			Deflate:      compressed,
@@ -207,8 +210,11 @@ func (e *Engine) register(netConn net.Conn, br *bufio.Reader, subprotocol string
 			FlateFactory: e.upgrader.FlateFactory,
 		}),
 	}
-	enc := &engineNetConn{ec: ec}
-	ec.conn = newConn(enc, nil, true, connOpts{
+	// engineConn is itself the net.Conn the public Conn writes through: it
+	// funnels output into the outbound queue and rejects reads (the shard loop
+	// drives reads via the parser, never through Conn). The shared handlers and
+	// queue limit are read from the Engine at dispatch, not copied per conn.
+	ec.conn = newConn(ec, nil, true, connOpts{
 		subprotocol:     subprotocol,
 		writeBufferSize: e.upgrader.WriteBufferSize,
 		maxMessageSize:  e.readLimit,
@@ -429,8 +435,8 @@ func (s *shard) registerConn(ec *engineConn, pipelined []byte) {
 			s.teardown(ec, fmt.Errorf("ws: handler panic: %v", r))
 		}
 	}()
-	if ec.openHandler != nil {
-		ec.openHandler.HandleOpen(ec.conn)
+	if oh := ec.shard.e.openHandler; oh != nil {
+		oh.HandleOpen(ec.conn)
 	}
 	// Feed buffered bytes only after the open callback, so HandleOpen always
 	// observes the connection before its first message.
@@ -647,11 +653,11 @@ func (s *shard) teardown(ec *engineConn, cause error) {
 	_ = syscall.Close(ec.fd)
 	ec.wmu.Unlock()
 	atomic.AddInt64(&s.count, -1)
-	if ec.closeHandler != nil {
+	if ch := ec.shard.e.closeHandler; ch != nil {
 		if ec.closeCause != nil {
 			cause = ec.closeCause
 		}
-		ec.closeHandler.HandleClose(ec.conn, cause)
+		ch.HandleClose(ec.conn, cause)
 	}
 }
 
@@ -667,18 +673,18 @@ func (s *shard) shutdownConns() {
 }
 
 // engineConn is the engine's per-connection state. It bridges the duped socket
-// fd and its shard to the public *Conn and the frame parser. Fields are owned
-// by the shard loop except where guarded by wmu, which protects the outbound
-// queue and may be taken from arbitrary goroutines via engineNetConn.
+// fd and its shard to the public *Conn and the frame parser, and is itself the
+// net.Conn the public Conn writes through (see the Write/writeFrame methods
+// below). Fields are owned by the shard loop except where guarded by wmu, which
+// protects the outbound queue and may be taken from arbitrary goroutines via the
+// write methods. The per-message handler, open/close handlers and the queue
+// limit are identical for every connection, so they are read from the Engine
+// (ec.shard.e) at dispatch rather than copied into each engineConn.
 type engineConn struct {
 	fd     int           // duped socket file descriptor
 	shard  *shard        // owning shard
 	conn   *Conn         // public connection wrapper handed to callbacks
 	parser *proto.Parser // inbound frame parser
-
-	handler      Handler      // per-message callback
-	openHandler  OpenHandler  // optional open callback (nil if unimplemented)
-	closeHandler CloseHandler // optional close callback (nil if unimplemented)
 
 	remoteAddr net.Addr // captured peer address (fd carries none)
 	localAddr  net.Addr // captured local address
@@ -692,8 +698,6 @@ type engineConn struct {
 	woff          int        // offset of first unsent byte in wq
 	epolloutArmed bool       // true while EPOLLOUT is registered for this fd
 	closed        bool       // true once the fd has been closed
-
-	wqLimit int // backlog cap in bytes; 0 disables the slow-consumer check
 }
 
 // Message implements the parser callback for a completed data message. It maps
@@ -709,7 +713,7 @@ func (ec *engineConn) Message(typ proto.MessageType, data []byte) error {
 	default:
 		return fmt.Errorf("ws: internal error: unknown proto message type %d", typ)
 	}
-	return ec.handler.Handle(ec.conn, mt, data)
+	return ec.shard.e.handler.Handle(ec.conn, mt, data)
 }
 
 // Control implements the parser callback for control frames. Pings are
@@ -723,20 +727,18 @@ func (ec *engineConn) Control(op proto.Opcode, data []byte) error {
 	return nil
 }
 
-// engineNetConn is the net.Conn-shaped writer the public *Conn writes through.
-// It funnels all output into the engineConn's outbound queue and never reads
-// (the engine drives reads via epoll instead).
-type engineNetConn struct {
-	ec *engineConn // the connection this writer feeds
-}
+// engineConn is itself the net.Conn the public *Conn writes through: the methods
+// below (Write, writeFrame, Read, Close, the addr and deadline accessors) make
+// it satisfy net.Conn and frameWriter directly, sparing a separate wrapper
+// allocation per connection. They funnel output into the outbound queue and
+// reject reads, since the shard loop drives reads via epoll instead.
 
 // Write attempts an immediate non-blocking send and queues whatever the kernel
 // could not accept, arming EPOLLOUT so onWritable finishes the flush. It is the
-// fast path used for single-buffer writes. If the backlog would exceed wqLimit
-// the connection is scheduled for slow-consumer teardown. Safe to call off the
-// shard loop; serialized by wmu.
-func (w *engineNetConn) Write(p []byte) (int, error) {
-	ec := w.ec
+// fast path used for single-buffer writes. If the backlog would exceed the
+// Engine's WriteQueueLimit the connection is scheduled for slow-consumer
+// teardown. Safe to call off the shard loop; serialized by wmu.
+func (ec *engineConn) Write(p []byte) (int, error) {
 	ec.wmu.Lock()
 	defer ec.wmu.Unlock()
 	if ec.closed {
@@ -764,7 +766,7 @@ func (w *engineNetConn) Write(p []byte) (int, error) {
 	}
 	// Enforce the slow-consumer cap on unsent bytes; teardown is deferred to
 	// the loop because we hold wmu here.
-	if ec.wqLimit > 0 && len(ec.wq)-ec.woff > ec.wqLimit {
+	if lim := ec.shard.e.wqLimit; lim > 0 && len(ec.wq)-ec.woff > lim {
 		s := ec.shard
 		s.enqueue(func() { s.teardown(ec, errEngineSlowConsumer) })
 		return 0, errEngineSlowConsumer
@@ -779,8 +781,7 @@ func (w *engineNetConn) Write(p []byte) (int, error) {
 // separate syscall for the header. Any unsent remainder of either slice is
 // appended to the queue in order. Safe to call off the shard loop; serialized
 // by wmu.
-func (w *engineNetConn) writeFrame(header, payload []byte) (int, error) {
-	ec := w.ec
+func (ec *engineConn) writeFrame(header, payload []byte) (int, error) {
 	ec.wmu.Lock()
 	defer ec.wmu.Unlock()
 	if ec.closed {
@@ -811,7 +812,7 @@ func (w *engineNetConn) writeFrame(header, payload []byte) (int, error) {
 			hoff = len(header)
 		}
 	}
-	if ec.wqLimit > 0 && len(ec.wq)-ec.woff > ec.wqLimit {
+	if lim := ec.shard.e.wqLimit; lim > 0 && len(ec.wq)-ec.woff > lim {
 		s := ec.shard
 		s.enqueue(func() { s.teardown(ec, errEngineSlowConsumer) })
 		return 0, errEngineSlowConsumer
@@ -833,13 +834,12 @@ func (ec *engineConn) armEpolloutLocked() {
 }
 
 // Read always fails: the engine owns reads via epoll, so the public Conn must
-// never read through this writer.
-func (w *engineNetConn) Read(p []byte) (int, error) { return 0, errEngineNoRead }
+// never read through this transport.
+func (ec *engineConn) Read(p []byte) (int, error) { return 0, errEngineNoRead }
 
 // Close schedules teardown of the connection on its shard loop and returns
 // immediately. Idempotent via the tornDown check and teardown's own guard.
-func (w *engineNetConn) Close() error {
-	ec := w.ec
+func (ec *engineConn) Close() error {
 	if ec.tornDown.Load() {
 		return nil
 	}
@@ -849,19 +849,19 @@ func (w *engineNetConn) Close() error {
 }
 
 // LocalAddr returns the connection's local address.
-func (w *engineNetConn) LocalAddr() net.Addr { return w.ec.localAddr }
+func (ec *engineConn) LocalAddr() net.Addr { return ec.localAddr }
 
 // RemoteAddr returns the connection's peer address.
-func (w *engineNetConn) RemoteAddr() net.Addr { return w.ec.remoteAddr }
+func (ec *engineConn) RemoteAddr() net.Addr { return ec.remoteAddr }
 
 // SetDeadline is unsupported on the engine and always returns errEngineDeadline.
-func (w *engineNetConn) SetDeadline(t time.Time) error { return errEngineDeadline }
+func (ec *engineConn) SetDeadline(t time.Time) error { return errEngineDeadline }
 
 // SetReadDeadline is unsupported on the engine and always returns errEngineDeadline.
-func (w *engineNetConn) SetReadDeadline(t time.Time) error { return errEngineDeadline }
+func (ec *engineConn) SetReadDeadline(t time.Time) error { return errEngineDeadline }
 
 // SetWriteDeadline is unsupported on the engine and always returns errEngineDeadline.
-func (w *engineNetConn) SetWriteDeadline(t time.Time) error { return errEngineDeadline }
+func (ec *engineConn) SetWriteDeadline(t time.Time) error { return errEngineDeadline }
 
 // drainQueued makes a best-effort synchronous flush of the outbound queue,
 // used during lingering teardown to push a queued close frame before the fd is

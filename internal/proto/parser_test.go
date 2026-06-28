@@ -1006,3 +1006,110 @@ func TestDeflateFragmentedWonBandStaysOffPool(t *testing.T) {
 		t.Fatalf("small-message fragmented message pooled compBuf (compRef != nil): off-pool invariant broken")
 	}
 }
+
+// fragmentedData splits an uncompressed payload into nFrags masked WebSocket
+// frames: a leading data frame plus continuation frames, FIN set only on the
+// last. This mirrors how the gorilla bench client delivers large messages as a
+// run of ~4 KiB continuation frames, which defeats the parser's alias/presize
+// fast paths and forces coalescing through msgBuf/growMsgBuf.
+func fragmentedData(payload []byte, nFrags int) []byte {
+	if nFrags < 1 {
+		nFrags = 1
+	}
+	chunk := (len(payload) + nFrags - 1) / nFrags
+	if chunk < 1 {
+		chunk = 1
+	}
+	var out []byte
+	first := true
+	for i := 0; i < len(payload); i += chunk {
+		end := i + chunk
+		if end > len(payload) {
+			end = len(payload)
+		}
+		f := wireFrame{fin: end >= len(payload), masked: true, payload: payload[i:end]}
+		if first {
+			f.opcode = opBinary
+			first = false
+		} else {
+			f.opcode = opCont
+		}
+		out = append(out, f.encode()...)
+	}
+	return out
+}
+
+// TestFragmentedMidReassemblyAllocs proves the mid-range fix: a 256 KiB message
+// delivered as many small continuation frames now reassembles through the mid
+// pool with ~0 steady-state allocations across repeated messages, where it
+// previously bare-heap re-allocated (and re-zeroed) the whole buffer per message
+// because shrinkPeak drops anything > 64 KiB. The decoded payload is verified
+// for correctness, and the parser must keep using midRef (not bigRef) for this
+// 256 KiB band.
+func TestFragmentedMidReassemblyAllocs(t *testing.T) {
+	if raceEnabled {
+		t.Skip("AllocsPerRun is unreliable under -race; the alloc gate runs without -race")
+	}
+	const size = 256 << 10 // power-of-two -> exact mid size class (1<<18)
+	payload := randPayload(size)
+	frag := fragmentedData(payload, 64) // ~4 KiB continuation frames
+
+	// Correctness: every repeated fragmented message decodes to the exact bytes,
+	// and the reassembly is pinned to the mid tier (midRef), never the big tier.
+	{
+		p := NewParser(Config{IsServer: true})
+		for i := 0; i < 3; i++ {
+			s := &recSink{}
+			if _, err := p.Parse(append([]byte(nil), frag...), s); err != nil {
+				t.Fatalf("round %d: parse: %v", i, err)
+			}
+			if len(s.events) != 1 || s.events[0].typ != Binary || !bytes.Equal(s.events[0].data, payload) {
+				t.Fatalf("round %d: fragmented 256 KiB message mis-delivered", i)
+			}
+		}
+	}
+
+	// Mid-tier engagement: while stalled mid-message (last frame withheld) the
+	// in-flight buffer is checked out from the mid pool, not the big pool.
+	{
+		p := NewParser(Config{IsServer: true})
+		partial := frag[:len(frag)-1]
+		if _, err := p.Parse(append([]byte(nil), partial...), &recSink{}); err != nil {
+			t.Fatalf("stalled parse: %v", err)
+		}
+		if p.midRef == nil {
+			t.Fatalf("256 KiB fragmented reassembly did not check out a pooled mid buffer (midRef == nil)")
+		}
+		if p.bigRef != nil {
+			t.Fatalf("256 KiB fragmented reassembly used the big tier (bigRef != nil); expected mid tier")
+		}
+		if got := cap(p.msgBuf); got > pool.MaxMid {
+			t.Fatalf("pooled msgBuf cap=%d exceeds MaxMid=%d", got, pool.MaxMid)
+		}
+	}
+
+	// Steady-state allocation gate: drive the same fragmented message through one
+	// parser repeatedly. After warmup the per-message GetMid is served from the
+	// pool (PutMid returned the prior buffer), so allocs/op collapses to ~0.
+	sink := discardSink{}
+	measure := func(stream []byte) float64 {
+		p := NewParser(Config{IsServer: true})
+		for i := 0; i < 4; i++ {
+			if _, err := p.Parse(stream, sink); err != nil {
+				t.Fatalf("warmup: %v", err)
+			}
+		}
+		return testing.AllocsPerRun(200, func() {
+			if _, err := p.Parse(stream, sink); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	single := wireFrame{fin: true, opcode: opBinary, payload: payload, masked: true}.encode()
+	singleAllocs := measure(single)
+	fragAllocs := measure(frag)
+	t.Logf("256 KiB: single-frame(alias) %.2f allocs/op, fragmented(64 frames, mid pool) %.2f allocs/op", singleAllocs, fragAllocs)
+	if fragAllocs > 1 {
+		t.Fatalf("fragmented 256 KiB reassembly %.2f allocs/op: mid pool not engaged for steady-state reuse (want ~0)", fragAllocs)
+	}
+}

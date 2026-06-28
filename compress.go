@@ -61,10 +61,14 @@ func applyDeflateResponse(extHeaders []string) bool {
 // the default compression level. It is called after a successful handshake
 // negotiation.
 func (c *Conn) enableCompression() {
-	c.readDeflate = true
 	c.writeDeflate = true
 	c.enableWriteCompression = true
 	c.compressionLevel = defaultCompressionLevel
+	// The inbound deflate flag lives on the pull-mode read state, which an
+	// Engine-driven connection (reads handled by the parser) does not carry.
+	if c.connRead != nil {
+		c.readDeflate = true
+	}
 }
 
 // shouldCompressData reports whether an outbound data frame should be compressed:

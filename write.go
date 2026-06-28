@@ -3,6 +3,7 @@ package maws
 import (
 	"errors"
 	"io"
+	"net"
 
 	"github.com/null-enjoyer/maws/internal/frame"
 	"github.com/null-enjoyer/maws/internal/pool"
@@ -129,6 +130,32 @@ func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool, raw
 				return err
 			}
 			if _, werr := fw.writeFrame(c.wscratch[:hn], data); werr != nil {
+				c.writeErr = werr
+				return werr
+			}
+			return nil
+		}
+		// The transport is not a frameWriter (the common maws-Conn case: a
+		// hijacked *net.TCPConn, *tls.Conn, or *prefixConn). Fall back to a
+		// vectored write of header+payload via net.Buffers: on *net.TCPConn this
+		// is one writev syscall with no payload copy; on other transports it
+		// degrades to sequential Writes, still without concatenating the payload.
+		// WriteTo runs synchronously under the write lock, so referencing
+		// c.wscratch and data (server frames are unmasked) stays valid for the
+		// duration of the call. connRead is non-nil on every conn that reaches
+		// this branch (Engine conns took the frameWriter path); guard defensively.
+		if c.connRead != nil {
+			hn, err := frame.EncodeHeader(c.wscratch[:frame.MaxHeaderSize], h)
+			if err != nil {
+				return err
+			}
+			// Rebuild the net.Buffers header over the stable backing array each
+			// call: WriteTo consumes (advances/nils) the slice, so the value must
+			// not be retained, but the array itself never reallocates -> 0 alloc.
+			c.wvec[0] = c.wscratch[:hn]
+			c.wvec[1] = data
+			c.wbufs = net.Buffers(c.wvec[:])
+			if _, werr := c.wbufs.WriteTo(c.conn); werr != nil {
 				c.writeErr = werr
 				return werr
 			}

@@ -50,8 +50,9 @@ type Parser struct {
 	inflated   []byte
 	utf8       utf8x.Validator
 
+	midRef   *[]byte // pooled mid buffer currently backing msgBuf, if any
 	bigRef   *[]byte // pooled big buffer currently backing msgBuf, if any
-	peakHint int     // largest message seen, used to presize future big buffers
+	peakHint int     // largest message seen, used to presize future reassembly buffers
 
 	compRef      *[]byte // pooled mid buffer backing compBuf, if any
 	inflatedRef  *[]byte // pooled mid buffer backing inflated, if any
@@ -349,26 +350,30 @@ func (p *Parser) consumeData(src []byte, avail int64, sink Sink) (int, error) {
 	}
 	mt := p.msgType
 	data := p.msgBuf
-	ref := p.bigRef
+	midRef := p.midRef
+	bigRef := p.bigRef
 	p.endFrame()
-	// Remember large message sizes so the next big allocation can be presized.
-	if len(data) > bigEngageThreshold {
+	// Remember message sizes above the heap-retain threshold so the next pooled
+	// reassembly (mid or big tier) can be presized in one shot. Bounded by the
+	// read limit, which already caps len(data).
+	if len(data) > peakBufThreshold {
 		p.peakHint = len(data)
 	}
-	// The big pool buffer (if used) is returned only after the sink has consumed
-	// the data it backs.
+	// A pooled buffer (mid or big) is returned only after the sink has consumed
+	// the data it backs; capture the refs locally and nil the fields before the
+	// synchronous sink call so the buffer stays valid for its whole duration.
+	p.midRef = nil
 	p.bigRef = nil
 	p.endMessage()
 	err := sink.Message(mt, data)
-	if ref != nil {
-		pool.PutBig(ref)
+	if midRef != nil {
+		pool.PutMid(midRef)
+	}
+	if bigRef != nil {
+		pool.PutBig(bigRef)
 	}
 	return int(take), err
 }
-
-// bigEngageThreshold is the message size at and above which msgBuf growth
-// switches from the heap to the big buffer pool.
-const bigEngageThreshold = pool.MinBig
 
 // nextPow2 returns the smallest power of two >= n (and 1 for n <= 1).
 func nextPow2(n int) int {
@@ -379,33 +384,30 @@ func nextPow2(n int) int {
 }
 
 // growMsgBuf enlarges msgBuf to hold need bytes, preserving the start-byte
-// prefix already written. Below bigEngageThreshold it grows on the heap by
-// powers of two (floored at 512); above it switches to the big buffer pool with
-// multiplicative (8x) growth seeded by peakHint. When FIN is known the target is
-// capped at the exact final message size to avoid over-allocating.
+// prefix already written. It first predicts this message's final capacity
+// (target) from peakHint and, when FIN is known, the exact final length, then
+// routes to one of three tiers by that prediction:
+//
+//   - target <= peakBufThreshold (64 KiB): grow on the heap by powers of two
+//     (floored at 512). These buffers are retained between messages by
+//     shrinkPeak, so they must NOT be pooled (pooling would double-use them).
+//     Routing by the predicted size keeps a message whose final length stays
+//     small on the retained heap buffer even if a prior large message raised
+//     peakHint.
+//   - target <= pool.MaxMid (2 MiB): draw from the mid pool, tracked in
+//     p.midRef. This is the fragmented mid-range reassembly band (e.g. gorilla's
+//     ~4 KiB continuation frames) that previously bare-heap allocated on every
+//     message because shrinkPeak drops anything > 64 KiB. Predicting from
+//     peakHint lets the FIRST grow of a steady same-size message jump straight
+//     to the full pooled buffer, skipping the heap-doubling ladder entirely, so
+//     repeated messages reuse one pooled buffer at ~0 allocations.
+//   - target > pool.MaxMid: draw from the big pool, tracked in p.bigRef.
+//
+// On a regrow the prefix is copied into the new buffer and the old pooled buffer
+// is returned to its tier (releaseMsgRefs), including across the mid->big
+// boundary.
 func (p *Parser) growMsgBuf(start, need int) {
-	if need <= bigEngageThreshold {
-		newcap := nextPow2(need)
-		if newcap < 512 {
-			newcap = 512
-		}
-		if p.fin {
-			if bound := start + int(p.remaining); bound < newcap {
-				newcap = bound
-			}
-		}
-		if newcap < need {
-			newcap = need
-		}
-		grown := make([]byte, start, newcap)
-		copy(grown, p.msgBuf)
-		p.msgBuf = grown
-		return
-	}
 	target := need
-	if g := cap(p.msgBuf) * 8; g > target {
-		target = g
-	}
 	if p.peakHint > target {
 		target = p.peakHint
 	}
@@ -417,10 +419,72 @@ func (p *Parser) growMsgBuf(start, need int) {
 	if target < need {
 		target = need
 	}
+
+	if target <= peakBufThreshold {
+		// Heap tier: retained across messages by shrinkPeak, so never pooled.
+		newcap := nextPow2(target)
+		if newcap < 512 {
+			newcap = 512
+		}
+		if newcap < need {
+			newcap = need
+		}
+		grown := make([]byte, start, newcap)
+		copy(grown, p.msgBuf)
+		p.msgBuf = grown
+		return
+	}
+
+	if target <= pool.MaxMid {
+		// Mid tier: floor to the smallest pooled class so the (64 KiB, 128 KiB)
+		// sub-band still gets pooled-buffer headroom rather than an exact, unpooled
+		// allocation. GetMid rounds up to a power-of-two class.
+		if target < pool.MinMid {
+			target = pool.MinMid
+		}
+		nb := pool.GetMid(target)
+		copy((*nb)[:start], p.msgBuf[:start])
+		p.releaseMsgRefs()
+		p.midRef = nb
+		p.msgBuf = (*nb)[:start]
+		return
+	}
+
+	// Big tier: keep multiplicative (8x) headroom for the first big message,
+	// before peakHint has had a chance to record its size; re-clamp to the exact
+	// final length when FIN is known.
+	if g := cap(p.msgBuf) * 8; g > target {
+		target = g
+		if p.fin {
+			if bound := start + int(p.remaining); bound < target {
+				target = bound
+			}
+		}
+		if target < need {
+			target = need
+		}
+	}
 	nb := pool.GetBig(target)
 	copy((*nb)[:start], p.msgBuf[:start])
+	p.releaseMsgRefs()
 	p.bigRef = nb
 	p.msgBuf = (*nb)[:start]
+}
+
+// releaseMsgRefs returns whichever pooled buffer currently backs msgBuf (at most
+// one of mid/big is ever set) to its tier and clears the field. Called on a
+// regrow after the prefix has already been copied into the replacement buffer,
+// so it is safe to recycle the old one, including when crossing the mid<->big
+// boundary.
+func (p *Parser) releaseMsgRefs() {
+	if p.midRef != nil {
+		pool.PutMid(p.midRef)
+		p.midRef = nil
+	}
+	if p.bigRef != nil {
+		pool.PutBig(p.bigRef)
+		p.bigRef = nil
+	}
 }
 
 // consumeCompressed coalesces a (possibly fragmented) per-message-deflate
