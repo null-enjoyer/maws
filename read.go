@@ -214,7 +214,7 @@ func (c *Conn) handleClose(payload []byte) error {
 // fails with errEngineRead on Engine-managed connections, which deliver messages
 // through the Handler instead.
 func (c *Conn) beginMessage() (MessageType, error) {
-	if c.br == nil {
+	if c.connRead == nil {
 		return 0, errEngineRead
 	}
 	if c.readErr != nil {
@@ -365,10 +365,41 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	// Pre-size from the opening frame length, but bounded by maxReadAheadAlloc.
+	// Pre-size the result buffer in a single allocation, from two lower bounds:
+	//
+	//   - readRemaining: the opening frame's announced length. This is UNPROVEN —
+	//     a peer can announce a huge first frame without sending it — so it is
+	//     capped at maxReadAheadAlloc (64 KiB) to bound the up-front allocation.
+	//
+	//   - readPeakHint: the largest payload this conn has ACTUALLY delivered on a
+	//     prior message. It is PROVEN (the peer already streamed that many bytes,
+	//     within readLimit) so it may presize up to readLimit. For fragmented
+	//     traffic the announced length is only the first ~4 KiB fragment, so
+	//     without the hint the buffer would climb the growReadBuf doubling ladder
+	//     (64 KiB -> ... -> 512 KiB for a 256 KiB message); the hint collapses
+	//     steady same-size traffic to one exact-size allocation.
+	//
+	// DoS safety: the hint is consulted only when a read limit is configured
+	// (readLimit > 0) and is clamped to readLimit, so the presize can never exceed
+	// the configured ceiling and only grows for conns that have genuinely received
+	// large messages. When readLimit <= 0 (no limit) the hint is NOT used — an
+	// unlimited conn must not be exposed to a large presize — and behavior falls
+	// back to the old min(readRemaining, maxReadAheadAlloc).
 	ahead := c.readRemaining
 	if ahead > maxReadAheadAlloc {
 		ahead = maxReadAheadAlloc
+	}
+	if c.readLimit > 0 && c.readPeakHint > 0 {
+		hint := int64(c.readPeakHint)
+		if hint > c.readLimit {
+			hint = c.readLimit
+		}
+		// +1 spare byte so the terminating zero-length EOF read is taken via
+		// r.Read (which returns io.EOF at the boundary) instead of tripping the
+		// len==cap growth check and forcing a reallocation.
+		if hint+1 > ahead {
+			ahead = hint + 1
+		}
 	}
 	buf := make([]byte, 0, ahead)
 	for {
@@ -384,6 +415,13 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 		n, rerr := r.Read(buf[len(buf):cap(buf)])
 		buf = buf[:len(buf)+n]
 		if rerr == io.EOF {
+			// Learn the peak delivered payload size so the next same-size message
+			// presizes in one allocation. len(buf) counts bytes the peer actually
+			// delivered, so the hint only ever reflects proven sizes — an attacker
+			// cannot inflate the presize without first sending that many bytes.
+			if len(buf) > c.readPeakHint {
+				c.readPeakHint = len(buf)
+			}
 			return mt, buf, nil
 		}
 		if rerr != nil {
@@ -393,25 +431,36 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 }
 
 // growReadBuf returns a copy of buf with larger capacity. When the remaining
-// byte count is known (knownRemaining > 0) it grows aggressively (8x) and clamps
-// to the known total plus one spare byte, so the final, EOF-returning read fits
-// without a further growth; otherwise it doubles (2x). Growth is floored at 512
-// bytes to avoid a flurry of tiny early reallocations.
+// byte count is known (knownRemaining > 0) it grows directly to the known final
+// size in one step (len(buf)+knownRemaining plus one spare byte, so the separate
+// EOF-returning read — which arrives after readRemaining hits 0 — fits without a
+// further growth); otherwise it doubles (2x). Growth is floored at 512 bytes to
+// avoid a flurry of tiny early reallocations.
 func growReadBuf(buf []byte, knownRemaining int64) []byte {
-	factor := 8
-	if knownRemaining <= 0 {
-		factor = 2
-	}
-	n := cap(buf) * factor
-	if n < 512 {
-		n = 512
-	}
+	var n int
 	if knownRemaining > 0 {
-		if total := int64(len(buf)) + knownRemaining; int64(n) >= total {
-			n = int(total) + 1
+		// Grow straight to the exact final size. knownRemaining is the frame's
+		// announced length, already bounded by the connection read limit during
+		// frame parsing, so this stays DoS-safe (growth only happens after bytes
+		// have actually been read). Compute in int64 and clamp to the platform
+		// int max to guard against overflow on 32-bit builds.
+		total := int64(len(buf)) + knownRemaining + 1
+		if total > maxReadBufCap {
+			total = maxReadBufCap
+		}
+		n = int(total)
+	} else {
+		n = cap(buf) * 2
+		if n < 512 {
+			n = 512
 		}
 	}
 	grown := make([]byte, len(buf), n)
 	copy(grown, buf)
 	return grown
 }
+
+// maxReadBufCap is the largest capacity growReadBuf can request, i.e. the
+// largest value representable by int on this platform. It bounds the int64 size
+// arithmetic before the conversion back to int.
+const maxReadBufCap = int64(^uint(0) >> 1)

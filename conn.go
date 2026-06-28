@@ -78,8 +78,6 @@ type Conn struct {
 	isServer    bool     // true on the server side; clients must mask outgoing frames
 	subprotocol string   // negotiated subprotocol, or "" if none
 
-	br *bufio.Reader // buffered reader over conn, owning any bytes already read past the handshake
-
 	mu sync.Mutex // serializes all writes to conn
 
 	writeErr  error // sticky write error; once set, all further writes fail
@@ -90,7 +88,7 @@ type Conn struct {
 
 	controlBuf [frame.MaxHeaderSize + frame.MaxControlPayload]byte // scratch for encoding one control frame (header + payload)
 
-	wscratch [256]byte // small scratch buffer reused by the write path
+	wscratch [wscratchSize]byte // small scratch buffer reused by the write path
 
 	writerGen  uint64       // generation stamp invalidating stale streaming Writers
 	writerOpen bool         // true while a streaming message writer is open
@@ -99,7 +97,6 @@ type Conn struct {
 
 	maskRNG *rand.ChaCha8 // masking-key source, seeded once per client connection (nil on servers)
 
-	readDeflate            bool // peer may send compressed messages (negotiated)
 	writeDeflate           bool // we may send compressed messages (negotiated)
 	enableWriteCompression bool // run-time toggle gating outgoing compression
 	compressionLevel       int  // flate level applied to outgoing messages
@@ -111,6 +108,32 @@ type Conn struct {
 	writerCompress bool   // whether the in-progress streamed message is being compressed
 
 	writeCompRef *[]byte // pooled buffer currently borrowed for compression output, returned to the pool when done
+
+	// rd holds the pull-mode read machinery and is nil on connections whose
+	// reads are driven externally (the Linux Engine parses frames itself via a
+	// proto.Parser and never reads through Conn). Keeping it behind a pointer
+	// spares every Engine connection the ~800 bytes of read state below. The
+	// embedded fields are promoted, so the read path (read.go, compress.go)
+	// addresses them as c.readErr, c.br, etc.; those paths run only after a
+	// nil-rd guard (see beginMessage), so the promotion never dereferences nil.
+	*connRead
+}
+
+// wscratchSize is the capacity of Conn.wscratch, the inline buffer the write
+// path uses to frame a control frame's header or a tiny data message without
+// touching the buffer pool. It only needs to cover a max-size frame header plus
+// a small payload; larger payloads are framed through the pool.
+const wscratchSize = 64
+
+// connRead is the per-connection pull-mode read state: the buffered reader plus
+// every frame- and message-level decode field and scratch buffer used by Conn's
+// own read path (read.go and the read half of compress.go). It is allocated only
+// for connections that read through Conn (clients, Conn-driven servers, and the
+// portable goroutine-per-conn Engine); the Linux epoll Engine leaves it nil.
+type connRead struct {
+	br *bufio.Reader // buffered reader over conn, owning any bytes already read past the handshake
+
+	readDeflate bool // peer may send compressed messages (negotiated)
 
 	readCompressed  bool   // current inbound message carried RSV1 (compressed)
 	readCompBuf     []byte // accumulates raw compressed payload before inflation
@@ -128,10 +151,26 @@ type Conn struct {
 	readerGen     uint64          // generation stamp invalidating stale streaming Readers
 	readLimit     int64           // per-message size limit enforced while reading
 	readMsgCount  int64           // bytes accumulated for the current message, checked against readLimit
+	readPeakHint  int             // largest data-message payload actually delivered on this conn; presizes ReadMessage (bounded by readLimit)
 	readUTF8      utf8x.Validator // incremental UTF-8 validator for text messages
 
 	readHeaderBuf  [frame.MaxHeaderSize]byte     // scratch for reading a frame header
 	readControlBuf [frame.MaxControlPayload]byte // scratch for reading a control frame payload
+
+	// wvec is a stable two-element backing array for the server's vectored
+	// write fallback (writeDataFrameLocked). net.Buffers.WriteTo consumes the
+	// slice it is given, so a fresh net.Buffers header (wbufs) is rebuilt over
+	// this fixed array on each call, keeping the large-message write path
+	// 0-alloc. wbufs holds that header in this heap-resident struct rather than
+	// in a stack local: WriteTo takes the address of its receiver and leaks it
+	// into an interface method (the buffersWriter fast path), which would force
+	// a stack temporary to escape and cost one alloc per call; a field address
+	// is already on the heap, so no allocation occurs. Both live here (not on
+	// Conn) so they never grow the lean Conn footprint: connRead is allocated
+	// only for pull-mode/maws-Conn, exactly the connections that take this path;
+	// Engine conns (nil connRead) use writeFrame instead.
+	wvec  [2][]byte
+	wbufs net.Buffers
 }
 
 // newConn builds a Conn around an already-upgraded transport and its buffered
@@ -147,10 +186,16 @@ func newConn(nc net.Conn, br *bufio.Reader, isServer bool, opts connOpts) *Conn 
 		conn:            nc,
 		isServer:        isServer,
 		subprotocol:     opts.subprotocol,
-		br:              br,
 		writeBufferSize: wbs,
-		readLimit:       opts.maxMessageSize,
 		flateFactory:    opts.flateFactory,
+	}
+	// A nil reader marks an Engine-driven connection that never reads through
+	// Conn; only the pull-mode path allocates the cold read state.
+	if br != nil {
+		c.connRead = &connRead{
+			br:        br,
+			readLimit: opts.maxMessageSize,
+		}
 	}
 	if !isServer {
 		var seed [32]byte
@@ -181,8 +226,14 @@ func (c *Conn) SetReadDeadline(t time.Time) error { return c.conn.SetReadDeadlin
 func (c *Conn) SetWriteDeadline(t time.Time) error { return c.conn.SetWriteDeadline(t) }
 
 // SetReadLimit sets the maximum accepted size, in bytes, of a single inbound
-// message. A non-positive limit disables the check.
-func (c *Conn) SetReadLimit(limit int64) { c.readLimit = limit }
+// message. A non-positive limit disables the check. It is a no-op on
+// Engine-driven connections, whose read limit lives on the Engine's parser.
+func (c *Conn) SetReadLimit(limit int64) {
+	if c.connRead == nil {
+		return
+	}
+	c.readLimit = limit
+}
 
 // Close sends a close frame with the given status code and reason and returns
 // once it has been written. It is idempotent: a redundant close after one has
