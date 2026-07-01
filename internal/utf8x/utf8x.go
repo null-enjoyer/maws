@@ -46,9 +46,23 @@ func (v *Validator) Feed(p []byte) bool {
 		case accept:
 			if c < 0x80 {
 				i++
-				// ASCII fast path: skip 8 bytes at a time while every byte is < 0x80.
+				// ASCII fast path: skip 8 bytes at a time while every byte is
+				// < 0x80. Only after a clean 8-byte word does the inner loop
+				// escalate to 32-byte blocks (four words OR-combined, one test),
+				// so short ASCII runs between multibyte characters pay a single
+				// word probe while long runs stream at 32 bytes per branch.
 				for n-i >= 8 && binary.LittleEndian.Uint64(p[i:])&asciiHighBits == 0 {
 					i += 8
+					for n-i >= 32 {
+						w := binary.LittleEndian.Uint64(p[i:]) |
+							binary.LittleEndian.Uint64(p[i+8:]) |
+							binary.LittleEndian.Uint64(p[i+16:]) |
+							binary.LittleEndian.Uint64(p[i+24:])
+						if w&asciiHighBits != 0 {
+							break
+						}
+						i += 32
+					}
 				}
 				continue
 			}

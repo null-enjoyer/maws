@@ -3,12 +3,32 @@ package proto
 import (
 	"encoding/binary"
 	"math/bits"
+	"slices"
 
 	"github.com/null-enjoyer/maws/internal/frame"
 	"github.com/null-enjoyer/maws/internal/pmd"
 	"github.com/null-enjoyer/maws/internal/pool"
 	"github.com/null-enjoyer/maws/internal/utf8x"
 )
+
+// maskCopyThreshold is the chunk size at or above which unmasking with the
+// fused frame.MaskCopy single pass beats copy followed by an in-place
+// frame.Mask. Below it the copy is a vectorized memmove and the mask pass
+// re-reads data still hot in L1, so two passes win; above it the second pass
+// costs a full cache round-trip and fusion wins outright (2.6x at 2 MiB
+// chunks — see BenchmarkMaskCopy/BenchmarkCopyThenMask in internal/frame).
+const maskCopyThreshold = 64 << 10
+
+// maskInto copies src into dst (which must be exactly len(src) bytes) while
+// unmasking, choosing the fused or two-pass strategy by chunk size. It returns
+// the rolling key position for the next chunk, like frame.Mask.
+func maskInto(key [4]byte, pos int, dst, src []byte) int {
+	if len(src) >= maskCopyThreshold {
+		return frame.MaskCopy(key, pos, dst, src)
+	}
+	copy(dst, src)
+	return frame.Mask(key, pos, dst)
+}
 
 const (
 	finBit   byte = 0x80
@@ -81,34 +101,56 @@ func (p *Parser) Parse(in []byte, sink Sink) (consumed int, err error) {
 	i := 0
 	for i < len(in) {
 		if !p.inFrame {
-			// Read the 2-byte fixed header first: its length/mask bits
-			// determine how many further header bytes are needed.
-			for p.hdrLen < 2 && i < len(in) {
-				p.hdr[p.hdrLen] = in[i]
-				p.hdrLen++
-				i++
+			// Fast path: nothing staged and the complete header is already in
+			// this input — validate and decode it straight from in, skipping
+			// the byte-wise accumulation into p.hdr. This is the steady-state
+			// shape (frames rarely straddle reads), so the per-frame header
+			// cost matters for small-message throughput.
+			if p.hdrLen == 0 && len(in)-i >= frame.MinHeaderSize {
+				if need := frame.HeaderSize(in[i], in[i+1]); len(in)-i >= need {
+					// Consumed counts on error mirror the slow path: the fixed
+					// 2 bytes are consumed before validation, the full header
+					// before decoding.
+					if e := p.validateFixedHeader(in[i], in[i+1]); e != nil {
+						return i + 2, e
+					}
+					if e := p.beginFrame(in[i : i+need]); e != nil {
+						return i + need, e
+					}
+					i += need
+				}
 			}
-			if p.hdrLen < 2 {
-				return i, nil
-			}
-			// Validate before reading the variable-length tail so malformed
-			// frames are rejected without buffering their (possibly huge) length.
-			if p.hdrNeed == 0 {
-				if e := p.validateFixedHeader(); e != nil {
+			if !p.inFrame {
+				// Slow path: a header straddling reads. Read the 2-byte fixed
+				// header first: its length/mask bits determine how many further
+				// header bytes are needed.
+				for p.hdrLen < 2 && i < len(in) {
+					p.hdr[p.hdrLen] = in[i]
+					p.hdrLen++
+					i++
+				}
+				if p.hdrLen < 2 {
+					return i, nil
+				}
+				// Validate before reading the variable-length tail so malformed
+				// frames are rejected without buffering their (possibly huge) length.
+				if p.hdrNeed == 0 {
+					if e := p.validateFixedHeader(p.hdr[0], p.hdr[1]); e != nil {
+						return i, e
+					}
+					p.hdrNeed = frame.HeaderSize(p.hdr[0], p.hdr[1])
+				}
+				for p.hdrLen < p.hdrNeed && i < len(in) {
+					p.hdr[p.hdrLen] = in[i]
+					p.hdrLen++
+					i++
+				}
+				if p.hdrLen < p.hdrNeed {
+					return i, nil
+				}
+				if e := p.beginFrame(p.hdr[:p.hdrNeed]); e != nil {
 					return i, e
 				}
-				p.hdrNeed = frame.HeaderSize(p.hdr[0], p.hdr[1])
-			}
-			for p.hdrLen < p.hdrNeed && i < len(in) {
-				p.hdr[p.hdrLen] = in[i]
-				p.hdrLen++
-				i++
-			}
-			if p.hdrLen < p.hdrNeed {
-				return i, nil
-			}
-			if e := p.beginFrame(); e != nil {
-				return i, e
 			}
 		}
 
@@ -150,11 +192,10 @@ func (p *Parser) Parse(in []byte, sink Sink) (consumed int, err error) {
 	return i, nil
 }
 
-// validateFixedHeader checks the first two header bytes, before the full header
+// validateFixedHeader checks the two fixed header bytes, before the full header
 // length is known: RSV bits, opcode legality, control-frame constraints,
 // continuation ordering, and the client/server mask rule.
-func (p *Parser) validateFixedHeader() error {
-	b0, b1 := p.hdr[0], p.hdr[1]
+func (p *Parser) validateFixedHeader(b0, b1 byte) error {
 	op := frame.Opcode(b0 & 0x0f)
 
 	// RSV1 (per-message-deflate) is permitted only on the first frame of a
@@ -192,11 +233,13 @@ func (p *Parser) validateFixedHeader() error {
 	return nil
 }
 
-// beginFrame decodes the complete header into per-frame state and, for the
-// first frame of a data message, initializes message-level state: type,
-// compression flag, UTF-8 validator, output buffers, and read-limit counter.
-func (p *Parser) beginFrame() error {
-	h, _, err := frame.DecodeHeader(p.hdr[:p.hdrNeed])
+// beginFrame decodes the complete header bytes (staged in p.hdr on the slow
+// path, or aliased directly from the input on the fast path) into per-frame
+// state and, for the first frame of a data message, initializes message-level
+// state: type, compression flag, UTF-8 validator, output buffers, and
+// read-limit counter.
+func (p *Parser) beginFrame(hdr []byte) error {
+	h, _, err := frame.DecodeHeader(hdr)
 	if err != nil {
 		return protoErr("invalid frame length encoding")
 	}
@@ -328,9 +371,10 @@ func (p *Parser) consumeData(src []byte, avail int64, sink Sink) (int, error) {
 		p.growMsgBuf(start, need)
 	}
 	p.msgBuf = p.msgBuf[:need]
-	copy(p.msgBuf[start:], src[:int(take)])
 	if p.masked {
-		p.maskPos = frame.Mask(p.maskKey, p.maskPos, p.msgBuf[start:])
+		p.maskPos = maskInto(p.maskKey, p.maskPos, p.msgBuf[start:], src[:int(take)])
+	} else {
+		copy(p.msgBuf[start:], src[:int(take)])
 	}
 	if p.msgType == Text {
 		if !p.utf8.Feed(p.msgBuf[start:]) {
@@ -509,9 +553,17 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 		return int(take), &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
 	}
 	start := len(p.compBuf)
-	p.compBuf = append(p.compBuf, src[:int(take)]...)
+	need := start + int(take)
+	if need > cap(p.compBuf) {
+		// Grow with append semantics so a pooled compBuf keeps backing the slice
+		// until its capacity is genuinely exceeded, exactly as append would.
+		p.compBuf = slices.Grow(p.compBuf, int(take))
+	}
+	p.compBuf = p.compBuf[:need]
 	if p.masked {
-		p.maskPos = frame.Mask(p.maskKey, p.maskPos, p.compBuf[start:])
+		p.maskPos = maskInto(p.maskKey, p.maskPos, p.compBuf[start:], src[:int(take)])
+	} else {
+		copy(p.compBuf[start:], src[:int(take)])
 	}
 	p.remaining -= take
 	if p.remaining > 0 {
