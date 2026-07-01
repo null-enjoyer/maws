@@ -258,5 +258,28 @@ func FuzzMask(f *testing.F) {
 		if !bytes.Equal(c, want) {
 			t.Fatalf("chunked Mask (split %d) = % x, want % x", s, c, want)
 		}
+
+		// MaskCopy must be exactly Mask fused with a copy: same output bytes,
+		// same returned position, src untouched, chunking equivalent.
+		src := append([]byte(nil), data...)
+		dst := make([]byte, len(data))
+		if got := frame.MaskCopy(key, pos, dst, src); got != wantPos {
+			t.Fatalf("MaskCopy(key, %d, %d bytes) = %d, want %d", pos, len(data), got, wantPos)
+		}
+		if !bytes.Equal(dst, want) {
+			t.Fatalf("MaskCopy(% x, %d, % x) = % x, want % x", key, pos, data, dst, want)
+		}
+		if !bytes.Equal(src, data) {
+			t.Fatalf("MaskCopy mutated src: got % x, want % x", src, data)
+		}
+		dst2 := make([]byte, len(data))
+		mid = frame.MaskCopy(key, pos, dst2[:s], src[:s])
+		end = frame.MaskCopy(key, mid, dst2[s:], src[s:])
+		if end != wantPos {
+			t.Fatalf("chunked MaskCopy final offset = %d, want %d", end, wantPos)
+		}
+		if !bytes.Equal(dst2, want) {
+			t.Fatalf("chunked MaskCopy (split %d) = % x, want % x", s, dst2, want)
+		}
 	})
 }
