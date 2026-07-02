@@ -22,8 +22,14 @@ The core library has **no third-party dependencies** — standard library plus `
 optional faster compression engine is a separate opt-in module. API docs live at
 [pkg.go.dev/github.com/null-enjoyer/maws](https://pkg.go.dev/github.com/null-enjoyer/maws).
 
-> **Stability:** pre-release. The API may still change before a tagged release; the [API](#api)
-> section is the surface we are stabilizing toward.
+> **Versioning:** maws follows [semver](https://semver.org). During the v0.x series breaking changes
+> land only in minor releases and are called out in the [CHANGELOG](./CHANGELOG.md).
+
+**Contents:** [Why maws?](#why-maws) · [Benchmarks](#benchmarks) · [Install](#install) ·
+[Quick start](#quick-start) · [`Conn` vs `Engine`](#which-runtime-conn-vs-engine) ·
+[Migration](#drop-in-migration-compat) · [Autobahn](#autobahn-conformance) ·
+[Compression](#permessage-deflate-rfc-7692) · [API](#api) · [Design](#design) ·
+[Contributing](#contributing) · [License](#license)
 
 ## Why maws?
 
@@ -108,6 +114,7 @@ func (echo) Handle(c *maws.Conn, typ maws.MessageType, data []byte) error {
 
 func main() {
 	eng, _ := maws.NewEngine(echo{}, maws.EngineOptions{})
+	defer eng.Close()                 // closes every connection and stops the loop
 	http.Handle("/ws", eng.Handler()) // upgrades, then the loop drives I/O
 	http.ListenAndServe(":8080", nil)
 }
@@ -123,7 +130,9 @@ if err != nil {
 }
 defer c.CloseNow()
 
-c.WriteMessage(maws.Text, []byte("hello"))
+if err := c.WriteMessage(maws.Text, []byte("hello")); err != nil {
+	log.Fatal(err)
+}
 typ, msg, err := c.ReadMessage()
 ```
 
@@ -139,7 +148,8 @@ c, _, err := d.Dial(ctx, "wss://host/ws")
 `Dialer.DialConn(ctx, nc, url)` runs the handshake over a `net.Conn` you already established (e.g. a
 proxied or pre-TLS-wrapped connection).
 
-See [`examples/`](examples/) for runnable echo, engine, client, chat, and compression programs.
+See [`examples/`](examples/) for runnable echo, engine, client, chat, compression, and compat
+programs.
 
 ## Which runtime? `Conn` vs `Engine`
 
@@ -235,6 +245,10 @@ format stay standard `permessage-deflate` (RFC 1951 deflate) either way.
 To opt into the faster [`klauspost/compress`](https://github.com/klauspost/compress) flate engine,
 add the separate `compress/klauspost` module and supply its factory:
 
+```
+go get github.com/null-enjoyer/maws/compress/klauspost
+```
+
 ```go
 import "github.com/null-enjoyer/maws/compress/klauspost"
 
@@ -248,18 +262,30 @@ speed/allocation profile) changes.
 
 ## API
 
-- `Upgrader{Subprotocols, OriginPatterns, Compression, MaxMessageSize, ReadBufferSize,
-  WriteBufferSize}` + `Upgrade(w, r) (*Conn, error)` — server
-- `Dialer{Subprotocols, Compression, MaxMessageSize, ReadBufferSize, WriteBufferSize, TLSConfig,
-  NetDial, HandshakeTimeout, Header}` + `Dial(ctx, url) (*Conn, *http.Response, error)` ·
-  `DialConn(ctx, nc, url)`; package-level `Dial` / `DefaultDialer`; `ErrBadHandshake` — client
-- `Conn`: `ReadMessage` / `NextReader` (streaming) · `WriteMessage` / `NextWriter` · `Ping` ·
-  `Close(code, reason)` / `CloseNow` · `SetReadDeadline` / `SetWriteDeadline` / `SetReadLimit` ·
-  `Subprotocol` / `NetConn` (server and client)
-- `CloseStatus(err) StatusCode` — the peer close code, or `StatusNoClose` (-1) for a self-detected
-  failure or transport error
-- `Engine`: `NewEngine(Handler, EngineOptions{Upgrader, Workers, WriteQueueLimit})` ·
-  `Handler() http.Handler` · `Close` · `Count`; `Handler` / optional `OpenHandler` / `CloseHandler`
+Full reference:
+[pkg.go.dev/github.com/null-enjoyer/maws](https://pkg.go.dev/github.com/null-enjoyer/maws). The
+surface is four types plus one helper:
+
+| | role |
+|---|---|
+| `Upgrader` | server handshake — `Upgrade(w, r)` promotes an HTTP request to a `*Conn` |
+| `Dialer` | client handshake — `Dial(ctx, url)` / `DialConn(ctx, nc, url)` return a `*Conn`; package-level `Dial` uses `DefaultDialer` |
+| `Conn` | one connection, server or client: read/write messages, streaming `NextReader` / `NextWriter`, ping, close, deadlines, read limit |
+| `Engine` | opt-in event loop that owns many connections and calls your `Handler` as messages arrive |
+| `CloseStatus(err)` | the peer close code carried by a read error, or `StatusNoClose` (-1) for a self-detected failure or transport error |
+
+What godoc can't say method-by-method — the cross-cutting contracts:
+
+**Concurrency:** the write path is serialized on an internal mutex — `WriteMessage`, `Ping`, and
+`Close` are safe to call from multiple goroutines, and control frames may be sent while a streaming
+`NextWriter` message is in progress. The read path is single-goroutine: don't call `ReadMessage` /
+`NextReader` from more than one goroutine at a time.
+
+**Defaults:** the zero-value `Upgrader` accepts same-origin requests and requests with no `Origin`
+header (non-browser clients); cross-origin browser requests are rejected unless they match
+`OriginPatterns`. Inbound messages are capped at **32 MiB** (`MaxMessageSize`; with compression the
+cap applies to the *decompressed* size), the write buffer defaults to 4 KiB, and the server read
+buffer reuses the hijacked connection's buffer. Compression is off by default.
 
 **Engine connection contract:** the `*Conn` delivered to a `Handler` is **write-only** (the Engine
 drives reads and calls you) — its read methods and per-connection deadlines are not available; the
@@ -280,6 +306,12 @@ another goroutine (cross-goroutine writes are safe).
   unlike `sync.Pool`) under a fixed retained budget independent of connection count.
 - **No `golang.org/x/sys`** — epoll uses the stdlib `syscall` package, so the core module stays
   dependency-free.
+
+## Contributing
+
+Contributions are welcome — see [CONTRIBUTING.md](./CONTRIBUTING.md) for how to build, test, and
+submit changes. Please report security vulnerabilities privately per [SECURITY.md](./SECURITY.md)
+rather than opening a public issue.
 
 ## License
 
