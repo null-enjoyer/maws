@@ -265,8 +265,10 @@ func (c *Conn) readInflatedRead(p []byte) (int, error) {
 // buffer (the io.Writer contract forbids w from retaining the slice) and the
 // end-of-message state resets mirror readInflatedRead's io.EOF branch. A short
 // or failed write leaves readInflatedPos at the unwritten bytes so a later
-// Read or WriteTo resumes where this one stopped.
-func (c *Conn) writeInflatedTo(w io.Writer) (int64, error) {
+// Read or WriteTo resumes where this one stopped. gen goes stale when w.Write
+// re-enters the connection and supersedes the draining reader; the
+// end-of-message resets then belong to the new message and must be skipped.
+func (c *Conn) writeInflatedTo(w io.Writer, gen uint64) (int64, error) {
 	if !c.readInflateDone {
 		out, err := c.inflateMessage()
 		if err != nil {
@@ -287,6 +289,9 @@ func (c *Conn) writeInflatedTo(w io.Writer) (int64, error) {
 		if c.readInflatedPos < len(c.readInflated) {
 			return total, io.ErrShortWrite
 		}
+	}
+	if gen != c.readerGen {
+		return total, nil
 	}
 	c.readMsgType = 0
 	c.readCompBuf = shrinkPeakComp(c.readCompBuf)

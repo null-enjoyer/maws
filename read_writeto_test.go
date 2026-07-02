@@ -166,6 +166,148 @@ func TestWriteToShortWrite(t *testing.T) {
 	}
 }
 
+// reentrantWriter re-enters the connection with NextReader during its
+// reenterAt-th Write, modeling a destination that misuses the conn from within
+// the drain. Everything offered is recorded before re-entering, since re-entry
+// may refill the bufio buffer backing p.
+type reentrantWriter struct {
+	c         *Conn
+	reenterAt int
+	calls     int
+	buf       bytes.Buffer
+	r2        io.Reader
+	err       error
+}
+
+func (w *reentrantWriter) Write(p []byte) (int, error) {
+	w.calls++
+	w.buf.Write(p)
+	if w.calls == w.reenterAt {
+		_, r, err := w.c.NextReader()
+		w.r2, w.err = r, err
+	}
+	return len(p), nil
+}
+
+// TestWriteToReentrantDestination pins graceful degradation when the
+// destination re-enters the connection mid-drain: WriteTo must stop at the
+// staleness boundary instead of splicing the superseding message's frames into
+// the old sink, and the reader obtained inside the sink must see its own
+// message intact. reenterAt 1 re-enters from the buffered peek path, 2 from
+// the pooled scratch path.
+func TestWriteToReentrantDestination(t *testing.T) {
+	payload := makePayload(8192)
+	for _, reenterAt := range []int{1, 2} {
+		c := newReadConn(frameBytes(true, frame.OpBinary, true, payload))
+		_, r, err := c.NextReader()
+		if err != nil {
+			t.Fatalf("reenterAt %d: NextReader: %v", reenterAt, err)
+		}
+		rw := &reentrantWriter{c: c, reenterAt: reenterAt}
+		n, err := r.(io.WriterTo).WriteTo(rw)
+		if err != nil {
+			t.Fatalf("reenterAt %d: WriteTo err = %v", reenterAt, err)
+		}
+		if rw.err != nil {
+			t.Fatalf("reenterAt %d: re-entrant NextReader: %v", reenterAt, rw.err)
+		}
+		if n != int64(rw.buf.Len()) {
+			t.Fatalf("reenterAt %d: WriteTo n = %d, sink got %d", reenterAt, n, rw.buf.Len())
+		}
+		if !bytes.Equal(rw.buf.Bytes(), payload[:n]) {
+			t.Fatalf("reenterAt %d: sink bytes are not a payload prefix", reenterAt)
+		}
+		got, err := io.ReadAll(rw.r2)
+		if err != nil {
+			t.Fatalf("reenterAt %d: draining superseding reader: %v", reenterAt, err)
+		}
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("reenterAt %d: superseding message corrupted (%d bytes)", reenterAt, len(got))
+		}
+	}
+}
+
+// TestWriteToCompressedReentrantDestination is the compressed-path analogue:
+// the end-of-message resets in writeInflatedTo must not clobber the state of
+// the message the re-entrant NextReader just opened.
+func TestWriteToCompressedReentrantDestination(t *testing.T) {
+	orig := bytes.Repeat([]byte("compressible payload "), 3000)
+	comp := deflateBody(t, orig)
+	stream := df{fin: true, rsv1: true, opcode: byte(frame.OpBinary), masked: true, payload: comp}.bytes()
+	lr := &loopReader{data: stream}
+	c := newConn(nopConn{}, bufio.NewReaderSize(lr, benchReadBufSize), true, connOpts{
+		maxMessageSize: defaultMaxMessageSize,
+		compression:    true,
+	})
+	_, r, err := c.NextReader()
+	if err != nil {
+		t.Fatalf("NextReader: %v", err)
+	}
+	rw := &reentrantWriter{c: c, reenterAt: 1}
+	n, err := r.(io.WriterTo).WriteTo(rw)
+	if err != nil {
+		t.Fatalf("WriteTo err = %v", err)
+	}
+	if rw.err != nil {
+		t.Fatalf("re-entrant NextReader: %v", rw.err)
+	}
+	if n != int64(len(orig)) || !bytes.Equal(rw.buf.Bytes(), orig) {
+		t.Fatalf("WriteTo drained %d bytes, want %d", n, len(orig))
+	}
+	got, err := io.ReadAll(rw.r2)
+	if err != nil {
+		t.Fatalf("draining superseding reader: %v", err)
+	}
+	if !bytes.Equal(got, orig) {
+		t.Fatalf("superseding compressed message corrupted (%d bytes)", len(got))
+	}
+}
+
+// panicWriter records the size it was offered, then panics.
+type panicWriter struct{ offered int }
+
+func (w *panicWriter) Write(p []byte) (int, error) {
+	w.offered = len(p)
+	panic("sink panic")
+}
+
+// TestWriteToPanickingDestination pins the state guarantee when the
+// destination panics mid-write: the offered chunk counts as consumed (it is
+// unmasked and discarded from the buffer before the write), so an application
+// that recovers and resumes Read must see exactly the unconsumed suffix —
+// never a re-unmasked replay of the panicked chunk — and the following
+// message must arrive intact.
+func TestWriteToPanickingDestination(t *testing.T) {
+	payload := makePayload(8192)
+	c := newReadConn(frameBytes(true, frame.OpBinary, true, payload))
+	_, r, err := c.NextReader()
+	if err != nil {
+		t.Fatalf("NextReader: %v", err)
+	}
+	pw := &panicWriter{}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("panic did not propagate through WriteTo")
+			}
+		}()
+		_, _ = r.(io.WriterTo).WriteTo(pw)
+	}()
+	rest, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("ReadAll after panic: %v", err)
+	}
+	if len(rest) != len(payload)-pw.offered {
+		t.Fatalf("resumed Read got %d bytes, want %d", len(rest), len(payload)-pw.offered)
+	}
+	if !bytes.Equal(rest, payload[pw.offered:]) {
+		t.Fatalf("resumed Read is not the exact unconsumed suffix (double unmask?)")
+	}
+	if got := writeToDrain(t, c); !bytes.Equal(got, payload) {
+		t.Fatalf("next message corrupted after destination panic")
+	}
+}
+
 // TestWriteToStaleReader pins the stale-handle behavior: a reader superseded by
 // NextReader must report (0, nil) — end of data, not an error — and must not
 // disturb the message owned by the newer reader.

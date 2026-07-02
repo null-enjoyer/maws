@@ -376,10 +376,16 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 		return 0, c.readErr
 	}
 	if c.readCompressed {
-		return c.writeInflatedTo(w)
+		return c.writeInflatedTo(w, r.gen)
 	}
 	var total int64
 	for {
+		// Re-validate staleness every iteration: w.Write is user code and may
+		// re-enter the connection (NextReader), superseding this reader
+		// mid-drain; continuing would splice the new message into the old sink.
+		if r.gen != c.readerGen {
+			return total, nil
+		}
 		if c.readRemaining == 0 {
 			if c.readFinal {
 				// End of message: a text message must end on a complete UTF-8
@@ -401,7 +407,7 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 			// Large frame, empty buffer: bufio would bypass its buffer for a
 			// same-size Read, so stream through a pooled scratch instead of
 			// forcing everything through the (smaller) peek path below.
-			n, err := c.writeScratchTo(w)
+			n, err := c.writeScratchTo(w, r.gen)
 			total += n
 			if err != nil {
 				return total, err
@@ -409,7 +415,7 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 			continue
 		}
 		// Serve directly from bufio's buffer: peek (filling if empty), unmask in
-		// place, write, then discard exactly the processed bytes.
+		// place, discard exactly the processed bytes, then write.
 		if c.br.Buffered() == 0 {
 			if _, err := c.br.Peek(1); err != nil {
 				return total, c.fatalReadError(mapReadErr(err))
@@ -421,12 +427,8 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 			n = int(c.readRemaining)
 		}
 		chunk, _ := c.br.Peek(n)
-		nw, err := c.writeChunkTo(w, chunk)
+		nw, err := c.writeChunkTo(w, chunk, n)
 		total += int64(nw)
-		// The chunk was unmasked and counted whether or not the write succeeded,
-		// so it must be discarded exactly once: a later Read resuming this
-		// message must never see (and re-unmask) these bytes.
-		_, _ = c.br.Discard(n)
 		if err != nil {
 			return total, err
 		}
@@ -438,18 +440,20 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 // empty and at least a buffer's worth of the frame remains (the condition under
 // which bufio reads into the caller's buffer directly, skipping its own). Each
 // read is capped at readRemaining so it never swallows the next frame header.
-func (c *Conn) writeScratchTo(w io.Writer) (int64, error) {
+// The loop also stops once gen goes stale: w.Write may re-enter the connection
+// and supersede the draining reader.
+func (c *Conn) writeScratchTo(w io.Writer, gen uint64) (int64, error) {
 	scratch := pool.Get(32 << 10)
 	defer pool.Put(scratch)
 	var total int64
-	for c.br.Buffered() == 0 && c.readRemaining >= int64(c.br.Size()) {
+	for gen == c.readerGen && c.br.Buffered() == 0 && c.readRemaining >= int64(c.br.Size()) {
 		buf := *scratch
 		if int64(len(buf)) > c.readRemaining {
 			buf = buf[:c.readRemaining]
 		}
 		n, rerr := c.br.Read(buf)
 		if n > 0 {
-			nw, werr := c.writeChunkTo(w, buf[:n])
+			nw, werr := c.writeChunkTo(w, buf[:n], 0)
 			total += int64(nw)
 			if werr != nil {
 				if rerr != nil {
@@ -466,13 +470,17 @@ func (c *Conn) writeScratchTo(w io.Writer) (int64, error) {
 }
 
 // writeChunkTo unmasks, validates, and forwards one frame-payload chunk to w.
-// The frame counters advance before the write, so the chunk counts as consumed
-// even when the destination fails — the read state stays consistent for a
-// caller that resumes draining afterwards. An invalid text chunk is still
-// written before the error is reported (Read likewise hands the caller the
-// bytes alongside the error), but it poisons the connection first; a
-// destination write error takes precedence in the return, matching io.Copy.
-func (c *Conn) writeChunkTo(w io.Writer, chunk []byte) (int, error) {
+// The frame counters advance — and, when chunk is peeked from bufio, discard
+// is dropped from its buffer — BEFORE the write: w.Write is user code that may
+// fail, panic, or re-enter the connection, and by then the chunk must already
+// count as consumed everywhere, or a resumed Read would re-unmask it and a
+// re-entrant NextReader would drain the wrong byte window. Discarding
+// already-buffered bytes never refills, so the peeked chunk stays valid for
+// the write. An invalid text chunk is still written before the error is
+// reported (Read likewise hands the caller the bytes alongside the error), but
+// it poisons the connection first; a destination write error takes precedence
+// in the return, matching io.Copy.
+func (c *Conn) writeChunkTo(w io.Writer, chunk []byte, discard int) (int, error) {
 	if c.readMasked {
 		// Unmask in place; readMaskPos carries the rolling key offset across
 		// chunks within the same frame.
@@ -483,6 +491,9 @@ func (c *Conn) writeChunkTo(w io.Writer, chunk []byte) (int, error) {
 	if c.readMsgType == Text && !c.readUTF8.Feed(chunk) {
 		_ = c.writeControl(frame.OpClose, formatClose(StatusInvalidPayload, "invalid UTF-8"))
 		utf8Err = c.fatalReadError(errInvalidUTF8)
+	}
+	if discard > 0 {
+		_, _ = c.br.Discard(discard)
 	}
 	nw, werr := w.Write(chunk)
 	if werr == nil && nw != len(chunk) {
