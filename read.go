@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/null-enjoyer/maws/internal/frame"
+	"github.com/null-enjoyer/maws/internal/pool"
 )
 
 // Bit masks for the first two bytes of a WebSocket frame header.
@@ -350,6 +351,147 @@ func (r *messageReader) Read(p []byte) (int, error) {
 		}
 		return n, nil
 	}
+}
+
+// WriteTo implements io.WriterTo for one message: it drains the remaining
+// payload into w without an intermediate copy buffer, so io.Copy dispatches
+// here instead of allocating its own 32 KiB scratch per message. It mirrors
+// Read's semantics exactly: a stale or already-finished reader reports (0, nil)
+// (message end is not an error for a WriterTo), read failures are recorded via
+// fatalReadError, text payloads are UTF-8-validated chunk by chunk, and the
+// per-message read limit is enforced by advanceFrame as fragments arrive.
+// Buffered bytes are served straight out of bufio's buffer (unmasked in place,
+// then discarded); large frames beyond the buffer stream through a pooled
+// scratch, preserving the syscall shape of a Read with a large caller buffer.
+func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
+	c := r.c
+	// A newer message has started: this reader is stale.
+	if r.gen != c.readerGen {
+		return 0, nil
+	}
+	if c.readMsgType == 0 {
+		return 0, nil
+	}
+	if c.readErr != nil {
+		return 0, c.readErr
+	}
+	if c.readCompressed {
+		return c.writeInflatedTo(w)
+	}
+	var total int64
+	for {
+		if c.readRemaining == 0 {
+			if c.readFinal {
+				// End of message: a text message must end on a complete UTF-8
+				// sequence boundary.
+				if c.readMsgType == Text && !c.readUTF8.Done() {
+					_ = c.writeControl(frame.OpClose, formatClose(StatusInvalidPayload, "invalid UTF-8"))
+					return total, c.fatalReadError(errInvalidUTF8)
+				}
+				c.readMsgType = 0
+				return total, nil
+			}
+			// More fragments follow: pull the next frame header and continue.
+			if err := c.advanceFrame(); err != nil {
+				return total, err
+			}
+			continue
+		}
+		if c.br.Buffered() == 0 && c.readRemaining >= int64(c.br.Size()) {
+			// Large frame, empty buffer: bufio would bypass its buffer for a
+			// same-size Read, so stream through a pooled scratch instead of
+			// forcing everything through the (smaller) peek path below.
+			n, err := c.writeScratchTo(w)
+			total += n
+			if err != nil {
+				return total, err
+			}
+			continue
+		}
+		// Serve directly from bufio's buffer: peek (filling if empty), unmask in
+		// place, write, then discard exactly the processed bytes.
+		if c.br.Buffered() == 0 {
+			if _, err := c.br.Peek(1); err != nil {
+				return total, c.fatalReadError(mapReadErr(err))
+			}
+		}
+		n := c.br.Buffered()
+		// Never read past the current frame's payload into the next header.
+		if int64(n) > c.readRemaining {
+			n = int(c.readRemaining)
+		}
+		chunk, _ := c.br.Peek(n)
+		nw, err := c.writeChunkTo(w, chunk)
+		total += int64(nw)
+		// The chunk was unmasked and counted whether or not the write succeeded,
+		// so it must be discarded exactly once: a later Read resuming this
+		// message must never see (and re-unmask) these bytes.
+		_, _ = c.br.Discard(n)
+		if err != nil {
+			return total, err
+		}
+	}
+}
+
+// writeScratchTo streams the current frame's payload from the underlying reader
+// into w through a pooled scratch buffer, looping while the bufio buffer stays
+// empty and at least a buffer's worth of the frame remains (the condition under
+// which bufio reads into the caller's buffer directly, skipping its own). Each
+// read is capped at readRemaining so it never swallows the next frame header.
+func (c *Conn) writeScratchTo(w io.Writer) (int64, error) {
+	scratch := pool.Get(32 << 10)
+	defer pool.Put(scratch)
+	var total int64
+	for c.br.Buffered() == 0 && c.readRemaining >= int64(c.br.Size()) {
+		buf := *scratch
+		if int64(len(buf)) > c.readRemaining {
+			buf = buf[:c.readRemaining]
+		}
+		n, rerr := c.br.Read(buf)
+		if n > 0 {
+			nw, werr := c.writeChunkTo(w, buf[:n])
+			total += int64(nw)
+			if werr != nil {
+				if rerr != nil {
+					_ = c.fatalReadError(mapReadErr(rerr))
+				}
+				return total, werr
+			}
+		}
+		if rerr != nil {
+			return total, c.fatalReadError(mapReadErr(rerr))
+		}
+	}
+	return total, nil
+}
+
+// writeChunkTo unmasks, validates, and forwards one frame-payload chunk to w.
+// The frame counters advance before the write, so the chunk counts as consumed
+// even when the destination fails — the read state stays consistent for a
+// caller that resumes draining afterwards. An invalid text chunk is still
+// written before the error is reported (Read likewise hands the caller the
+// bytes alongside the error), but it poisons the connection first; a
+// destination write error takes precedence in the return, matching io.Copy.
+func (c *Conn) writeChunkTo(w io.Writer, chunk []byte) (int, error) {
+	if c.readMasked {
+		// Unmask in place; readMaskPos carries the rolling key offset across
+		// chunks within the same frame.
+		c.readMaskPos = frame.Mask(c.readMaskKey, c.readMaskPos, chunk)
+	}
+	c.readRemaining -= int64(len(chunk))
+	var utf8Err error
+	if c.readMsgType == Text && !c.readUTF8.Feed(chunk) {
+		_ = c.writeControl(frame.OpClose, formatClose(StatusInvalidPayload, "invalid UTF-8"))
+		utf8Err = c.fatalReadError(errInvalidUTF8)
+	}
+	nw, werr := w.Write(chunk)
+	if werr == nil && nw != len(chunk) {
+		werr = io.ErrShortWrite
+	}
+	if werr != nil {
+		return nw, werr
+	}
+	return nw, utf8Err
 }
 
 // maxReadAheadAlloc caps the buffer pre-allocated by ReadMessage from the first
