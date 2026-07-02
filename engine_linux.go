@@ -197,30 +197,20 @@ func (e *Engine) register(netConn net.Conn, br *bufio.Reader, subprotocol string
 	_ = netConn.Close()
 
 	// Pin the connection to a shard by fd; all of its I/O runs on that loop.
+	// The parser and the public Conn wrapper are NOT built here: both are
+	// created lazily on the shard loop (ensureParser, connOf), so a connection
+	// that never receives a byte and never dispatches a callback never pays
+	// either allocation. Only the two negotiated per-conn inputs are stored;
+	// everything else they need is engine-level.
 	s := e.shards[fd%e.nShards]
 	ec := &engineConn{
-		fd:         fd,
-		shard:      s,
-		remoteAddr: raddr,
-		localAddr:  laddr,
-		parser: proto.NewParser(proto.Config{
-			IsServer:     true,
-			Deflate:      compressed,
-			ReadLimit:    e.readLimit,
-			FlateFactory: e.upgrader.FlateFactory,
-		}),
+		fd:          fd,
+		shard:       s,
+		remoteAddr:  raddr,
+		localAddr:   laddr,
+		subprotocol: subprotocol,
+		deflate:     compressed,
 	}
-	// engineConn is itself the net.Conn the public Conn writes through: it
-	// funnels output into the outbound queue and rejects reads (the shard loop
-	// drives reads via the parser, never through Conn). The shared handlers and
-	// queue limit are read from the Engine at dispatch, not copied per conn.
-	ec.conn = newConn(ec, nil, true, connOpts{
-		subprotocol:     subprotocol,
-		writeBufferSize: e.upgrader.WriteBufferSize,
-		maxMessageSize:  e.readLimit,
-		compression:     compressed,
-		flateFactory:    e.upgrader.FlateFactory,
-	})
 
 	// Re-check shutdown after building state: if the engine or shard began
 	// closing meanwhile, drop the fd rather than enqueue onto a dying loop.
@@ -436,7 +426,7 @@ func (s *shard) registerConn(ec *engineConn, pipelined []byte) {
 		}
 	}()
 	if oh := ec.shard.e.openHandler; oh != nil {
-		oh.HandleOpen(ec.conn)
+		oh.HandleOpen(ec.connOf())
 	}
 	// Feed buffered bytes only after the open callback, so HandleOpen always
 	// observes the connection before its first message.
@@ -522,7 +512,8 @@ func (s *shard) onReadable(ec *engineConn) {
 		}
 		// A short read that left us between messages means the socket is
 		// almost certainly drained; return without a speculative extra read.
-		if n < len(s.readBuf) && !ec.parser.InMessage() {
+		// A nil parser (no data ever fed) trivially means "between messages".
+		if n < len(s.readBuf) && (ec.parser == nil || !ec.parser.InMessage()) {
 			return
 		}
 		// A full buffer (or a short read mid-message) means more may be
@@ -544,6 +535,7 @@ func (s *shard) onReadable(ec *engineConn) {
 // completed messages and control frames via the engineConn callbacks. Parse
 // errors are routed to handleParseErr. Runs on the shard loop.
 func (s *shard) feed(ec *engineConn, buf []byte) {
+	ec.ensureParser()
 	if _, err := ec.parser.Parse(buf, ec); err != nil {
 		s.handleParseErr(ec, err)
 	}
@@ -562,7 +554,7 @@ func (s *shard) handleParseErr(ec *engineConn, err error) {
 		// Peer sent a Close frame: echo a Close with the same code, then
 		// linger. errCloseSent means we already sent one, which is fine.
 		ec.closeCause = &closeError{code: StatusCode(ce.Code), reason: ce.Reason}
-		if werr := ec.conn.Close(StatusCode(ce.Code), ""); werr != nil && werr != errCloseSent {
+		if werr := ec.connOf().Close(StatusCode(ce.Code), ""); werr != nil && werr != errCloseSent {
 			s.teardown(ec, ec.closeCause)
 			return
 		}
@@ -570,7 +562,7 @@ func (s *shard) handleParseErr(ec *engineConn, err error) {
 	case errors.As(err, &pe):
 		// Protocol violation: send the appropriate close status, then linger.
 		ec.closeCause = &protocolError{msg: pe.Reason}
-		if werr := ec.conn.Close(StatusCode(pe.Status), ""); werr != nil && werr != errCloseSent {
+		if werr := ec.connOf().Close(StatusCode(pe.Status), ""); werr != nil && werr != errCloseSent {
 			s.teardown(ec, ec.closeCause)
 			return
 		}
@@ -657,7 +649,7 @@ func (s *shard) teardown(ec *engineConn, cause error) {
 		if ec.closeCause != nil {
 			cause = ec.closeCause
 		}
-		ch.HandleClose(ec.conn, cause)
+		ch.HandleClose(ec.connOf(), cause)
 	}
 }
 
@@ -683,11 +675,14 @@ func (s *shard) shutdownConns() {
 type engineConn struct {
 	fd     int           // duped socket file descriptor
 	shard  *shard        // owning shard
-	conn   *Conn         // public connection wrapper handed to callbacks
-	parser *proto.Parser // inbound frame parser
+	conn   *Conn         // public wrapper handed to callbacks (lazy; see connOf, loop-only)
+	parser *proto.Parser // inbound frame parser (lazy; see ensureParser, loop-only)
 
 	remoteAddr net.Addr // captured peer address (fd carries none)
 	localAddr  net.Addr // captured local address
+
+	subprotocol string // negotiated subprotocol; written once before shard handoff
+	deflate     bool   // permessage-deflate negotiated; written once before shard handoff
 
 	lingering  bool        // close frame queued; draining for EOF (loop-only)
 	closeCause error       // protocol-level cause reported to HandleClose
@@ -698,6 +693,47 @@ type engineConn struct {
 	woff          int        // offset of first unsent byte in wq
 	epolloutArmed bool       // true while EPOLLOUT is registered for this fd
 	closed        bool       // true once the fd has been closed
+}
+
+// ensureParser builds the frame parser on first inbound data. Every Config
+// input except the negotiated deflate flag is engine-level, so nothing else is
+// copied per conn. Loop-only: feed's callers (onReadable, registerConn's
+// pipelined replay) run on the shard loop, so no synchronization is needed. A
+// connection that never receives a byte never allocates the parser.
+func (ec *engineConn) ensureParser() {
+	if ec.parser == nil {
+		e := ec.shard.e
+		ec.parser = proto.NewParser(proto.Config{
+			IsServer:     true,
+			Deflate:      ec.deflate,
+			ReadLimit:    e.readLimit,
+			FlateFactory: e.upgrader.FlateFactory,
+		})
+	}
+}
+
+// connOf returns the public *Conn wrapper, building it on first use. Loop-only:
+// every site that needs it (HandleOpen, Message, Control, parse-error Close,
+// HandleClose) runs on the shard loop, and user goroutines only observe the
+// pointer through those loop-run callbacks, so lazy creation preserves the
+// publication order of eager construction. The cached pointer keeps Conn
+// identity stable across Open/Handle/Close for handlers that key on it. A
+// connection that never dispatches a callback never allocates the wrapper.
+func (ec *engineConn) connOf() *Conn {
+	if ec.conn == nil {
+		e := ec.shard.e
+		// engineConn is itself the net.Conn the public Conn writes through:
+		// it funnels output into the outbound queue and rejects reads (the
+		// shard loop drives reads via the parser, never through Conn).
+		ec.conn = newConn(ec, nil, true, connOpts{
+			subprotocol:     ec.subprotocol,
+			writeBufferSize: e.upgrader.WriteBufferSize,
+			maxMessageSize:  e.readLimit,
+			compression:     ec.deflate,
+			flateFactory:    e.upgrader.FlateFactory,
+		})
+	}
+	return ec.conn
 }
 
 // Message implements the parser callback for a completed data message. It maps
@@ -713,7 +749,7 @@ func (ec *engineConn) Message(typ proto.MessageType, data []byte) error {
 	default:
 		return fmt.Errorf("ws: internal error: unknown proto message type %d", typ)
 	}
-	return ec.shard.e.handler.Handle(ec.conn, mt, data)
+	return ec.shard.e.handler.Handle(ec.connOf(), mt, data)
 }
 
 // Control implements the parser callback for control frames. Pings are
@@ -722,7 +758,7 @@ func (ec *engineConn) Message(typ proto.MessageType, data []byte) error {
 // loop.
 func (ec *engineConn) Control(op proto.Opcode, data []byte) error {
 	if op == proto.Ping {
-		return ec.conn.writeControl(frame.OpPong, data)
+		return ec.connOf().writeControl(frame.OpPong, data)
 	}
 	return nil
 }
