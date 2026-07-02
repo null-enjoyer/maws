@@ -11,8 +11,11 @@ import (
 // open/close handlers and the write-queue limit are identical across all
 // connections and are read from the Engine at dispatch rather than copied per
 // conn; the net.Conn write shim is folded into engineConn itself rather than a
-// separate allocation. Re-adding any of those per-conn copies would push the
-// struct past this bound and regress idle memory at scale.
+// separate allocation; the proto.Parser and public Conn wrapper are built
+// lazily (ensureParser/connOf), holding only the two negotiated per-conn
+// inputs (subprotocol, deflate), which fill the struct to exactly this bound.
+// Re-adding any of those per-conn copies would push the struct past this bound
+// and regress idle memory at scale.
 const maxEngineConnSize = 160
 
 // TestEngineConnStaysLean pins the lean engineConn layout produced by hoisting
