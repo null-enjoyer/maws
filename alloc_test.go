@@ -61,6 +61,37 @@ func TestReadPathAllocs(t *testing.T) {
 	}
 }
 
+// TestCopyEchoAllocs pins the echo shape io.Copy(NextWriter, NextReader) to at
+// most two allocations per message: the reader and writer handles. io.Copy
+// dispatches to messageReader.WriteTo, so the 32 KiB copy buffer stdlib would
+// otherwise allocate (and zero) per message must never reappear.
+func TestCopyEchoAllocs(t *testing.T) {
+	for _, size := range []int{64, 1024, 16384, 262144} {
+		stream := frameBytes(true, frame.OpBinary, true, makePayload(size))
+		c := newReadConn(stream)
+		assertAllocs(t, "Copy(NextWriter,NextReader)/"+itoa(size), 2, func() {
+			_, r, err := c.NextReader()
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, err := c.NextWriter(Binary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, err := io.Copy(w, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n != int64(size) {
+				t.Fatalf("copied %d bytes, want %d", n, size)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func itoa(n int) string {
 	if n == 0 {
 		return "0"
