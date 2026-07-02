@@ -21,7 +21,10 @@ type lazyConnState struct {
 // snapshotEngineConns collects, on each shard's own loop goroutine, whether
 // every live connection has materialized its parser and public Conn. Running
 // the inspection on the loop avoids racing with loop-owned lazy initialization.
-func snapshotEngineConns(e *Engine) []lazyConnState {
+// The wait is bounded: a task enqueued to a stopped loop never runs, so a
+// snapshot taken during Engine shutdown fails fast instead of hanging.
+func snapshotEngineConns(t *testing.T, e *Engine) []lazyConnState {
+	t.Helper()
 	var (
 		mu  sync.Mutex
 		out []lazyConnState
@@ -41,7 +44,16 @@ func snapshotEngineConns(e *Engine) []lazyConnState {
 			}
 		})
 	}
-	wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("snapshotEngineConns: shard loops did not run inspection within 5s (engine stopping?)")
+	}
 	return out
 }
 
@@ -74,7 +86,7 @@ func TestEngineLazyStateIdleConn(t *testing.T) {
 	conn := dialRawWS(t, srv.URL)
 	waitEngineCount(t, eng, 1)
 
-	states := snapshotEngineConns(eng)
+	states := snapshotEngineConns(t, eng)
 	if len(states) != 1 {
 		t.Fatalf("snapshot found %d conns, want 1", len(states))
 	}
@@ -97,7 +109,7 @@ func TestEngineLazyStateIdleConn(t *testing.T) {
 		t.Fatalf("reply opcode = %v, want pong", op)
 	}
 
-	states = snapshotEngineConns(eng)
+	states = snapshotEngineConns(t, eng)
 	if len(states) != 1 {
 		t.Fatalf("snapshot found %d conns, want 1", len(states))
 	}
