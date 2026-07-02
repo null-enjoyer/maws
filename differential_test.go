@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -141,6 +142,34 @@ func runBlocking(corpus []byte, deflate bool) diffResult {
 			break
 		}
 		res.messages = append(res.messages, diffMsg{mt: mt, data: append([]byte(nil), data...)})
+	}
+	res.pongs = extractServerPongs(tr.written.Bytes())
+	return res
+}
+
+// runBlockingWriteTo drives the same pull-mode reader as runBlocking but drains
+// each message through messageReader.WriteTo (the path io.Copy dispatches to)
+// instead of ReadMessage's Read loop, pinning the WriterTo drain to the same
+// messages, pongs, and terminal outcome as the other two implementations.
+func runBlockingWriteTo(corpus []byte, deflate bool) diffResult {
+	tr := &replayConn{rd: bytes.NewReader(append([]byte(nil), corpus...))}
+	c := newConn(tr, bufio.NewReader(tr), true, connOpts{
+		maxMessageSize: diffReadLimit,
+		compression:    deflate,
+	})
+	var res diffResult
+	for {
+		mt, r, err := c.NextReader()
+		if err != nil {
+			res.terminal = blockingTerminal(err)
+			break
+		}
+		var buf bytes.Buffer
+		if _, err := r.(io.WriterTo).WriteTo(&buf); err != nil {
+			res.terminal = blockingTerminal(err)
+			break
+		}
+		res.messages = append(res.messages, diffMsg{mt: mt, data: append([]byte(nil), buf.Bytes()...)})
 	}
 	res.pongs = extractServerPongs(tr.written.Bytes())
 	return res
@@ -344,6 +373,9 @@ func TestDifferentialPullVsPush(t *testing.T) {
 			pull := runBlocking(v.frames, v.deflate)
 			push := runProto(v.frames, v.deflate)
 			compareDiff(t, pull, push)
+			// The WriteTo drain is a third implementation of the same pull-mode
+			// contract; pin it against the push parser too.
+			compareDiff(t, runBlockingWriteTo(v.frames, v.deflate), push)
 		})
 	}
 }
