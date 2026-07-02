@@ -512,7 +512,8 @@ func (s *shard) onReadable(ec *engineConn) {
 		}
 		// A short read that left us between messages means the socket is
 		// almost certainly drained; return without a speculative extra read.
-		// A nil parser (no data ever fed) trivially means "between messages".
+		// The parser is always built by the feed above; the nil check is
+		// defense against future reordering.
 		if n < len(s.readBuf) && (ec.parser == nil || !ec.parser.InMessage()) {
 			return
 		}
@@ -721,19 +722,25 @@ func (ec *engineConn) ensureParser() {
 // connection that never dispatches a callback never allocates the wrapper.
 func (ec *engineConn) connOf() *Conn {
 	if ec.conn == nil {
-		e := ec.shard.e
-		// engineConn is itself the net.Conn the public Conn writes through:
-		// it funnels output into the outbound queue and rejects reads (the
-		// shard loop drives reads via the parser, never through Conn).
-		ec.conn = newConn(ec, nil, true, connOpts{
-			subprotocol:     ec.subprotocol,
-			writeBufferSize: e.upgrader.WriteBufferSize,
-			maxMessageSize:  e.readLimit,
-			compression:     ec.deflate,
-			flateFactory:    e.upgrader.FlateFactory,
-		})
+		ec.buildConn()
 	}
 	return ec.conn
+}
+
+// buildConn holds connOf's cold construction path, outlined so connOf stays
+// within the inline budget and hot dispatch sites pay only a nil-check.
+func (ec *engineConn) buildConn() {
+	e := ec.shard.e
+	// engineConn is itself the net.Conn the public Conn writes through:
+	// it funnels output into the outbound queue and rejects reads (the
+	// shard loop drives reads via the parser, never through Conn).
+	ec.conn = newConn(ec, nil, true, connOpts{
+		subprotocol:     ec.subprotocol,
+		writeBufferSize: e.upgrader.WriteBufferSize,
+		maxMessageSize:  e.readLimit,
+		compression:     ec.deflate,
+		flateFactory:    e.upgrader.FlateFactory,
+	})
 }
 
 // Message implements the parser callback for a completed data message. It maps
