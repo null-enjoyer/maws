@@ -39,17 +39,17 @@ the goroutine-per-connection model can't match. You don't pay for it up front: t
 is the easy default, and you reach for the `Engine` when connection scale is the bottleneck
 ([which should I use?](#which-runtime-conn-vs-engine)).
 
-- **An opt-in epoll event loop.** The `Engine` drives I/O from a small worker pool over epoll (Linux;
+- An opt-in epoll event loop: the `Engine` drives I/O from a small worker pool over epoll (Linux;
   a transparent goroutine-per-connection fallback elsewhere), so idle connections cost memory rather
   than goroutines.
-- **Low, pinned allocations.** `WriteMessage` is **0 allocs/op** and streaming `NextReader` is **1
+- Low, pinned allocations: `WriteMessage` is **0 allocs/op** and streaming `NextReader` is **1
   alloc/op** - not an aspiration but a guarantee enforced on every CI run by `alloc_test.go`.
-- **Two runtimes, one verified protocol.** The blocking `Conn` and the epoll `Engine` share one set
+- Two runtimes, one verified protocol: the blocking `Conn` and the epoll `Engine` share one set
   of leaf codecs; a differential test pins their behavior identical, and all three server runtimes
   pass the same conformance catalog.
-- **Dependency-free core.** stdlib + `internal/` only; the epoll loop uses `syscall`, not
+- Dependency-free core: stdlib + `internal/` only; the epoll loop uses `syscall`, not
   `golang.org/x/sys`.
-- **A drop-in path if you need one.** The optional [`compat/*`](#drop-in-migration-compat) packages
+- A drop-in path if you need one: the optional [`compat/*`](#drop-in-migration-compat) packages
   present the gorilla, coder, and gws APIs on top of maws, so the core keeps its lean surface while a
   migration stays close to a single import swap.
 
@@ -192,9 +192,9 @@ The shims cover the common server + client surface (upgrade/dial, read/write, JS
 codes, compression on/off). Some behaviors can't be matched on maws's core and are documented as
 no-ops, defaults, or unsupported in each package's `doc.go`. The key divergences:
 
-- **Inbound ping/pong/close callbacks never fire** - control frames are auto-handled by the core, so
+- Inbound ping/pong/close callbacks never fire: control frames are auto-handled by the core, so
   handlers registered for them are no-ops (all shims).
-- **permessage-deflate is no-context-takeover only.**
+- permessage-deflate is no-context-takeover only.
 - **gws** applies maws's same-origin origin policy by default.
 - **gorilla**'s `Upgrade` `responseHeader` argument is accepted but dropped.
 
@@ -295,16 +295,16 @@ another goroutine (cross-goroutine writes are safe).
 
 ## Design
 
-- **One protocol, two drivers.** Leaf codecs (`internal/frame` header + masking, `internal/utf8x`
+- One protocol, two drivers: leaf codecs (`internal/frame` header + masking, `internal/utf8x`
   incremental UTF-8, `internal/pmd` deflate, `internal/httphead` handshake) are shared; the blocking
   `Conn` drives them pull-mode (`read.go` / `write.go`), the Engine drives the push-mode parser
   (`internal/proto`) over an epoll loop (`internal/epoll`, stdlib-only). A differential test pins the
   two paths to identical behavior.
-- **Single-buffer, single-syscall framing**; in-place masking; a power-of-two size-class buffer pool
-  (`internal/pool`), plus a **bounded shared big-buffer free-list** (`internal/pool/bigpool.go`)
+- Single-buffer, single-syscall framing; in-place masking; a power-of-two size-class buffer pool
+  (`internal/pool`), plus a bounded shared big-buffer free-list (`internal/pool/bigpool.go`)
   that recycles multi-hundred-MiB reassembly buffers across messages (surviving the inter-message GC,
   unlike `sync.Pool`) under a fixed retained budget independent of connection count.
-- **No `golang.org/x/sys`** - epoll uses the stdlib `syscall` package, so the core module stays
+- No `golang.org/x/sys`: epoll uses the stdlib `syscall` package, so the core module stays
   dependency-free.
 
 ## Contributing
