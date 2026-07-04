@@ -45,7 +45,7 @@ func TestTakeoverCompressionRatio(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(noTakeover) < len(msg)*9/10 {
-		t.Fatalf("baseline message compressed standalone to %d/%d — not high-entropy enough to prove takeover",
+		t.Fatalf("baseline message compressed standalone to %d/%d - not high-entropy enough to prove takeover",
 			len(noTakeover), len(msg))
 	}
 
@@ -57,7 +57,7 @@ func TestTakeoverCompressionRatio(t *testing.T) {
 	bodies := compressSeqTakeover(t, flate.DefaultCompression, seq...)
 
 	if len(bodies[0]) < len(noTakeover)/2 {
-		t.Fatalf("first message already tiny (%d vs no-takeover %d) — test not exercising takeover",
+		t.Fatalf("first message already tiny (%d vs no-takeover %d) - test not exercising takeover",
 			len(bodies[0]), len(noTakeover))
 	}
 	last := bodies[n-1]
@@ -123,7 +123,7 @@ func TestTakeoverDictIsLoadBearing(t *testing.T) {
 
 	got, err := Decompress(nil, bodies[1], len(m1)+1024)
 	if err == nil && bytes.Equal(got, m1) {
-		t.Fatal("message 1 decoded correctly WITHOUT the dictionary — writer is not using context takeover")
+		t.Fatal("message 1 decoded correctly WITHOUT the dictionary - writer is not using context takeover")
 	}
 
 	r := NewTakeoverReader()
@@ -237,7 +237,7 @@ func TestTakeoverErrorLeavesDictIntact(t *testing.T) {
 		t.Fatal("garbage message did not error")
 	}
 	if !bytes.Equal(r.dict, dictAfter0) {
-		t.Fatal("dictionary changed after a failed message — window corrupted")
+		t.Fatal("dictionary changed after a failed message - window corrupted")
 	}
 
 	got, err := r.Decompress(nil, b2, 1<<20)

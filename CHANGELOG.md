@@ -11,20 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Blocking `Conn` server** — goroutine-per-connection WebSocket server (`maws.Upgrade`,
+- **Blocking `Conn` server** - goroutine-per-connection WebSocket server (`maws.Upgrade`,
   `maws.Conn`) with full RFC 6455 framing, UTF-8 validation, and control-frame handling.
-- **Opt-in epoll `Engine`** — event-loop runtime (Linux; goroutine-per-conn fallback on
+- **Opt-in epoll `Engine`** - event-loop runtime (Linux; goroutine-per-conn fallback on
   Darwin/Windows) with a shared push-mode parser (`internal/proto`), zero per-conn goroutine
   overhead, and write coalescing.
-- **Client `Dialer`** — `Dial` and `DialConn` for outbound WebSocket connections with TLS,
+- **Client `Dialer`** - `Dial` and `DialConn` for outbound WebSocket connections with TLS,
   proxy, and cookie-jar support.
-- **permessage-deflate** — no-context-takeover compression (RFC 7692). Dependency-free
+- **permessage-deflate** - no-context-takeover compression (RFC 7692). Dependency-free
   stdlib default (`compress/flate`); optional klauspost engine available as a separate
   submodule.
-- **compat drop-in shims** — `compat/gorilla`, `compat/coder`, and `compat/gws`
+- **compat drop-in shims** - `compat/gorilla`, `compat/coder`, and `compat/gws`
   packages provide interface-compatible replacements for popular WebSocket libraries, enabling
   migration without rewriting handler code.
-- **Go-native Autobahn conformance harness** — `conformance/autobahn` runs the full 517-case
+- **Go-native Autobahn conformance harness** - `conformance/autobahn` runs the full 517-case
   Autobahn TestSuite against the blocking server, push-parser server, and epoll Engine server
   runtimes, plus a 391-case client gate against the maws `Dialer`, all within `go test`
   with no external toolchain required.

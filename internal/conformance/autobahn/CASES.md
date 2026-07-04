@@ -1,4 +1,4 @@
-# Autobahn Testsuite — Case Catalog (maws conformance reference)
+# Autobahn Testsuite - Case Catalog (maws conformance reference)
 
 Extracted from `crossbario/autobahn-testsuite` @ `master` (commit `b8a5120`,
 2025-11-15), case files under
@@ -9,9 +9,9 @@ against. The official `wstest` Docker run regenerates the same verdict when
 Docker is available.
 
 Server-role totals: **517
-cases** — §1=16, §2=11, §3=7, §4=10, §5=20, §6=145, §7=37, §9=54, §10=1,
+cases** - §1=16, §2=11, §3=7, §4=10, §5=20, §6=145, §7=37, §9=54, §10=1,
 §12=90, §13=126. (§8 has no cases.) Without compression the gate is
-**§1–10 = 301 cases**; §12/13 (permessage-deflate) cover the rest.
+**§1-10 = 301 cases**; §12/13 (permessage-deflate) cover the rest.
 
 INFORMATIONAL cases (always pass; never gate): **7.1.6, 7.13.1, 7.13.2** (and
 the 9.7/9.8 roundtrip-timing group, performance-only).
@@ -25,7 +25,7 @@ A conformant echo server must:
   is acceptable) on every protocol / UTF-8 violation.
 
 `chopsize=N` = the frame's octet stream is written to TCP in N-byte chunks
-(TCP-level chopping, NOT WS fragmentation) — server must reassemble identically.
+(TCP-level chopping, NOT WS fragmentation) - server must reassemble identically.
 `payload_len` tiling: a frame of declared length L from pattern P carries
 `P*(L//len(P)) + P[:L%len(P)]`.
 
@@ -37,27 +37,27 @@ Outcome classes for the driver:
 | Protocol error | 2.5, 3.\*, 4.\*, 5(fail), 7.3.2, 7.3.6, 7.9 | yes (server fails) | [1002] | no (TCP drop ok) |
 | Invalid UTF-8 | 6.3, 6.4, 6.x invalid | yes (server must detect) | [1007] | no |
 | Mixed close-value | 7.5.1 | n/a | [1002, 1007] | no |
-| Informational | 7.1.6, 7.13.1, 7.13.2, 9.7/9.8 | — | varies | always pass |
+| Informational | 7.1.6, 7.13.1, 7.13.2, 9.7/9.8 | - | varies | always pass |
 
-## §1 Framing (16) — echo unchanged, then clean 1000
+## §1 Framing (16) - echo unchanged, then clean 1000
 - 1.1.x text (opcode 1), payload `"*"`×N; 1.2.x binary (opcode 2), payload `0xFE`×N (1.2.1 empty).
 - Size ladder both: **0, 125, 126, 127, 128, 65535, 65536, 65536(chopsize=997)**.
 
-## §2 Ping/Pong (11) — pong identical payload
+## §2 Ping/Pong (11) - pong identical payload
 - 2.1 ping ""; 2.2 ping "Hello, world!"; 2.3 ping binary `00 ff fe fd fc fb 00 ff`; 2.4 ping 125×`FE`.
 - **2.5 ping 126×`FE` → FAIL 1002** (control >125), server initiates, requireClean=False.
 - 2.6 ping 125×`FE` chopsize=1 → pong (TCP-clean). 2.7/2.8 unsolicited pong (+Close 1000) → nothing.
 - 2.9 unsolicited pong then ping "ping payload" → one pong "ping payload".
 - 2.10 ten pings "payload-0".."payload-9" → ten pongs in order. 2.11 same chopsize=1.
 
-## §3 Reserved bits (7) — any RSV set w/o extension → FAIL 1002 (server initiates, unclean ok)
+## §3 Reserved bits (7) - any RSV set w/o extension → FAIL 1002 (server initiates, unclean ok)
 - 3.1 text rsv=1 → immediate 1002. 3.2 text(clean)+text rsv=2+ping → echo1, 1002, no pong.
 - 3.3 text+text rsv=3+ping sync. 3.4 text+text rsv=4+ping chopsize=1. 3.5 binary rsv=5. 3.6 binary rsv=6. 3.7 close rsv=7.
 - (rsv 3-bit field: 1=RSV1,2=RSV2,4=RSV3; 3/5/6/7 set multiple.)
 
-## §4 Opcodes (10) — reserved opcode → FAIL 1002
-- 4.1.x non-control reserved 3–7: 4.1.1 op3; 4.1.2 op4 w/payload; 4.1.3 text+op5+ping; 4.1.4 text+op6+ping; 4.1.5 text+op7+ping chopsize=1.
-- 4.2.x control reserved 0xB–0xF (11–15): 4.2.1 op11; 4.2.2 op12; 4.2.3 text+op13+ping; 4.2.4 text+op14+ping; 4.2.5 text+op15+ping chopsize=1.
+## §4 Opcodes (10) - reserved opcode → FAIL 1002
+- 4.1.x non-control reserved 3-7: 4.1.1 op3; 4.1.2 op4 w/payload; 4.1.3 text+op5+ping; 4.1.4 text+op6+ping; 4.1.5 text+op7+ping chopsize=1.
+- 4.2.x control reserved 0xB-0xF (11-15): 4.2.1 op11; 4.2.2 op12; 4.2.3 text+op13+ping; 4.2.4 text+op14+ping; 4.2.5 text+op15+ping chopsize=1.
 - (Cases ending in ping: echo the leading valid text, then 1002, no pong.)
 
 ## §5 Fragmentation (20)
@@ -71,7 +71,7 @@ Outcome classes for the driver:
 - 5.18 text(fin0,f1)+text(fin1,f2) → 1002 (2nd data frame must be opcode 0).
 - 5.19 f1(fin0)+f2(cont,fin0)+Ping(p1); 1s; f3+f4(cont,fin0)+Ping(p2)+f5(cont,fin1) → pong p1, pong p2, echo "fragment1..fragment5". 5.20 same all-sync.
 
-## §6 UTF-8 (145) — valid → echo+clean 1000; invalid → FAIL 1007 (server must detect, fail-fast)
+## §6 UTF-8 (145) - valid → echo+clean 1000; invalid → FAIL 1007 (server must detect, fail-fast)
 `vss` = `cebae1bdb9cf83cebcceb5` (κόσμε). Invalid cases: server initiates Close 1007, unclean ok, `closedByWrongEndpointIsFatal` (not detecting = hard fail).
 
 **6.1 zero-payload fragments (valid):** 6.1.1 text len0; 6.1.2 text(fin0,"")+cont(fin0,"")+cont(fin1,"") echo empty; 6.1.3 ""+"middle frame payload"+"" → echo middle.
@@ -104,10 +104,10 @@ Outcome classes for the driver:
 **7.3 payload length (6):** 7.3.1 len0 → clean 1000. **7.3.2 len1 (reason byte only) → 1002/drop.** 7.3.3 code1000 → clean. 7.3.4 1000+"Hello World!" → clean. 7.3.5 1000+`"*"`×123 (max reason) → clean. **7.3.6 1000+`"*"`×124 (payload 126) → 1002/drop.**
 **7.5 payload value (1):** 7.5.1 Close 1000 + invalid-UTF-8 reason `cebae1bdb9cf83cebcceb5eda080656469746564` → 1002 or 1007 / drop.
 **7.7 valid codes (13) → clean, echo NORMAL or same code:** 1000,1001,1002,1003,1007,1008,1009,1010,1011,3000,3999,4000,4999 (cases 7.7.1..7.7.13).
-**7.9 invalid codes (9) → FAIL 1002:** 0,999,1004,1005,1006,1016,1100,2000,2999 (cases 7.9.1..7.9.9). NB suite does NOT test 1012–1015 here.
+**7.9 invalid codes (9) → FAIL 1002:** 0,999,1004,1005,1006,1016,1100,2000,2999 (cases 7.9.1..7.9.9). NB suite does NOT test 1012-1015 here.
 **7.13 informational (2):** 7.13.1 code 5000 INFORMATIONAL; 7.13.2 code 65535 INFORMATIONAL.
 
-## §9 Limits/Performance (54) — echo full message, matching opcode+length, clean 1000
+## §9 Limits/Performance (54) - echo full message, matching opcode+length, clean 1000
 - 9.1.x text pattern `"BAsd7&jh23"` tiled: 64KiB,256KiB,1MiB,4MiB,8MiB,16MiB. 9.2.x binary pattern `00 fe 23 fa f0` tiled: same ladder.
 - 9.3.x text 4MiB of `"*"`, WS fragsize 64,256,1K,4K,16K,64K,256K,1M,4M (9). 9.4.x binary 4MiB of `FE`, same fragsize ladder (9).
 - 9.5.x 1MiB text, chopsize 64,128,256,512,1024,2048 (6). 9.6.x 1MiB binary, same chopsize ladder (6).
@@ -117,4 +117,4 @@ Outcome classes for the driver:
 - 10.1.1 65536-byte text `"*"`×65536, sender autoFragmentSize=1300 → server echoes full message, clean 1000.
 
 ## §12/13 (permessage-deflate gate)
-- §12 (90): permessage-deflate compressed payloads, echo decompressed-then-recompressed. §13 (126): pmd parameter negotiation; reduced `server_max_window_bits` cases (13.3.\*/13.5.\* server role, 36) are conformantly **UNIMPLEMENTED** (declined) with stdlib flate — clean close, not a failure.
+- §12 (90): permessage-deflate compressed payloads, echo decompressed-then-recompressed. §13 (126): pmd parameter negotiation; reduced `server_max_window_bits` cases (13.3.\*/13.5.\* server role, 36) are conformantly **UNIMPLEMENTED** (declined) with stdlib flate - clean close, not a failure.

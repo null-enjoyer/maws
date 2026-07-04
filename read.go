@@ -470,8 +470,8 @@ func (c *Conn) writeScratchTo(w io.Writer, gen uint64) (int64, error) {
 }
 
 // writeChunkTo unmasks, validates, and forwards one frame-payload chunk to w.
-// The frame counters advance — and, when chunk is peeked from bufio, discard
-// is dropped from its buffer — BEFORE the write: w.Write is user code that may
+// The frame counters advance - and, when chunk is peeked from bufio, discard
+// is dropped from its buffer - BEFORE the write: w.Write is user code that may
 // fail, panic, or re-enter the connection, and by then the chunk must already
 // count as consumed everywhere, or a resumed Read would re-unmask it and a
 // re-entrant NextReader would drain the wrong byte window. Discarding
@@ -520,8 +520,8 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	}
 	// Pre-size the result buffer in a single allocation, from two lower bounds:
 	//
-	//   - readRemaining: the opening frame's announced length. This is UNPROVEN —
-	//     a peer can announce a huge first frame without sending it — so it is
+	//   - readRemaining: the opening frame's announced length. This is UNPROVEN -
+	//     a peer can announce a huge first frame without sending it - so it is
 	//     capped at maxReadAheadAlloc (64 KiB) to bound the up-front allocation.
 	//
 	//   - readPeakHint: the largest payload this conn has ACTUALLY delivered on a
@@ -535,8 +535,8 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	// DoS safety: the hint is consulted only when a read limit is configured
 	// (readLimit > 0) and is clamped to readLimit, so the presize can never exceed
 	// the configured ceiling and only grows for conns that have genuinely received
-	// large messages. When readLimit <= 0 (no limit) the hint is NOT used — an
-	// unlimited conn must not be exposed to a large presize — and behavior falls
+	// large messages. When readLimit <= 0 (no limit) the hint is NOT used - an
+	// unlimited conn must not be exposed to a large presize - and behavior falls
 	// back to the old min(readRemaining, maxReadAheadAlloc).
 	ahead := c.readRemaining
 	if ahead > maxReadAheadAlloc {
@@ -570,7 +570,7 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 		if rerr == io.EOF {
 			// Learn the peak delivered payload size so the next same-size message
 			// presizes in one allocation. len(buf) counts bytes the peer actually
-			// delivered, so the hint only ever reflects proven sizes — an attacker
+			// delivered, so the hint only ever reflects proven sizes - an attacker
 			// cannot inflate the presize without first sending that many bytes.
 			if len(buf) > c.readPeakHint {
 				c.readPeakHint = len(buf)
@@ -586,7 +586,7 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 // growReadBuf returns a copy of buf with larger capacity. When the remaining
 // byte count is known (knownRemaining > 0) it grows directly to the known final
 // size in one step (len(buf)+knownRemaining plus one spare byte, so the separate
-// EOF-returning read — which arrives after readRemaining hits 0 — fits without a
+// EOF-returning read - which arrives after readRemaining hits 0 - fits without a
 // further growth); otherwise it doubles (2x). Growth is floored at 512 bytes to
 // avoid a flurry of tiny early reallocations.
 func growReadBuf(buf []byte, knownRemaining int64) []byte {

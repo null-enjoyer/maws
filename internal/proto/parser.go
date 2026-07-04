@@ -16,7 +16,7 @@ import (
 // frame.Mask. Below it the copy is a vectorized memmove and the mask pass
 // re-reads data still hot in L1, so two passes win; above it the second pass
 // costs a full cache round-trip and fusion wins outright (2.6x at 2 MiB
-// chunks — see BenchmarkMaskCopy/BenchmarkCopyThenMask in internal/frame).
+// chunks - see BenchmarkMaskCopy/BenchmarkCopyThenMask in internal/frame).
 const maskCopyThreshold = 64 << 10
 
 // maskInto copies src into dst (which must be exactly len(src) bytes) while
@@ -102,7 +102,7 @@ func (p *Parser) Parse(in []byte, sink Sink) (consumed int, err error) {
 	for i < len(in) {
 		if !p.inFrame {
 			// Fast path: nothing staged and the complete header is already in
-			// this input — validate and decode it straight from in, skipping
+			// this input - validate and decode it straight from in, skipping
 			// the byte-wise accumulation into p.hdr. This is the steady-state
 			// shape (frames rarely straddle reads), so the per-frame header
 			// cost matters for small-message throughput.

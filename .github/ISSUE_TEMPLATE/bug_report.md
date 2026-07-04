@@ -21,7 +21,7 @@ A clear, one-sentence description of the bug.
 ## Reproduction steps
 
 ```
-# Minimal reproduction — the fewer lines the better.
+# Minimal reproduction - the fewer lines the better.
 ```
 
 1.
@@ -48,4 +48,4 @@ What actually happens (error message, panic trace, wrong frame, etc.).
 
 ## Additional context
 
-Anything else — Autobahn case number, packet capture, benchmark profile, etc.
+Anything else - Autobahn case number, packet capture, benchmark profile, etc.

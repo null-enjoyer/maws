@@ -26,7 +26,7 @@ gofmt -l .          # output must be empty
 go test ./...
 go test -race ./...
 
-# Dependency-free check — root module must have zero require lines
+# Dependency-free check - root module must have zero require lines
 grep -E '^\s*require' go.mod   # must produce no output
 ```
 
@@ -42,7 +42,7 @@ cd bench && ./bench all --preset standard
 standard library and internal packages. The optional klauspost compression engine lives in the
 separate `compress/klauspost` submodule and must never be imported by the root.
 
-**Autobahn is the gate.** Any protocol change must keep Autobahn §1–13 green on all three server
+**Autobahn is the gate.** Any protocol change must keep Autobahn §1-13 green on all three server
 runtimes (blocking `Conn`, push-parser, and epoll `Engine`) AND the client gate (`TestAutobahnClient`).
 The required result is **466 OK + 36 conformant declines + 15 informational, 0 fail** for servers
 and **0 fail** for the client (391 cases).
