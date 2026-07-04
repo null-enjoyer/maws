@@ -4,7 +4,7 @@
 |---------|--------------|-----|------|---------|
 | [echo](echo/) | Blocking `Upgrader` + `NextReader`/`NextWriter` streaming echo; graceful shutdown | `go run ./examples/echo` | 9001 | `websocat ws://localhost:9001` |
 | [engine](engine/) | Epoll `Engine` with `OpenHandler`/`CloseHandler`; graceful shutdown | `go run ./examples/engine` | 9002 | `websocat ws://localhost:9002` |
-| [client](client/) | `maws.Dial` + `Dialer` (subprotocols, compression, handshake timeout); send/recv/close | `go run ./examples/echo` then `go run ./examples/client` | — | connects to :9001 |
+| [client](client/) | `maws.Dial` + `Dialer` (subprotocols, compression, handshake timeout); send/recv/close | `go run ./examples/echo` then `go run ./examples/client` | - | connects to :9001 |
 | [chat](chat/) | Engine broadcast: cross-goroutine writes, fan-out, copy-before-goroutine | `go run ./examples/chat` | 9003 | `websocat ws://localhost:9003` (open multiple tabs) |
 | [compat](compat/) | One-import-swap from `gorilla/websocket` to `compat/gorilla` | `go run ./examples/compat` | 9004 | `websocat ws://localhost:9004` |
 | [compression](compression/) | `Upgrader{Compression:true}`; shows optional klauspost engine opt-in | `go run ./examples/compression` | 9005 | `websocat -t ws://localhost:9005` |
@@ -12,10 +12,10 @@
 ## Quick start
 
 ```sh
-# terminal 1 — blocking echo (also used by examples/client)
+# terminal 1 - blocking echo (also used by examples/client)
 go run ./examples/echo
 
-# terminal 2 — connect and type messages
+# terminal 2 - connect and type messages
 websocat ws://localhost:9001
 ```
 
@@ -33,7 +33,7 @@ go run ./examples/client
 
 ## Chat broadcast
 
-Open several connections at once — every message sent by one client is
+Open several connections at once - every message sent by one client is
 broadcast to all others:
 
 ```sh
@@ -47,6 +47,6 @@ websocat ws://localhost:9003   # terminal B
 
 `examples/compression` uses the dependency-free stdlib default. To opt in to
 the faster `github.com/klauspost/compress/flate` engine, see the commented
-block in [compression/main.go](compression/main.go) — it is a separate opt-in
+block in [compression/main.go](compression/main.go) - it is a separate opt-in
 submodule (`github.com/null-enjoyer/maws/compress/klauspost`) so the root
 module stays dependency-free.

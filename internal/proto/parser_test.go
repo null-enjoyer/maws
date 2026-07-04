@@ -803,7 +803,7 @@ func TestDeflateCompBufRespectsReadLimit(t *testing.T) {
 		t.Errorf("reject case: compRef checked out for a length the server rejected (leak / no reject-before-allocate)")
 	}
 	if after := pool.MidRetainedBytes(); after != before {
-		t.Errorf("reject case: midRetained changed %d -> %d — GetMid was called for a rejected length", before, after)
+		t.Errorf("reject case: midRetained changed %d -> %d - GetMid was called for a rejected length", before, after)
 	}
 
 	body := deflateBody(incompressibleBytes(200 << 10))

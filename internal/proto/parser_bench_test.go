@@ -37,7 +37,7 @@ func benchStream(count int, frames ...wireFrame) []byte {
 
 // runParseBench measures Parse over stream. The parser unmasks aliased payloads
 // in place, so each iteration re-copies the pristine stream into a work buffer
-// first — mirroring the engine model where every parse reads freshly delivered
+// first - mirroring the engine model where every parse reads freshly delivered
 // bytes from the shard read buffer. payloadBytes is the application payload per
 // stream, used for the MB/s rate.
 func runParseBench(b *testing.B, stream []byte, payloadBytes int) {

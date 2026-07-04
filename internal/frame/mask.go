@@ -49,7 +49,7 @@ func Mask(key [4]byte, pos int, b []byte) int {
 	return (pos + len(b)) & 3
 }
 
-// MaskCopy XORs src with the 4-byte masking key while copying it into dst — a
+// MaskCopy XORs src with the 4-byte masking key while copying it into dst - a
 // single fused pass instead of copy followed by Mask, halving memory traffic on
 // the coalescing paths. pos is the key index (mod 4) aligned with src[0]; the
 // return value is the key position for the next contiguous chunk, exactly as

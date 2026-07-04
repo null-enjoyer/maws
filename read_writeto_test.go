@@ -274,8 +274,8 @@ func (w *panicWriter) Write(p []byte) (int, error) {
 // TestWriteToPanickingDestination pins the state guarantee when the
 // destination panics mid-write: the offered chunk counts as consumed (it is
 // unmasked and discarded from the buffer before the write), so an application
-// that recovers and resumes Read must see exactly the unconsumed suffix —
-// never a re-unmasked replay of the panicked chunk — and the following
+// that recovers and resumes Read must see exactly the unconsumed suffix -
+// never a re-unmasked replay of the panicked chunk - and the following
 // message must arrive intact.
 func TestWriteToPanickingDestination(t *testing.T) {
 	payload := makePayload(8192)
@@ -309,7 +309,7 @@ func TestWriteToPanickingDestination(t *testing.T) {
 }
 
 // TestWriteToStaleReader pins the stale-handle behavior: a reader superseded by
-// NextReader must report (0, nil) — end of data, not an error — and must not
+// NextReader must report (0, nil) - end of data, not an error - and must not
 // disturb the message owned by the newer reader.
 func TestWriteToStaleReader(t *testing.T) {
 	payload := makePayload(64)

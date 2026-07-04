@@ -14,13 +14,13 @@
 
 ### Code quality
 
-- [ ] `go vet ./...` — no warnings
-- [ ] `gofmt -l .` — empty output (all files are gofmt-clean)
+- [ ] `go vet ./...` - no warnings
+- [ ] `gofmt -l .` - empty output (all files are gofmt-clean)
 
 ### Tests
 
-- [ ] `go test ./...` — all tests pass
-- [ ] `go test -race ./...` — no data-race failures
+- [ ] `go test ./...` - all tests pass
+- [ ] `go test -race ./...` - no data-race failures
 
 ### Module hygiene
 

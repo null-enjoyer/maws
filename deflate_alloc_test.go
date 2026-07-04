@@ -144,7 +144,7 @@ func TestDeflateEchoBufferIsolation(t *testing.T) {
 			bytesPerOp := float64(b.TotalAlloc-a.TotalAlloc) / N
 			t.Logf("gcoff %s/%d: %.1f bytes/op, %.4f mallocs/op", corpus.name, S, bytesPerOp, float64(b.Mallocs-a.Mallocs)/N)
 			if bytesPerOp > maxBytesPerOp {
-				t.Errorf("gcoff %s/%d: %.0f bytes/op exceeds %d — a mid buffer (>=%d B) was allocated, not pooled",
+				t.Errorf("gcoff %s/%d: %.0f bytes/op exceeds %d - a mid buffer (>=%d B) was allocated, not pooled",
 					corpus.name, S, bytesPerOp, maxBytesPerOp, pool.MinMid)
 			}
 		}
@@ -223,7 +223,7 @@ func TestDeflateActiveThenIdleProbe(t *testing.T) {
 	if growth := rLarge - rSmall; growth < 0 {
 		growth = -growth
 	} else if growth > retainedFlatSlack {
-		t.Errorf("retained pooled scratch grew %d bytes from N=1000 to N=4000 (>%d): not flat in N — per-conn peak pinning?", growth, retainedFlatSlack)
+		t.Errorf("retained pooled scratch grew %d bytes from N=1000 to N=4000 (>%d): not flat in N - per-conn peak pinning?", growth, retainedFlatSlack)
 	}
 
 	if dSmall > fixedBudget {
