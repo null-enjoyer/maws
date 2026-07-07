@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **compat drop-in shims** - `compat/gorilla`, `compat/coder`, and `compat/gws`
   packages provide interface-compatible replacements for popular WebSocket libraries, enabling
   migration without rewriting handler code.
-- **Go-native Autobahn conformance harness** - `conformance/autobahn` runs the full 517-case
+- **Go-native Autobahn conformance harness** - `internal/conformance/autobahn` runs the full 517-case
   Autobahn TestSuite against the blocking server, push-parser server, and epoll Engine server
   runtimes, plus a 391-case client gate against the maws `Dialer`, all within `go test`
   with no external toolchain required.

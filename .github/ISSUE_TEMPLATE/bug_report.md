@@ -16,7 +16,7 @@ A clear, one-sentence description of the bug.
 - [ ] Blocking `Conn` (upgrader / server-side)
 - [ ] epoll `Engine` (Linux event-loop)
 - [ ] Client `Dialer`
-- [ ] `compat` shim (gorilla or coder drop-in)
+- [ ] `compat` shim (gorilla, coder, or gws drop-in)
 
 ## Reproduction steps
 

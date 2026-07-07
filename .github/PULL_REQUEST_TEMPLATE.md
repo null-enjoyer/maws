@@ -28,8 +28,8 @@
 
 ### Protocol changes (skip if no protocol code was touched)
 
-- [ ] Autobahn conformance still reports 0 failures (`make autobahn` or conformance harness)
-- [ ] Differential test (`TestDifferential` / `differential_test.go`) is green
+- [ ] Autobahn conformance still reports 0 failures (`go test ./internal/conformance/autobahn/`)
+- [ ] Differential test (`TestDifferentialPullVsPush` / `differential_test.go`) is green
 - [ ] Both `read.go` and `internal/proto` updated consistently for any frame-format change
 
 ## Related issues
