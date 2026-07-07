@@ -45,8 +45,8 @@ is the easy default, and you reach for the `Engine` when connection scale is the
 - Low, pinned allocations: `WriteMessage` is **0 allocs/op** and streaming `NextReader` is **1
   alloc/op** - not an aspiration but a guarantee enforced on every CI run by `alloc_test.go`.
 - Two runtimes, one verified protocol: the blocking `Conn` and the epoll `Engine` share one set
-  of leaf codecs; a differential test pins their behavior identical, and all three server runtimes
-  pass the same conformance catalog.
+  of leaf codecs; a differential test pins their behavior identical, and all three server code
+  paths (`Conn`, the internal push parser, `Engine`) pass the same conformance catalog.
 - Dependency-free core: stdlib + `internal/` only; the epoll loop uses `syscall`, not
   `golang.org/x/sys`.
 - A drop-in path if you need one: the optional [`compat/*`](#drop-in-migration-compat) packages
@@ -195,7 +195,9 @@ no-ops, defaults, or unsupported in each package's `doc.go`. The key divergences
 - Inbound ping/pong/close callbacks never fire: control frames are auto-handled by the core, so
   handlers registered for them are no-ops (all shims).
 - permessage-deflate is no-context-takeover only.
-- **gws** applies maws's same-origin origin policy by default.
+- **gws** does *not* validate `Origin` - it sets `OriginPatterns: ["*"]`, so any origin is accepted
+  (matching gws's permissive default and overriding maws's same-origin default); the gorilla and coder
+  shims keep a same-origin policy.
 - **gorilla**'s `Upgrade` `responseHeader` argument is accepted but dropped.
 
 See each package's `doc.go` for the full per-library list.
@@ -206,7 +208,7 @@ maws ships a **faithful Go-native reproduction** of the
 [Autobahn Testsuite](https://github.com/crossbario/autobahn-testsuite) catalog (§1-13, server role,
 517 cases), checked byte-for-byte against the upstream cases (catalog in
 [`internal/conformance/autobahn/CASES.md`](internal/conformance/autobahn/CASES.md)). It runs
-in-process with no external dependencies and exercises **all three server runtimes** (blocking
+in-process with no external dependencies and exercises **all three server code paths** (blocking
 `Conn`, push parser, epoll `Engine`) plus the client gate:
 
 ```
@@ -214,7 +216,7 @@ go test ./internal/conformance/autobahn/
 ```
 
 The server result is **466 OK + 36 conformant declines + 15 informational, 0 fail**, identical
-across all three runtimes. The 36 declines are the reduced-`server_max_window_bits`
+across all three code paths. The 36 declines are the reduced-`server_max_window_bits`
 permessage-deflate cases that the default stdlib `compress/flate` engine cannot emit - declining is
 RFC 7692 §7.1.2-conformant.
 
@@ -291,7 +293,9 @@ buffer reuses the hijacked connection's buffer. Compression is off by default.
 drives reads and calls you) - its read methods and per-connection deadlines are not available; the
 inbound size limit is fixed at upgrade by `EngineOptions.Upgrader.MaxMessageSize`. Handler callbacks
 run on a shared event-loop goroutine and **must not block**; offload slow work and write back from
-another goroutine (cross-goroutine writes are safe).
+another goroutine (cross-goroutine writes are safe). A `Handler` may also implement the optional
+`OpenHandler` (`HandleOpen(c)`, once before the first `Handle`) and `CloseHandler` (`HandleClose(c,
+err)`, once at teardown with the cause) interfaces for connection-lifecycle notifications.
 
 ## Design
 
