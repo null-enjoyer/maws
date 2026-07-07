@@ -33,7 +33,7 @@ grep -E '^\s*require' go.mod   # must produce no output
 Run the benchmark suite from its own module when touching hot paths:
 
 ```sh
-cd bench && ./bench all --preset standard
+cd bench && ./bench all --preset full
 ```
 
 ## Hard rules

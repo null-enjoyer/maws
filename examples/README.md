@@ -7,7 +7,7 @@
 | [client](client/) | `maws.Dial` + `Dialer` (subprotocols, compression, handshake timeout); send/recv/close | `go run ./examples/echo` then `go run ./examples/client` | - | connects to :9001 |
 | [chat](chat/) | Engine broadcast: cross-goroutine writes, fan-out, copy-before-goroutine | `go run ./examples/chat` | 9003 | `websocat ws://localhost:9003` (open multiple tabs) |
 | [compat](compat/) | One-import-swap from `gorilla/websocket` to `compat/gorilla` | `go run ./examples/compat` | 9004 | `websocat ws://localhost:9004` |
-| [compression](compression/) | `Upgrader{Compression:true}`; shows optional klauspost engine opt-in | `go run ./examples/compression` | 9005 | `websocat -t ws://localhost:9005` |
+| [compression](compression/) | `Upgrader{Compression:true}` permessage-deflate echo (stdlib flate) | `go run ./examples/compression` | 9005 | `websocat -t ws://localhost:9005` |
 
 ## Quick start
 
@@ -45,8 +45,8 @@ websocat ws://localhost:9003   # terminal B
 
 ## Optional klauspost compression engine
 
-`examples/compression` uses the dependency-free stdlib default. To opt in to
-the faster `github.com/klauspost/compress/flate` engine, see the commented
-block in [compression/main.go](compression/main.go) - it is a separate opt-in
-submodule (`github.com/null-enjoyer/maws/compress/klauspost`) so the root
-module stays dependency-free.
+`examples/compression` uses the dependency-free stdlib default. To opt in to the
+faster `klauspost/compress` engine, add the separate
+`github.com/null-enjoyer/maws/compress/klauspost` submodule and pass its factory:
+`maws.Upgrader{Compression: true, FlateFactory: klauspost.Factory{}}`. Keeping it a
+separate module means the root stays dependency-free.

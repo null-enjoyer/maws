@@ -22,15 +22,16 @@ differ.
    Config in [`config/fuzzingclient.json`](config/fuzzingclient.json).
 
 Both drive the same `examples/echo` server semantics and reproduce the same
-verdict for sections 1-10 (the no-compression gate: **301 cases**).
+verdict, including the §12/13 permessage-deflate matrix. Sections 1-10 are the
+no-compression core (**301 cases**).
 
 ---
 
 ## 1. Go-native test (no Docker)
 
 ```bash
-# Full run - all 301 cases of §1-10, including the 8/16 MiB §9 echoes and the
-# §9.7/9.8 timing group.
+# Full run - all 517 cases of §1-13 (per server runtime), including the 8/16 MiB
+# §9 echoes, the §9.7/9.8 timing group, and the §12/13 permessage-deflate matrix.
 go test -v -run TestAutobahn ./internal/conformance/autobahn/
 
 # Fast run - skips the heavy (8/16 MiB and 1000×-message timing) cases.
@@ -38,7 +39,7 @@ go test -short -run TestAutobahn ./internal/conformance/autobahn/
 ```
 
 It starts an in-process `httptest.Server` whose handler upgrades with
-`maws.Upgrader{OriginPatterns: ["*"]}` and runs the reference streaming echo loop
+`maws.Upgrader{OriginPatterns: ["*"], Compression: true}` and runs the reference streaming echo loop
 (`NextReader` → `NextWriter` via `io.Copy`, then `wtr.Close`) with
 `SetReadLimit(64<<20)` - i.e. exactly `examples/echo`. A raw RFC 6455 client
 (no use of `internal/frame` for sending, so it can emit malformed frames)
@@ -64,31 +65,21 @@ go run ./examples/echo      # listens on :9001 - the port the fuzzingclient expe
 `examples/echo/main.go` is the `:9001` echo server: it upgrades every request
 and streams each message back unchanged.
 
-### b. Point the config at the host the server is reachable on
+### b. Run the fuzzingclient
 
-The Docker container cannot reach the server over the WSL loopback, so the
-config uses the WSL `eth0` address. Replace the `WSL_ETH0_IP` placeholder in
-[`config/fuzzingclient.json`](config/fuzzingclient.json) with the address from:
-
-```bash
-ip -4 addr show eth0 | awk '/inet /{print $2}' | cut -d/ -f1
-```
-
-(Or, if you run the echo server inside the same Docker network, use that host
-name / `host.docker.internal`.)
-
-### c. Run the fuzzingclient
+Run the container with `--network host` so it can reach the echo server on
+`127.0.0.1:9001` (the address in [`config/fuzzingclient.json`](config/fuzzingclient.json)):
 
 ```bash
-docker run -it --rm \
+docker run -it --rm --network host \
     -v "${PWD}/internal/conformance/autobahn/config:/config" \
     -v "${PWD}/internal/conformance/autobahn/reports:/reports" \
     crossbario/autobahn-testsuite \
     wstest -m fuzzingclient -s /config/fuzzingclient.json
 ```
 
-This runs cases `1.*`-`10.*` (matching the Go-native gate; §8 has no cases, and
-§11-13 are the permessage-deflate gate, not covered by this runner) and writes the
+This runs cases `1.*`-`10.*` plus `12.*`/`13.*` (the permessage-deflate gate), per
+the config's `cases` list; §8 and §11 have no cases. It writes the
 HTML/JSON report to `internal/conformance/autobahn/reports/server/` (`/reports/server`
 inside the container, per the config's `outdir`). Open
 `reports/server/index.html` to inspect per-case results.
