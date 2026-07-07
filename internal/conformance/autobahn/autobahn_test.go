@@ -102,4 +102,16 @@ func runAutobahnCatalog(t *testing.T, addr, title string) {
 	if gFail > 0 {
 		t.Errorf("FAILED cases: %v", failures)
 	}
+
+	// Pin the headline conformance decomposition documented in README.md and
+	// CASES.md (466 OK + 36 conformant declines + 15 informational, 517 total)
+	// so a case reclassification can't silently drift the published numbers
+	// while CI stays green. Heavy cases are skipped under -short, which changes
+	// the tallies, so only assert the exact breakdown on a full run.
+	if !testing.Short() {
+		if gPass != 466 || gDecl != 36 || gInfo != 15 || gTotal != 517 {
+			t.Errorf("conformance decomposition drifted: got pass=%d decl=%d info=%d total=%d, want 466/36/15/517",
+				gPass, gDecl, gInfo, gTotal)
+		}
+	}
 }
