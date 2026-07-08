@@ -28,9 +28,9 @@ const (
 	StatusInternalError   StatusCode = 1011 // unexpected condition prevented the request from being fulfilled
 )
 
-// statusNoStatusReceived is the reserved code (RFC 6455 §7.4.1) signaling that
-// the peer sent a Close frame carrying no status code. It must never appear on
-// the wire, so a Close with this code is sent as an empty payload.
+// statusNoStatusReceived is the reserved code (RFC 6455 §7.4.1) meaning the peer
+// sent a Close with no status code. It never appears on the wire; a Close with
+// this code is sent as an empty payload.
 const statusNoStatusReceived StatusCode = 1005
 
 // StatusNoClose is the value returned by CloseStatus when the error does not

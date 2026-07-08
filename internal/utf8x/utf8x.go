@@ -4,10 +4,9 @@ package utf8x
 
 import "encoding/binary"
 
-// DFA states. accept means no multi-byte sequence is in progress; tailN expects
-// N more continuation bytes; the leadXX states track the first byte following a
-// lead byte whose valid range is restricted (to reject overlong encodings and
-// UTF-16 surrogates); invalid is the terminal error state.
+// DFA states. accept: no sequence in progress; tailN: N continuation bytes
+// expected; leadXX: byte after a lead byte with a restricted valid range
+// (rejecting overlong encodings and surrogates); invalid: terminal error state.
 const (
 	accept uint8 = iota
 	tail1
@@ -46,11 +45,8 @@ func (v *Validator) Feed(p []byte) bool {
 		case accept:
 			if c < 0x80 {
 				i++
-				// ASCII fast path: skip 8 bytes at a time while every byte is
-				// < 0x80. Only after a clean 8-byte word does the inner loop
-				// escalate to 32-byte blocks (four words OR-combined, one test),
-				// so short ASCII runs between multibyte characters pay a single
-				// word probe while long runs stream at 32 bytes per branch.
+				// ASCII fast path: skip 8 bytes per word, escalating to 32-byte
+				// blocks (four words OR-combined) only after a clean word.
 				for n-i >= 8 && binary.LittleEndian.Uint64(p[i:])&asciiHighBits == 0 {
 					i += 8
 					for n-i >= 32 {

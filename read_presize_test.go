@@ -7,10 +7,9 @@ import (
 	"github.com/null-enjoyer/maws/internal/frame"
 )
 
-// fragmentedStream builds a single data message of total bytes split into
-// continuation frames of at most chunk bytes each (FIN only on the last). This
-// mirrors the gorilla bench client, which fragments large messages into ~4 KiB
-// frames whose first frame announces only its own length, not the full message.
+// fragmentedStream builds one data message of total bytes split into continuation
+// frames of at most chunk bytes each (FIN only on the last), so the first frame
+// announces only its own length, not the full message.
 func fragmentedStream(total, chunk int) []byte {
 	payload := makePayload(total)
 	var out []byte
@@ -28,8 +27,8 @@ func fragmentedStream(total, chunk int) []byte {
 	return out
 }
 
-// newReadConnLimit is like newReadConn but lets the test set the per-message read
-// limit (limit <= 0 disables the limit, leaving the conn "unlimited").
+// newReadConnLimit is newReadConn with a settable per-message read limit
+// (limit <= 0 leaves the conn unlimited).
 func newReadConnLimit(frameStream []byte, limit int64) *Conn {
 	lr := &loopReader{data: frameStream}
 	return newConn(nopConn{}, bufio.NewReaderSize(lr, benchReadBufSize), true, connOpts{
@@ -37,13 +36,9 @@ func newReadConnLimit(frameStream []byte, limit int64) *Conn {
 	})
 }
 
-// TestReadMessagePresizeCollapsesAllocs is the core fix evidence: identical
-// fragmented large messages on one conn must, after warmup, presize the result
-// buffer in a single allocation from the learned peak-size hint instead of
-// climbing the growReadBuf doubling ladder. With a 256 KiB message delivered as
-// 4 KiB continuation frames the old path did ~8-9 large-object allocations per
-// message (64 KiB -> ... -> 512 KiB); the hint drops that to the buffer plus the
-// messageReader (~2 allocs/op).
+// TestReadMessagePresizeCollapsesAllocs: identical fragmented large messages must,
+// after warmup, presize the result buffer in one allocation from the learned peak
+// hint (~2 allocs/op) instead of climbing the growReadBuf doubling ladder.
 func TestReadMessagePresizeCollapsesAllocs(t *testing.T) {
 	const total, chunk = 256 << 10, 4 << 10
 	c := newReadConnLimit(fragmentedStream(total, chunk), defaultMaxMessageSize)
@@ -62,24 +57,19 @@ func TestReadMessagePresizeCollapsesAllocs(t *testing.T) {
 	}
 }
 
-// TestReadMessagePresizeNoRealloc asserts the steady-state buffer is presized so
-// no growReadBuf reallocation happens on the 2nd+ identical message: the returned
-// slice's capacity is exactly the learned size plus the one spare EOF byte, which
-// is only possible if the single presize allocation served the whole message.
+// TestReadMessagePresizeNoRealloc: on the 2nd+ identical message the returned
+// slice's capacity is exactly the learned size plus the one spare EOF byte, proving
+// the single presize allocation served the whole message with no growReadBuf realloc.
 func TestReadMessagePresizeNoRealloc(t *testing.T) {
 	const total, chunk = 256 << 10, 4 << 10
 	c := newReadConnLimit(fragmentedStream(total, chunk), defaultMaxMessageSize)
 
-	// First message learns the hint (and climbs the ladder).
 	if _, _, err := c.ReadMessage(); err != nil {
 		t.Fatal(err)
 	}
 	if c.readPeakHint != total {
 		t.Fatalf("readPeakHint = %d after first message, want %d", c.readPeakHint, total)
 	}
-	// Second message must be served by the single presized allocation: a
-	// growReadBuf doubling would have left cap a power-of-two overshoot well
-	// above total+1.
 	_, buf, err := c.ReadMessage()
 	if err != nil {
 		t.Fatal(err)
@@ -89,11 +79,9 @@ func TestReadMessagePresizeNoRealloc(t *testing.T) {
 	}
 }
 
-// TestReadMessageUnlimitedIgnoresHint verifies the DoS-safety carve-out: when no
-// read limit is configured (readLimit <= 0) the proven peak-size hint must NOT be
-// used to presize, so an unlimited conn is never exposed to a large up-front
-// allocation. The same fragmented message that collapses to ~2 allocs on a
-// limited conn must still climb the doubling ladder here.
+// TestReadMessageUnlimitedIgnoresHint: with no read limit the peak hint must NOT
+// presize, so the fragmented message that collapses to ~2 allocs on a limited conn
+// still climbs the doubling ladder here.
 func TestReadMessageUnlimitedIgnoresHint(t *testing.T) {
 	const total, chunk = 256 << 10, 4 << 10
 	c := newReadConnLimit(fragmentedStream(total, chunk), 0)
@@ -107,20 +95,16 @@ func TestReadMessageUnlimitedIgnoresHint(t *testing.T) {
 			t.Fatalf("len(buf) = %d, want %d", len(buf), total)
 		}
 	})
-	// The announced first frame is only chunk bytes, so the unlimited path starts
-	// at min(chunk, 64KiB) and doubles up to >= total: several growReadBuf allocs.
 	if got < 4 {
 		t.Errorf("unlimited conn: %.2f allocs/op, want >= 4 (hint must be ignored without a read limit, so the doubling ladder still runs)", got)
 	}
 }
 
-// TestReadMessagePresizeBoundedByReadLimit is the DoS-bound test: the presize
-// from the hint is clamped to readLimit, so even after a conn has delivered
-// messages at its limit the buffer never balloons beyond the configured ceiling
-// (plus the one spare EOF byte).
+// TestReadMessagePresizeBoundedByReadLimit: the hint presize is clamped to
+// readLimit, so even after delivering messages at the limit the buffer never
+// exceeds the ceiling (plus the one spare EOF byte).
 func TestReadMessagePresizeBoundedByReadLimit(t *testing.T) {
 	const limit = 8 << 10
-	// A message exactly at the limit, fragmented, to drive the hint up to limit.
 	c := newReadConnLimit(fragmentedStream(limit, 1<<10), limit)
 
 	for i := 0; i < 3; i++ {
@@ -128,9 +112,8 @@ func TestReadMessagePresizeBoundedByReadLimit(t *testing.T) {
 		if err != nil {
 			t.Fatalf("message %d: %v", i, err)
 		}
-		// The first message has no hint yet and climbs the doubling ladder; the
-		// presize bound applies from the second message on, where it must clamp to
-		// readLimit (+1 spare) rather than tracking any larger overshoot.
+		// The first message has no hint and climbs the ladder; the bound applies
+		// from the second message on.
 		if i > 0 && cap(buf) > limit+1 {
 			t.Errorf("message %d: cap(buf) = %d, want <= %d (presize must stay within readLimit)", i, cap(buf), limit+1)
 		}
@@ -140,13 +123,11 @@ func TestReadMessagePresizeBoundedByReadLimit(t *testing.T) {
 	}
 }
 
-// TestReadMessageHugeAnnouncedFrameRejected confirms a peer cannot force a large
-// presize by announcing an enormous first frame on a small-limit conn: the frame
-// parser rejects the over-limit frame before ReadMessage ever allocates, so the
-// announced length can never feed the presize beyond readLimit.
+// TestReadMessageHugeAnnouncedFrameRejected: a peer cannot force a large presize
+// by announcing an enormous first frame on a small-limit conn; the parser rejects
+// the over-limit frame before ReadMessage allocates.
 func TestReadMessageHugeAnnouncedFrameRejected(t *testing.T) {
 	const limit = 8 << 10
-	// A single frame announcing far more than the limit.
 	stream := frameBytes(true, frame.OpBinary, true, makePayload(64<<10))
 	c := newReadConnLimit(stream, limit)
 

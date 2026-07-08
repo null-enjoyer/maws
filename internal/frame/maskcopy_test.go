@@ -5,9 +5,8 @@ import (
 	"testing"
 )
 
-// TestMaskCopyMatchesMask pins MaskCopy(dst, src) to copy(dst, src)+Mask(dst)
-// across lengths (covering every unrolled block size and tail), source/dest
-// offsets (alignment), and start positions.
+// TestMaskCopyMatchesMask pins MaskCopy to copy+Mask across every unrolled block
+// size and tail, source/dest alignment, and start position.
 func TestMaskCopyMatchesMask(t *testing.T) {
 	const maxLen, maxOff = 200, 7
 	src := make([]byte, maxOff+maxLen)

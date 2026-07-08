@@ -4,27 +4,24 @@ package maws
 // only required handler; implementations may additionally satisfy OpenHandler
 // and/or CloseHandler. Returning a non-nil error tears the connection down.
 type Handler interface {
-	// Handle is invoked once per fully reassembled application message. The
-	// data slice is owned by the engine and is only valid for the duration
-	// of the call; copy it if it must outlive the callback.
+	// Handle is invoked once per reassembled message. data is engine-owned and
+	// valid only for the call; copy it to outlive the callback.
 	Handle(c *Conn, typ MessageType, data []byte) error
 }
 
 // OpenHandler is an optional interface a Handler may implement to be notified
 // when a connection has been accepted and registered with the engine.
 type OpenHandler interface {
-	// HandleOpen is called once, before any Handle call, after the
-	// connection has been admitted to its shard.
+	// HandleOpen is called once, before any Handle call.
 	HandleOpen(c *Conn)
 }
 
 // CloseHandler is an optional interface a Handler may implement to be notified
 // when a connection is torn down.
 type CloseHandler interface {
-	// HandleClose is called exactly once per connection as it is removed.
-	// err carries the cause of the teardown (an io.EOF for a clean peer
-	// close, a *closeError/*protocolError for protocol-level closes, or a
-	// transport/shutdown error otherwise).
+	// HandleClose is called exactly once per connection as it is removed. err
+	// carries the teardown cause (io.EOF for a clean peer close, a
+	// *closeError/*protocolError for protocol closes, else a transport error).
 	HandleClose(c *Conn, err error)
 }
 

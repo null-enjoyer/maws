@@ -4,9 +4,8 @@ package epoll
 
 import "net"
 
-// On non-Linux platforms epoll is unavailable, so Poller is an empty stub and
-// every method returns ErrUnsupported. This keeps the module buildable on all
-// platforms while the epoll-backed engine runs only on Linux.
+// Poller is a stub on non-Linux platforms; every method returns ErrUnsupported,
+// keeping the module buildable while the epoll engine runs only on Linux.
 type Poller struct{}
 
 func New() (*Poller, error) { return nil, ErrUnsupported }
