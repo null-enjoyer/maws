@@ -5,14 +5,12 @@ import (
 	"testing"
 )
 
-// benchNopSink discards messages and control frames; it keeps the sink cost out
-// of parser benchmarks.
+// benchNopSink discards messages to keep sink cost out of parser benchmarks.
 type benchNopSink struct{}
 
 func (benchNopSink) Message(MessageType, []byte) error { return nil }
 func (benchNopSink) Control(Opcode, []byte) error      { return nil }
 
-// benchPayload returns a deterministic binary payload of the given size.
 func benchPayload(size int) []byte {
 	p := make([]byte, size)
 	for i := range p {
@@ -21,8 +19,8 @@ func benchPayload(size int) []byte {
 	return p
 }
 
-// benchStream repeats the encoded frames of one message count times, modeling a
-// kernel read that delivered many messages in a single buffer.
+// benchStream repeats one message's frames count times, modeling a kernel read
+// that delivered many messages in one buffer.
 func benchStream(count int, frames ...wireFrame) []byte {
 	var one []byte
 	for _, f := range frames {
@@ -35,11 +33,9 @@ func benchStream(count int, frames ...wireFrame) []byte {
 	return out
 }
 
-// runParseBench measures Parse over stream. The parser unmasks aliased payloads
-// in place, so each iteration re-copies the pristine stream into a work buffer
-// first - mirroring the engine model where every parse reads freshly delivered
-// bytes from the shard read buffer. payloadBytes is the application payload per
-// stream, used for the MB/s rate.
+// runParseBench measures Parse over stream. Because unmasking is in place, each
+// iteration re-copies the pristine stream into a work buffer, mirroring the
+// engine reading fresh bytes from its shard buffer. payloadBytes drives MB/s.
 func runParseBench(b *testing.B, stream []byte, payloadBytes int) {
 	b.Helper()
 	work := make([]byte, len(stream))
@@ -56,9 +52,8 @@ func runParseBench(b *testing.B, stream []byte, payloadBytes int) {
 	}
 }
 
-// BenchmarkParseSmallFrames streams back-to-back complete small frames (the
-// zero-copy alias path): per-frame header decode overhead dominates alongside
-// the in-place unmask.
+// BenchmarkParseSmallFrames streams back-to-back small frames (the zero-copy
+// alias path): per-frame header decode plus in-place unmask.
 func BenchmarkParseSmallFrames(b *testing.B) {
 	for _, size := range []int{64, 512, 4096} {
 		b.Run(strconv.Itoa(size), func(b *testing.B) {
@@ -89,11 +84,10 @@ func BenchmarkParseFragmented(b *testing.B) {
 	}
 }
 
-// BenchmarkParseSplitFrame delivers a single frame in fixed-size chunks (a
-// frame straddling reads: the alias path is disabled, so the whole payload
-// takes the coalesce path). The small-chunk case models a frame trickling in
-// below the maskCopyThreshold; the large-chunk case models a multi-MiB frame
-// streaming through 2 MiB shard reads, where the fused unmask pays off.
+// BenchmarkParseSplitFrame delivers one frame in fixed-size chunks (aliasing
+// disabled, so the whole payload coalesces). The small-chunk case trickles in
+// below maskCopyThreshold; the large-chunk case streams a multi-MiB frame
+// through 2 MiB reads, where the fused unmask pays off.
 func BenchmarkParseSplitFrame(b *testing.B) {
 	for _, bc := range []struct {
 		name         string

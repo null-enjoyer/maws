@@ -147,10 +147,8 @@ func runBlocking(corpus []byte, deflate bool) diffResult {
 	return res
 }
 
-// runBlockingWriteTo drives the same pull-mode reader as runBlocking but drains
-// each message through messageReader.WriteTo (the path io.Copy dispatches to)
-// instead of ReadMessage's Read loop, pinning the WriterTo drain to the same
-// messages, pongs, and terminal outcome as the other two implementations.
+// runBlockingWriteTo drains each message through messageReader.WriteTo (the
+// io.Copy path) rather than ReadMessage's Read loop.
 func runBlockingWriteTo(corpus []byte, deflate bool) diffResult {
 	tr := &replayConn{rd: bytes.NewReader(append([]byte(nil), corpus...))}
 	c := newConn(tr, bufio.NewReader(tr), true, connOpts{
@@ -275,16 +273,10 @@ func deflateBody(t *testing.T, src []byte) []byte {
 	return append([]byte(nil), comp...)
 }
 
-// TestDifferentialPullVsPush pins the blocking pull-mode reader (Conn.ReadMessage
-// in read.go) and the push-mode parser (internal/proto) to identical behavior over
-// a shared corpus of raw frame vectors: well-formed, fragmented, interleaved
-// control, every protocol violation, and permessage-deflate. The two code paths
-// implement the same RFC 6455 wire format through entirely separate machinery, so
-// for each vector both must agree on the decoded message sequence (type and bytes),
-// the pongs emitted in reply to pings, and the terminal outcome (clean EOF, a close
-// frame with its status code, or a protocol error with its status code). Any
-// divergence means one of the two parsers has drifted from the protocol the other
-// enforces.
+// TestDifferentialPullVsPush pins the pull-mode reader (read.go) and the push-mode
+// parser (internal/proto) to identical behavior over a shared frame corpus: for
+// each vector both must agree on the decoded messages, the pongs emitted, and the
+// terminal outcome. Divergence means one parser has drifted from the other.
 func TestDifferentialPullVsPush(t *testing.T) {
 	const (
 		opCont   = byte(frame.OpContinuation)
@@ -373,8 +365,6 @@ func TestDifferentialPullVsPush(t *testing.T) {
 			pull := runBlocking(v.frames, v.deflate)
 			push := runProto(v.frames, v.deflate)
 			compareDiff(t, pull, push)
-			// The WriteTo drain is a third implementation of the same pull-mode
-			// contract; pin it against the push parser too.
 			compareDiff(t, runBlockingWriteTo(v.frames, v.deflate), push)
 		})
 	}

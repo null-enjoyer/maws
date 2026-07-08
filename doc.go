@@ -14,23 +14,17 @@
 //
 // # Connection model
 //
-// A Conn is a blocking, goroutine-per-connection handle. Reads and writes are
-// driven by the caller from its own goroutine using net-style deadlines, which
-// keeps simple servers and clients easy to reason about. This is the right
+// A Conn is a blocking, goroutine-per-connection handle: the caller drives reads
+// and writes from its own goroutine using net-style deadlines. This is the right
 // default for most workloads.
 //
-// For servers that must hold a very large number of mostly idle connections,
-// the Engine offers an event-driven alternative. On Linux it uses epoll to
-// service many connections from a small worker pool, invoking a user Handler as
-// messages arrive rather than dedicating a goroutine to each connection. On
-// non-Linux platforms the Engine transparently falls back to a
-// goroutine-per-connection implementation with the same API, so application
-// code is portable without build tags.
-//
-// As a rule of thumb, start with Conn and move to the Engine only when
-// idle-connection density is the bottleneck: the Engine trades ergonomics for
-// scale. Its Handler runs on a shared event-loop goroutine and must not block,
-// and the Conn it receives is write-only (the loop drives reads).
+// For servers holding a very large number of mostly idle connections, the Engine
+// is an event-driven alternative. On Linux it uses epoll to service many
+// connections from a small worker pool, invoking a user Handler as messages
+// arrive; on non-Linux platforms it falls back to a goroutine-per-connection
+// implementation with the same API, so application code is portable without build
+// tags. Its Handler runs on a shared event-loop goroutine and must not block, and
+// the Conn it receives is write-only (the loop drives reads).
 //
 // # Compression
 //
@@ -45,7 +39,6 @@
 //
 // # Allocations
 //
-// The library is written to avoid per-message heap allocations on the hot read
-// and write paths; this property is enforced by allocation tests in the package
-// rather than left as an aspiration.
+// The hot read and write paths avoid per-message heap allocations, a property
+// enforced by allocation tests in the package.
 package maws

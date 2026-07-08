@@ -1007,11 +1007,9 @@ func TestDeflateFragmentedWonBandStaysOffPool(t *testing.T) {
 	}
 }
 
-// fragmentedData splits an uncompressed payload into nFrags masked WebSocket
-// frames: a leading data frame plus continuation frames, FIN set only on the
-// last. This mirrors how the gorilla bench client delivers large messages as a
-// run of ~4 KiB continuation frames, which defeats the parser's alias/presize
-// fast paths and forces coalescing through msgBuf/growMsgBuf.
+// fragmentedData splits an uncompressed payload into nFrags masked frames (a
+// data frame plus continuations, FIN only on the last), defeating the parser's
+// alias/presize fast paths and forcing coalescing through msgBuf/growMsgBuf.
 func fragmentedData(payload []byte, nFrags int) []byte {
 	if nFrags < 1 {
 		nFrags = 1
@@ -1039,13 +1037,9 @@ func fragmentedData(payload []byte, nFrags int) []byte {
 	return out
 }
 
-// TestFragmentedMidReassemblyAllocs proves the mid-range fix: a 256 KiB message
-// delivered as many small continuation frames now reassembles through the mid
-// pool with ~0 steady-state allocations across repeated messages, where it
-// previously bare-heap re-allocated (and re-zeroed) the whole buffer per message
-// because shrinkPeak drops anything > 64 KiB. The decoded payload is verified
-// for correctness, and the parser must keep using midRef (not bigRef) for this
-// 256 KiB band.
+// TestFragmentedMidReassemblyAllocs checks that a 256 KiB message delivered as
+// many small continuation frames reassembles through the mid pool at ~0
+// steady-state allocs (midRef, never bigRef), not bare-heap per message.
 func TestFragmentedMidReassemblyAllocs(t *testing.T) {
 	if raceEnabled {
 		t.Skip("AllocsPerRun is unreliable under -race; the alloc gate runs without -race")
@@ -1054,8 +1048,6 @@ func TestFragmentedMidReassemblyAllocs(t *testing.T) {
 	payload := randPayload(size)
 	frag := fragmentedData(payload, 64) // ~4 KiB continuation frames
 
-	// Correctness: every repeated fragmented message decodes to the exact bytes,
-	// and the reassembly is pinned to the mid tier (midRef), never the big tier.
 	{
 		p := NewParser(Config{IsServer: true})
 		for i := 0; i < 3; i++ {
@@ -1069,8 +1061,8 @@ func TestFragmentedMidReassemblyAllocs(t *testing.T) {
 		}
 	}
 
-	// Mid-tier engagement: while stalled mid-message (last frame withheld) the
-	// in-flight buffer is checked out from the mid pool, not the big pool.
+	// Stalled mid-message (last frame withheld): the buffer is checked out from
+	// the mid pool, not the big pool.
 	{
 		p := NewParser(Config{IsServer: true})
 		partial := frag[:len(frag)-1]
@@ -1088,9 +1080,8 @@ func TestFragmentedMidReassemblyAllocs(t *testing.T) {
 		}
 	}
 
-	// Steady-state allocation gate: drive the same fragmented message through one
-	// parser repeatedly. After warmup the per-message GetMid is served from the
-	// pool (PutMid returned the prior buffer), so allocs/op collapses to ~0.
+	// Steady-state alloc gate: after warmup the per-message GetMid is served from
+	// the pool (prior buffer PutMid'd), so allocs/op collapses to ~0.
 	sink := discardSink{}
 	measure := func(stream []byte) float64 {
 		p := NewParser(Config{IsServer: true})

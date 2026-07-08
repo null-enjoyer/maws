@@ -17,7 +17,7 @@ import (
 )
 
 // protoEchoServer drives the echo through the low-level proto.Parser directly,
-// bypassing the high-level Conn so the parser/sink layer can be gated on its own.
+// so the parser/sink layer can be gated on its own.
 type protoEchoServer struct {
 	srv  *httptest.Server
 	addr string
@@ -66,13 +66,13 @@ func protoEchoHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Drain trailing bytes after the loop so the TCP teardown stays graceful.
+	// Drain trailing bytes so the TCP teardown stays graceful.
 	_ = nc.SetReadDeadline(time.Now().Add(2 * time.Second))
 	_, _ = io.Copy(io.Discard, nc)
 }
 
 // handleParseErr turns a parser error into the matching Close frame: a CloseError
-// echoes the peer's close payload, a ProtocolError reports its status code.
+// echoes the peer's close payload, a ProtocolError sends its status code.
 func handleParseErr(s *protoSink, err error) {
 	var ce *proto.CloseError
 	var pe *proto.ProtocolError
@@ -85,7 +85,7 @@ func handleParseErr(s *protoSink, err error) {
 }
 
 // protoNegotiatedCompression mirrors the server's deflate negotiation so the
-// sink knows whether to compress echoes. DeclineReducedServerWindow matches the
+// sink knows whether to compress echoes. DeclineReducedServerWindow enforces the
 // §13 decline rule (reduced server windows cannot be honored).
 func protoNegotiatedCompression(r *http.Request) bool {
 	offers, err := httphead.ParseExtensions(r.Header.Values("Sec-WebSocket-Extensions"))
@@ -110,7 +110,7 @@ type protoSink struct {
 }
 
 // Message echoes a completed data message, compressing it and setting RSV1 when
-// permessage-deflate was negotiated.
+// deflate was negotiated.
 func (s *protoSink) Message(typ proto.MessageType, data []byte) error {
 	op := frame.OpText
 	if typ == proto.Binary {
@@ -130,8 +130,7 @@ func (s *protoSink) Message(typ proto.MessageType, data []byte) error {
 	return s.writeFrame(frame.Header{FIN: true, Opcode: op, RSV1: rsv1, Length: int64(len(payload))}, payload)
 }
 
-// Control replies to a ping with a pong; other control frames need no response
-// here (the parser handles close itself via handleParseErr).
+// Control replies to a ping with a pong; close is handled via handleParseErr.
 func (s *protoSink) Control(op proto.Opcode, data []byte) error {
 	if op == proto.Ping {
 		return s.writeControl(frame.OpPong, data)

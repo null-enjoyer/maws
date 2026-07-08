@@ -20,15 +20,14 @@ import (
 )
 
 func main() {
-	// Cancel ctx on SIGINT/SIGTERM so the server shuts down cleanly on Ctrl-C.
+	// Cancel ctx on SIGINT/SIGTERM for a clean shutdown on Ctrl-C.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	addr := ":9001"
 	srv := &http.Server{Addr: addr, Handler: http.HandlerFunc(echo)}
 
-	// When the signal arrives, stop accepting new connections and give in-flight
-	// requests up to 5s to finish before the listener is torn down.
+	// On the signal, stop accepting and give in-flight requests up to 5s to finish.
 	go func() {
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -37,8 +36,7 @@ func main() {
 	}()
 
 	log.Printf("maws echo server listening on %s", addr)
-	// ListenAndServe returns ErrServerClosed after a graceful Shutdown; treat
-	// that as a normal exit rather than a fatal error.
+	// ListenAndServe returns ErrServerClosed after a graceful Shutdown; not fatal.
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("ListenAndServe: %v", err)
 	}
@@ -52,33 +50,30 @@ func echo(w http.ResponseWriter, r *http.Request) {
 		OriginPatterns: []string{"*"}, // accept any Origin; tighten for production
 		Compression:    true,          // negotiate permessage-deflate when offered
 	}
-	// Upgrade runs the handshake and hijacks the connection. On failure it has
-	// already written an HTTP error response, so there is nothing more to do.
+	// Upgrade runs the handshake and hijacks the connection; on failure it has
+	// already written an HTTP error response.
 	c, err := u.Upgrade(w, r)
 	if err != nil {
 		return
 	}
-	// CloseNow drops the transport immediately when the handler returns; it is a
-	// safe catch-all even if a close handshake has already been performed.
+	// CloseNow drops the transport when the handler returns; safe even after a
+	// close handshake.
 	defer c.CloseNow()
 
-	// Cap a single inbound message at 64 MiB so a hostile peer cannot exhaust
-	// memory with one giant message.
+	// Cap a single inbound message so a hostile peer can't exhaust memory.
 	c.SetReadLimit(64 << 20)
 
 	for {
-		// NextReader streams the next message instead of buffering it whole, so
-		// arbitrarily large payloads can be relayed with bounded memory.
+		// NextReader streams the message instead of buffering it whole, so large
+		// payloads relay with bounded memory.
 		typ, rdr, err := c.NextReader()
 		if err != nil {
 			return // peer closed, protocol error, or read limit exceeded
 		}
-		// Reply with a message of the same type (text or binary).
 		wtr, err := c.NextWriter(typ)
 		if err != nil {
 			return
 		}
-		// Copy the payload straight from the reader to the writer.
 		if _, err := io.Copy(wtr, rdr); err != nil {
 			return
 		}

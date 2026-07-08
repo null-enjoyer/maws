@@ -29,9 +29,7 @@ const (
 const rsvAcceptGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 // rawFrame is a hand-built frame that can deliberately violate RFC 6455 (bad RSV
-// bits, reserved opcodes, non-minimal length encodings, fixed mask keys). The
-// test client emits these directly instead of using internal/frame so it can
-// send malformed input.
+// bits, reserved opcodes, non-minimal lengths, fixed mask keys) to send malformed input.
 type rawFrame struct {
 	fin     bool
 	rsv1    bool
@@ -77,8 +75,7 @@ func encodeFrame(f rawFrame) []byte {
 		b1 = 0x80
 	}
 
-	// Pick the minimal length encoding unless the case pinned a specific form
-	// to exercise non-minimal lengths.
+	// Minimal length encoding unless the case pinned a form to exercise non-minimal lengths.
 	form := f.lenForm
 	if form == 0 {
 		switch {
@@ -107,7 +104,6 @@ func encodeFrame(f rawFrame) []byte {
 
 	if f.masked {
 		key := f.maskKey
-		// Generate a random mask key unless the case pinned one explicitly.
 		if !f.keySet && key == ([4]byte{}) {
 			k := mrand.Uint32()
 			key = [4]byte{byte(k), byte(k >> 8), byte(k >> 16), byte(k >> 24)}
@@ -129,9 +125,9 @@ type recvFrame struct {
 	payload []byte
 }
 
-// client is the raw RFC 6455 peer used to drive cases. In the server-direction
-// gate it acts as the WebSocket client; in the inverted client-direction gate it
-// acts as the fuzzingserver peer (with maskSends cleared).
+// client is the raw RFC 6455 peer used to drive cases: the WebSocket client in
+// the server-direction gate, the fuzzingserver peer (maskSends cleared) in the
+// inverted client-direction gate.
 type client struct {
 	conn net.Conn
 	br   *bufio.Reader
@@ -159,9 +155,9 @@ func dialExt(addr, extOffer string) (*client, error) {
 	return c, nil
 }
 
-// handshake performs the opening handshake by hand (a literal HTTP request
-// rather than a library) so the client can stay a strict RFC 6455 peer, and
-// records any negotiated extensions after validating the 101 response.
+// handshake performs the opening handshake by hand (literal HTTP, not a library)
+// so the client stays a strict RFC 6455 peer, then records negotiated extensions
+// after validating the 101 response.
 func (c *client) handshake(host, extOffer string) error {
 	var keyBytes [16]byte
 	binary.LittleEndian.PutUint64(keyBytes[0:8], mrand.Uint64())
@@ -215,8 +211,7 @@ func (c *client) setDeadline(d time.Duration) {
 }
 
 // writeBytes writes b in chopsize-byte chunks (one syscall each) to exercise the
-// peer's reader across TCP segment boundaries; a non-positive or oversized
-// chopsize writes b in one go.
+// peer's reader across TCP segment boundaries; a non-positive or oversized chopsize writes b whole.
 func (c *client) writeBytes(b []byte, chopsize int) error {
 	if chopsize <= 0 || chopsize >= len(b) {
 		_, err := c.conn.Write(b)
