@@ -13,7 +13,7 @@ import (
 var errSinkFull = errors.New("sink full")
 
 // failAfterWriter accepts up to limit bytes, then fails mid-write, recording
-// everything it accepted.
+// everything it accepted
 type failAfterWriter struct {
 	limit int
 	buf   bytes.Buffer
@@ -29,7 +29,7 @@ func (w *failAfterWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// shortWriter reports one byte fewer than it was given, without an error.
+// shortWriter reports one byte fewer than it was given, without an error
 type shortWriter struct{ buf bytes.Buffer }
 
 func (w *shortWriter) Write(p []byte) (int, error) {
@@ -59,7 +59,7 @@ func writeToDrain(t *testing.T, c *Conn) []byte {
 }
 
 // TestWriteToDrainsMessages drains whole messages through WriteTo across the
-// buffered peek path, the pooled large-frame path, and fragment boundaries.
+// buffered peek path, the pooled large-frame path, and fragment boundaries
 func TestWriteToDrainsMessages(t *testing.T) {
 	for _, size := range []int{0, 64, 4096, 262144} {
 		payload := makePayload(size)
@@ -85,7 +85,7 @@ func TestWriteToDrainsMessages(t *testing.T) {
 
 // TestWriteToAfterPartialRead resumes a partially Read message via WriteTo; the
 // split is not a multiple of four so the rolling mask offset must carry from Read
-// into WriteTo.
+// into WriteTo
 func TestWriteToAfterPartialRead(t *testing.T) {
 	payload := makePayload(8192)
 	c := newReadConn(frameBytes(true, frame.OpBinary, true, payload))
@@ -112,7 +112,7 @@ func TestWriteToAfterPartialRead(t *testing.T) {
 
 // TestWriteToDestinationError: when the sink fails mid-message WriteTo surfaces
 // its error, everything written is an unmasked prefix, a resumed Read yields the
-// unmasked suffix (no double-unmask), and the next message arrives intact.
+// unmasked suffix (no double-unmask), and the next message arrives intact
 func TestWriteToDestinationError(t *testing.T) {
 	payload := makePayload(8192)
 	c := newReadConn(frameBytes(true, frame.OpBinary, true, payload))
@@ -144,7 +144,7 @@ func TestWriteToDestinationError(t *testing.T) {
 }
 
 // TestWriteToShortWrite: a destination that under-reports without an error must
-// make WriteTo return io.ErrShortWrite.
+// make WriteTo return io.ErrShortWrite
 func TestWriteToShortWrite(t *testing.T) {
 	payload := makePayload(4096)
 	c := newReadConn(frameBytes(true, frame.OpBinary, true, payload))
@@ -164,7 +164,7 @@ func TestWriteToShortWrite(t *testing.T) {
 
 // reentrantWriter re-enters the connection with NextReader during its
 // reenterAt-th Write. It records everything offered before re-entering, since
-// re-entry may refill the bufio buffer backing p.
+// re-entry may refill the bufio buffer backing p
 type reentrantWriter struct {
 	c         *Conn
 	reenterAt int
@@ -186,8 +186,8 @@ func (w *reentrantWriter) Write(p []byte) (int, error) {
 
 // TestWriteToReentrantDestination: when the sink re-enters mid-drain, WriteTo must
 // stop at the staleness boundary rather than splice the superseding message's
-// frames into the old sink, and the sink's reader must see its own message intact.
-// reenterAt 1 re-enters from the peek path, 2 from the pooled scratch path.
+// frames into the old sink, and the sink's reader must see its own message intact
+// reenterAt 1 re-enters from the peek path, 2 from the pooled scratch path
 func TestWriteToReentrantDestination(t *testing.T) {
 	payload := makePayload(8192)
 	for _, reenterAt := range []int{1, 2} {
@@ -222,7 +222,7 @@ func TestWriteToReentrantDestination(t *testing.T) {
 
 // TestWriteToCompressedReentrantDestination is the compressed-path analogue: the
 // end-of-message resets in writeInflatedTo must not clobber the message the
-// re-entrant NextReader just opened.
+// re-entrant NextReader just opened
 func TestWriteToCompressedReentrantDestination(t *testing.T) {
 	orig := bytes.Repeat([]byte("compressible payload "), 3000)
 	comp := deflateBody(t, orig)
@@ -256,7 +256,7 @@ func TestWriteToCompressedReentrantDestination(t *testing.T) {
 	}
 }
 
-// panicWriter records the size it was offered, then panics.
+// panicWriter records the size it was offered, then panics
 type panicWriter struct{ offered int }
 
 func (w *panicWriter) Write(p []byte) (int, error) {
@@ -266,7 +266,7 @@ func (w *panicWriter) Write(p []byte) (int, error) {
 
 // TestWriteToPanickingDestination: when the sink panics mid-write the offered
 // chunk counts as consumed, so an app that recovers and resumes Read sees exactly
-// the unconsumed suffix (no re-unmasked replay) and the next message is intact.
+// the unconsumed suffix (no re-unmasked replay) and the next message is intact
 func TestWriteToPanickingDestination(t *testing.T) {
 	payload := makePayload(8192)
 	c := newReadConn(frameBytes(true, frame.OpBinary, true, payload))
@@ -299,7 +299,7 @@ func TestWriteToPanickingDestination(t *testing.T) {
 }
 
 // TestWriteToStaleReader: a reader superseded by NextReader must report (0, nil),
-// not an error, and must not disturb the newer reader's message.
+// not an error, and must not disturb the newer reader's message
 func TestWriteToStaleReader(t *testing.T) {
 	payload := makePayload(64)
 	c := newReadConn(frameBytes(true, frame.OpBinary, true, payload))
@@ -326,7 +326,7 @@ func TestWriteToStaleReader(t *testing.T) {
 
 // TestWriteToCompressedResume drains a deflate message through WriteTo with a
 // failing sink, then finishes with Read: the pieces must reassemble the inflated
-// payload exactly and the state must reset so the next compressed message decodes.
+// payload exactly and the state must reset so the next compressed message decodes
 func TestWriteToCompressedResume(t *testing.T) {
 	orig := bytes.Repeat([]byte("compressible payload "), 3000)
 	comp := deflateBody(t, orig)

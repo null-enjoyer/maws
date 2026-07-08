@@ -12,7 +12,7 @@ import (
 	"github.com/null-enjoyer/maws/internal/frame"
 )
 
-// lazyConnState is a snapshot of one engineConn's lazily-built fields.
+// lazyConnState is a snapshot of one engineConn's lazily-built fields
 type lazyConnState struct {
 	parserNil bool
 	connNil   bool
@@ -21,7 +21,7 @@ type lazyConnState struct {
 // snapshotEngineConns records, on each shard's loop goroutine, whether every
 // live connection has materialized its parser and Conn. Running on the loop
 // avoids racing with loop-owned lazy init; the wait is bounded so a snapshot
-// during shutdown fails fast instead of hanging.
+// during shutdown fails fast instead of hanging
 func snapshotEngineConns(t *testing.T, e *Engine) []lazyConnState {
 	t.Helper()
 	var (
@@ -56,7 +56,7 @@ func snapshotEngineConns(t *testing.T, e *Engine) []lazyConnState {
 	return out
 }
 
-// waitEngineCount polls until the engine reports want live connections.
+// waitEngineCount polls until the engine reports want live connections
 func waitEngineCount(t *testing.T, e *Engine, want int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -70,7 +70,7 @@ func waitEngineCount(t *testing.T, e *Engine, want int) {
 
 // TestEngineLazyStateIdleConn: a registered connection that has sent no bytes
 // must not have allocated its parser or *Conn, and both must materialize once
-// the first inbound frame arrives.
+// the first inbound frame arrives
 func TestEngineLazyStateIdleConn(t *testing.T) {
 	eng, err := NewEngine(echoEngineHandler{}, EngineOptions{Workers: 1, SpinBudget: -1})
 	if err != nil {
@@ -93,7 +93,7 @@ func TestEngineLazyStateIdleConn(t *testing.T) {
 	}
 
 	// A ping forces a feed (builds the parser) and a pong reply (builds the
-	// Conn); wait for the pong so the dispatch has definitely run.
+	// Conn); wait for the pong so the dispatch has definitely run
 	if _, err := conn.Write(frameBytes(true, frame.OpPing, true, []byte("p"))); err != nil {
 		t.Fatalf("write ping: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestEngineLazyStateIdleConn(t *testing.T) {
 }
 
 // lazyCloseHandler implements only Handler and CloseHandler, so the public
-// Conn is never built before teardown for a connection that sends nothing.
+// Conn is never built before teardown for a connection that sends nothing
 type lazyCloseHandler struct {
 	closed chan *Conn
 }
@@ -126,7 +126,7 @@ func (h *lazyCloseHandler) Handle(c *Conn, mt MessageType, data []byte) error { 
 func (h *lazyCloseHandler) HandleClose(c *Conn, err error)                    { h.closed <- c }
 
 // TestEngineLazyConnCloseHandlerZeroMessages: a connection opened and closed
-// without any message must still hand HandleClose a non-nil *Conn.
+// without any message must still hand HandleClose a non-nil *Conn
 func TestEngineLazyConnCloseHandlerZeroMessages(t *testing.T) {
 	h := &lazyCloseHandler{closed: make(chan *Conn, 1)}
 	eng, err := NewEngine(h, EngineOptions{Workers: 1, SpinBudget: -1})
@@ -151,7 +151,7 @@ func TestEngineLazyConnCloseHandlerZeroMessages(t *testing.T) {
 	}
 }
 
-// identityHandler records the *Conn each callback receives.
+// identityHandler records the *Conn each callback receives
 type identityHandler struct {
 	open   chan *Conn
 	msg    chan *Conn
@@ -177,7 +177,7 @@ func recvConn(t *testing.T, ch chan *Conn, site string) *Conn {
 }
 
 // TestEngineLazyConnPointerIdentity: a handler must see the same *Conn pointer
-// across HandleOpen, Handle and HandleClose, so it can be used as a map key.
+// across HandleOpen, Handle and HandleClose, so it can be used as a map key
 func TestEngineLazyConnPointerIdentity(t *testing.T) {
 	h := &identityHandler{
 		open:   make(chan *Conn, 1),

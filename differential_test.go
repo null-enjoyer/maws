@@ -148,7 +148,7 @@ func runBlocking(corpus []byte, deflate bool) diffResult {
 }
 
 // runBlockingWriteTo drains each message through messageReader.WriteTo (the
-// io.Copy path) rather than ReadMessage's Read loop.
+// io.Copy path) rather than ReadMessage's Read loop
 func runBlockingWriteTo(corpus []byte, deflate bool) diffResult {
 	tr := &replayConn{rd: bytes.NewReader(append([]byte(nil), corpus...))}
 	c := newConn(tr, bufio.NewReader(tr), true, connOpts{
@@ -276,7 +276,7 @@ func deflateBody(t *testing.T, src []byte) []byte {
 // TestDifferentialPullVsPush pins the pull-mode reader (read.go) and the push-mode
 // parser (internal/proto) to identical behavior over a shared frame corpus: for
 // each vector both must agree on the decoded messages, the pongs emitted, and the
-// terminal outcome. Divergence means one parser has drifted from the other.
+// terminal outcome. Divergence means one parser has drifted from the other
 func TestDifferentialPullVsPush(t *testing.T) {
 	const (
 		opCont   = byte(frame.OpContinuation)

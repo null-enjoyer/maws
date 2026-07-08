@@ -1,6 +1,6 @@
 // Package pmd implements the permessage-deflate (RFC 7692) payload codec:
 // per-message DEFLATE compression with and without context takeover, plus a
-// pluggable FlateFactory seam and sharded codec pools.
+// pluggable FlateFactory seam and sharded codec pools
 package pmd
 
 import (
@@ -11,11 +11,11 @@ import (
 )
 
 // ErrTooLarge is returned when a decompressed message would exceed the caller's
-// maxSize limit; the bomb guard stops before allocating past it.
+// maxSize limit; the bomb guard stops before allocating past it
 var ErrTooLarge = errors.New("pmd: decompressed message exceeds maximum size")
 
 // deflateTail is the empty-block terminator (BFINAL=0, BTYPE=00, len/nlen) that
-// RFC 7692 strips from each message on the wire; the receiver re-appends it.
+// RFC 7692 strips from each message on the wire; the receiver re-appends it
 var deflateTail = [4]byte{0x00, 0x00, 0xff, 0xff}
 
 const (
@@ -61,7 +61,7 @@ func (w *Writer) Compress(dst, src []byte) []byte {
 	_ = w.fw.Flush()
 	out := w.aw.buf
 	w.aw.buf = nil
-	// Drop the 00 00 ff ff sync-flush terminator per RFC 7692.
+	// Drop the 00 00 ff ff sync-flush terminator per RFC 7692
 	if n := len(out); n >= 4 &&
 		out[n-4] == 0x00 && out[n-3] == 0x00 &&
 		out[n-2] == 0xff && out[n-1] == 0xff {
@@ -71,7 +71,7 @@ func (w *Writer) Compress(dst, src []byte) []byte {
 }
 
 // tailReader feeds a compressed payload followed by the 4-byte deflate
-// terminator without copying src, for when src lacks capacity to append in place.
+// terminator without copying src, for when src lacks capacity to append in place
 type tailReader struct {
 	src  []byte
 	pos  int
@@ -138,7 +138,7 @@ func (r *Reader) Decompress(dst, src []byte, maxSize int) ([]byte, error) {
 	start := len(dst)
 	var err error
 	// If src has spare capacity, append the terminator in place and inflate from
-	// a bytes.Reader; otherwise stitch it on via tailReader without mutating src.
+	// a bytes.Reader; otherwise stitch it on via tailReader without mutating src
 	if cap(src)-len(src) >= len(deflateTail) {
 		r.br.Reset(append(src, deflateTail[:]...))
 		err = r.fr.Reset(&r.br, nil)
@@ -154,7 +154,7 @@ func (r *Reader) Decompress(dst, src []byte, maxSize int) ([]byte, error) {
 
 // inflateLoop reads from fr into dst, growing it as needed, until EOF or the
 // maxSize ceiling. ceiling is one byte past the allowed end so a final scratch
-// read can detect overflow without allocating for it.
+// read can detect overflow without allocating for it
 func inflateLoop(fr io.Reader, scratch *[1]byte, dst []byte, start, maxSize int) ([]byte, error) {
 	ceiling := -1
 	if maxSize > 0 {
@@ -162,7 +162,7 @@ func inflateLoop(fr io.Reader, scratch *[1]byte, dst []byte, start, maxSize int)
 	}
 
 	for {
-		// dst full: probe one byte into scratch before committing to a growth.
+		// dst full: probe one byte into scratch before committing to a growth
 		if len(dst) == cap(dst) {
 			pn, perr := fr.Read(scratch[:])
 			if pn == 0 && (perr == io.EOF || perr == io.ErrUnexpectedEOF) {
@@ -204,7 +204,7 @@ func inflateLoop(fr io.Reader, scratch *[1]byte, dst []byte, start, maxSize int)
 }
 
 // ensureRoom doubles dst's capacity when full, clamped to ceiling; ok is false
-// when no further room is permitted.
+// when no further room is permitted
 func ensureRoom(dst []byte, ceiling int) (out []byte, ok bool) {
 	if len(dst) < cap(dst) {
 		return dst, true

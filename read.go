@@ -27,7 +27,7 @@ type protocolError struct{ msg string }
 func (e *protocolError) Error() string { return "ws: protocol error: " + e.msg }
 
 // mapReadErr reports io.EOF and io.ErrUnexpectedEOF (stream ended mid-frame) as
-// errUnexpectedEOF; any other error is returned unchanged.
+// errUnexpectedEOF; any other error is returned unchanged
 func mapReadErr(err error) error {
 	if err == io.EOF || err == io.ErrUnexpectedEOF {
 		return errUnexpectedEOF
@@ -36,7 +36,7 @@ func mapReadErr(err error) error {
 }
 
 // fatalReadError records err as the connection's permanent read error if none is
-// set yet and returns the stored error, preserving the first failure.
+// set yet and returns the stored error, preserving the first failure
 func (c *Conn) fatalReadError(err error) error {
 	if c.readErr == nil {
 		c.readErr = err
@@ -45,7 +45,7 @@ func (c *Conn) fatalReadError(err error) error {
 }
 
 // failProtocol sends a Close (StatusProtocolError) and records a protocolError as
-// fatal. The Close write error is ignored: the connection is already failing.
+// fatal. The Close write error is ignored: the connection is already failing
 func (c *Conn) failProtocol(reason string) error {
 	_ = c.writeControl(frame.OpClose, formatClose(StatusProtocolError, reason))
 	return c.fatalReadError(&protocolError{msg: reason})
@@ -53,7 +53,7 @@ func (c *Conn) failProtocol(reason string) error {
 
 // advanceFrame reads and validates the next frame header and points the read
 // state at that frame's payload. Control frames are handled inline and do not
-// disturb the in-progress data message.
+// disturb the in-progress data message
 func (c *Conn) advanceFrame() error {
 	if _, err := io.ReadFull(c.br, c.readHeaderBuf[:2]); err != nil {
 		return c.fatalReadError(mapReadErr(err))
@@ -61,13 +61,13 @@ func (c *Conn) advanceFrame() error {
 	b0, b1 := c.readHeaderBuf[0], c.readHeaderBuf[1]
 
 	op := frame.Opcode(b0 & 0x0f)
-	// RSV1 = deflate "compressed" flag, valid only on a message's first data frame; RSV2/RSV3 never valid.
+	// RSV1 = deflate "compressed" flag, valid only on a message's first data frame; RSV2/RSV3 never valid
 	rsv1OK := c.readDeflate && c.readMsgType == 0 && (op == frame.OpText || op == frame.OpBinary)
 	if b0&(frame.RSV2Bit|frame.RSV3Bit) != 0 || (b0&frame.RSV1Bit != 0 && !rsv1OK) {
 		return c.failProtocol("RSV bit set without negotiated extension")
 	}
 	masked := b1&frameMaskBit != 0
-	// readMsgType is non-zero exactly while a data message is in progress.
+	// readMsgType is non-zero exactly while a data message is in progress
 	switch {
 	case op.IsReserved():
 		return c.failProtocol("reserved opcode")
@@ -87,7 +87,7 @@ func (c *Conn) advanceFrame() error {
 			return c.failProtocol("expected continuation frame")
 		}
 	}
-	// Clients must mask every frame; servers must never mask.
+	// Clients must mask every frame; servers must never mask
 	if masked != c.isServer {
 		if c.isServer {
 			return c.failProtocol("unmasked frame from client")
@@ -113,7 +113,7 @@ func (c *Conn) advanceFrame() error {
 	if h.Opcode == frame.OpContinuation {
 		c.readMsgCount += h.Length
 	} else {
-		// Leading data frame: reset per-message state, latch type and RSV1.
+		// Leading data frame: reset per-message state, latch type and RSV1
 		c.readMsgCount = h.Length
 		c.readCompressed = h.RSV1
 		if h.Opcode == frame.OpText {
@@ -123,7 +123,7 @@ func (c *Conn) advanceFrame() error {
 			c.readMsgType = Binary
 		}
 	}
-	// Read limit is enforced on the cumulative (still-compressed) size.
+	// Read limit is enforced on the cumulative (still-compressed) size
 	if c.readLimit > 0 && c.readMsgCount > c.readLimit {
 		_ = c.writeControl(frame.OpClose, formatClose(StatusMessageTooBig, ""))
 		return c.fatalReadError(errReadLimit)
@@ -137,7 +137,7 @@ func (c *Conn) advanceFrame() error {
 }
 
 // handleControl reads a control frame's payload and acts on it: Ping is answered
-// with an echoing Pong, Pong is ignored, Close is routed to handleClose.
+// with an echoing Pong, Pong is ignored, Close is routed to handleClose
 func (c *Conn) handleControl(h frame.Header) error {
 	payload := c.readControlBuf[:h.Length]
 	if _, err := io.ReadFull(c.br, payload); err != nil {
@@ -160,7 +160,7 @@ func (c *Conn) handleControl(h frame.Header) error {
 // handleClose validates a received Close frame, completes the closing handshake,
 // and records a closeError as fatal. A malformed length, invalid close code, or
 // non-UTF-8 reason is a protocol violation; otherwise it echoes a Close (unless
-// one was already sent).
+// one was already sent)
 func (c *Conn) handleClose(payload []byte) error {
 	code, reason, perr := frame.ParseClose(payload)
 	if perr == frame.ErrClosePayloadLength {
@@ -183,7 +183,7 @@ func (c *Conn) handleClose(payload []byte) error {
 // beginMessage positions the reader at the start of the next data message and
 // returns its type, draining any unread bytes of the current message first. It
 // bumps the reader generation (invalidating a prior NextReader reader) and clears
-// decompression state. Fails with errEngineRead on Engine-managed connections.
+// decompression state. Fails with errEngineRead on Engine-managed connections
 func (c *Conn) beginMessage() (MessageType, error) {
 	if c.connRead == nil {
 		return 0, errEngineRead
@@ -196,7 +196,7 @@ func (c *Conn) beginMessage() (MessageType, error) {
 	c.readInflateDone = false
 	c.readInflated = nil
 	c.readInflatedPos = 0
-	// Drain whatever remains of the previous, possibly fragmented, message.
+	// Drain whatever remains of the previous, possibly fragmented, message
 	for c.readMsgType != 0 {
 		if c.readRemaining > 0 {
 			if err := c.discard(c.readRemaining); err != nil {
@@ -221,7 +221,7 @@ func (c *Conn) beginMessage() (MessageType, error) {
 }
 
 // discard skips n bytes of buffered input in <=1 GiB chunks so the int argument
-// to bufio.Reader.Discard never overflows.
+// to bufio.Reader.Discard never overflows
 func (c *Conn) discard(n int64) error {
 	for n > 0 {
 		chunk := n
@@ -239,7 +239,7 @@ func (c *Conn) discard(n int64) error {
 // NextReader advances to the next data message and returns its type along with
 // an io.Reader that streams that message's payload (unmasked, and decompressed
 // when permessage-deflate is in use). The reader is valid only until the next
-// call to NextReader or ReadMessage; a superseded reader returns io.EOF.
+// call to NextReader or ReadMessage; a superseded reader returns io.EOF
 func (c *Conn) NextReader() (MessageType, io.Reader, error) {
 	mt, err := c.beginMessage()
 	if err != nil {
@@ -250,14 +250,14 @@ func (c *Conn) NextReader() (MessageType, io.Reader, error) {
 
 // messageReader streams the payload of a single inbound data message. Reads pull
 // directly from the owning connection and are gated by gen so a reader left over
-// from an earlier message goes inert.
+// from an earlier message goes inert
 type messageReader struct {
 	c   *Conn
 	gen uint64 // must equal c.readerGen for reads to proceed
 }
 
 // Read implements io.Reader for one message, returning io.EOF at the message
-// boundary (immediately if this reader has been superseded).
+// boundary (immediately if this reader has been superseded)
 func (r *messageReader) Read(p []byte) (int, error) {
 	c := r.c
 	if r.gen != c.readerGen {
@@ -275,7 +275,7 @@ func (r *messageReader) Read(p []byte) (int, error) {
 	for {
 		if c.readRemaining == 0 {
 			if c.readFinal {
-				// A text message must end on a complete UTF-8 sequence boundary.
+				// A text message must end on a complete UTF-8 sequence boundary
 				if c.readMsgType == Text && !c.readUTF8.Done() {
 					_ = c.writeControl(frame.OpClose, formatClose(StatusInvalidPayload, "invalid UTF-8"))
 					return 0, c.fatalReadError(errInvalidUTF8)
@@ -291,14 +291,14 @@ func (r *messageReader) Read(p []byte) (int, error) {
 		if len(p) == 0 {
 			return 0, nil
 		}
-		// Never read past the current frame's payload into the next header.
+		// Never read past the current frame's payload into the next header
 		if int64(len(p)) > c.readRemaining {
 			p = p[:c.readRemaining]
 		}
 		n, err := c.br.Read(p)
 		if n > 0 {
 			if c.readMasked {
-				// readMaskPos carries the rolling key offset across reads in the frame.
+				// readMaskPos carries the rolling key offset across reads in the frame
 				c.readMaskPos = frame.Mask(c.readMaskKey, c.readMaskPos, p[:n])
 			}
 			c.readRemaining -= int64(n)
@@ -318,7 +318,7 @@ func (r *messageReader) Read(p []byte) (int, error) {
 // into w without an intermediate copy buffer so io.Copy dispatches here instead
 // of allocating its own 32 KiB scratch. A stale or finished reader reports
 // (0, nil); buffered bytes are served from bufio's buffer, large frames stream
-// through a pooled scratch.
+// through a pooled scratch
 func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 	c := r.c
 	if r.gen != c.readerGen {
@@ -336,13 +336,13 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 	var total int64
 	for {
 		// w.Write is user code and may re-enter the connection (NextReader),
-		// superseding this reader mid-drain; re-check staleness every iteration.
+		// superseding this reader mid-drain; re-check staleness every iteration
 		if r.gen != c.readerGen {
 			return total, nil
 		}
 		if c.readRemaining == 0 {
 			if c.readFinal {
-				// A text message must end on a complete UTF-8 sequence boundary.
+				// A text message must end on a complete UTF-8 sequence boundary
 				if c.readMsgType == Text && !c.readUTF8.Done() {
 					_ = c.writeControl(frame.OpClose, formatClose(StatusInvalidPayload, "invalid UTF-8"))
 					return total, c.fatalReadError(errInvalidUTF8)
@@ -357,7 +357,7 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 		}
 		if c.br.Buffered() == 0 && c.readRemaining >= int64(c.br.Size()) {
 			// Large frame, empty buffer: bufio would bypass its buffer for a
-			// same-size Read, so stream through a pooled scratch instead.
+			// same-size Read, so stream through a pooled scratch instead
 			n, err := c.writeScratchTo(w, r.gen)
 			total += n
 			if err != nil {
@@ -365,14 +365,14 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 			}
 			continue
 		}
-		// Serve directly from bufio's buffer.
+		// Serve directly from bufio's buffer
 		if c.br.Buffered() == 0 {
 			if _, err := c.br.Peek(1); err != nil {
 				return total, c.fatalReadError(mapReadErr(err))
 			}
 		}
 		n := c.br.Buffered()
-		// Never read past the current frame's payload into the next header.
+		// Never read past the current frame's payload into the next header
 		if int64(n) > c.readRemaining {
 			n = int(c.readRemaining)
 		}
@@ -388,7 +388,7 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 // writeScratchTo streams the current frame's payload into w through a pooled
 // scratch buffer while the bufio buffer stays empty and at least a buffer's
 // worth of the frame remains. Each read is capped at readRemaining so it never
-// swallows the next header; the loop also stops once gen goes stale.
+// swallows the next header; the loop also stops once gen goes stale
 func (c *Conn) writeScratchTo(w io.Writer, gen uint64) (int64, error) {
 	scratch := pool.Get(32 << 10)
 	defer pool.Put(scratch)
@@ -416,16 +416,16 @@ func (c *Conn) writeScratchTo(w io.Writer, gen uint64) (int64, error) {
 	return total, nil
 }
 
-// writeChunkTo unmasks, validates, and forwards one frame-payload chunk to w.
+// writeChunkTo unmasks, validates, and forwards one frame-payload chunk to w
 // The chunk is counted as consumed everywhere (counters advanced, bytes
-// discarded from bufio) BEFORE the write, since w.Write may fail, panic, or
+// discarded from bufio) before the write, since w.Write may fail, panic, or
 // re-enter: a resumed Read must not re-unmask it and a re-entrant NextReader must
 // not drain the wrong window. An invalid text chunk is still written before the
 // error, but poisons the connection first; a destination write error wins the
-// return, matching io.Copy.
+// return, matching io.Copy
 func (c *Conn) writeChunkTo(w io.Writer, chunk []byte, discard int) (int, error) {
 	if c.readMasked {
-		// readMaskPos carries the rolling key offset across chunks in the frame.
+		// readMaskPos carries the rolling key offset across chunks in the frame
 		c.readMaskPos = frame.Mask(c.readMaskKey, c.readMaskPos, chunk)
 	}
 	c.readRemaining -= int64(len(chunk))
@@ -449,11 +449,11 @@ func (c *Conn) writeChunkTo(w io.Writer, chunk []byte, discard int) (int, error)
 
 // maxReadAheadAlloc caps the buffer pre-allocated by ReadMessage from the first
 // frame's advertised length, bounding an up-front allocation a peer could force
-// by announcing an enormous frame.
+// by announcing an enormous frame
 const maxReadAheadAlloc = 64 << 10
 
 // ReadMessage reads the next data message in full and returns its type and
-// payload in a newly allocated slice. It is a convenience wrapper over NextReader.
+// payload in a newly allocated slice. It is a convenience wrapper over NextReader
 func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	mt, r, err := c.NextReader()
 	if err != nil {
@@ -464,7 +464,7 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	// largest payload this conn actually delivered, proven, so it collapses steady
 	// same-size traffic to one exact-size allocation instead of the growReadBuf
 	// ladder). The hint is DoS-gated: used only when readLimit > 0 and clamped to
-	// readLimit, so the presize never exceeds the configured ceiling.
+	// readLimit, so the presize never exceeds the configured ceiling
 	ahead := c.readRemaining
 	if ahead > maxReadAheadAlloc {
 		ahead = maxReadAheadAlloc
@@ -475,7 +475,7 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 			hint = c.readLimit
 		}
 		// +1 spare so the terminating EOF read is taken via r.Read instead of
-		// tripping the len==cap growth check and forcing a reallocation.
+		// tripping the len==cap growth check and forcing a reallocation
 		if hint+1 > ahead {
 			ahead = hint + 1
 		}
@@ -484,7 +484,7 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	for {
 		if len(buf) == cap(buf) {
 			// Exact remaining size is knowable only for a single uncompressed
-			// final frame; otherwise grow speculatively.
+			// final frame; otherwise grow speculatively
 			var knownRemaining int64
 			if c.readFinal && !c.readCompressed {
 				knownRemaining = c.readRemaining
@@ -495,7 +495,7 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 		buf = buf[:len(buf)+n]
 		if rerr == io.EOF {
 			// Learn the proven peak so the next same-size message presizes in one
-			// allocation; len(buf) is bytes the peer actually delivered.
+			// allocation; len(buf) is bytes the peer actually delivered
 			if len(buf) > c.readPeakHint {
 				c.readPeakHint = len(buf)
 			}
@@ -509,12 +509,12 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 
 // growReadBuf returns a copy of buf with larger capacity: to the known final size
 // plus one spare EOF byte when knownRemaining > 0, otherwise doubling (floored at
-// 512 to avoid tiny early reallocations).
+// 512 to avoid tiny early reallocations)
 func growReadBuf(buf []byte, knownRemaining int64) []byte {
 	var n int
 	if knownRemaining > 0 {
-		// knownRemaining is already bounded by the read limit during parsing.
-		// Compute in int64 and clamp to platform int max for 32-bit builds.
+		// knownRemaining is already bounded by the read limit during parsing
+		// Compute in int64 and clamp to platform int max for 32-bit builds
 		total := int64(len(buf)) + knownRemaining + 1
 		if total > maxReadBufCap {
 			total = maxReadBufCap
@@ -532,5 +532,5 @@ func growReadBuf(buf []byte, knownRemaining int64) []byte {
 }
 
 // maxReadBufCap is the largest capacity growReadBuf can request (platform int
-// max), bounding the int64 size arithmetic before conversion back to int.
+// max), bounding the int64 size arithmetic before conversion back to int
 const maxReadBufCap = int64(^uint(0) >> 1)

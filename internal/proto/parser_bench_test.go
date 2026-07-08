@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// benchNopSink discards messages to keep sink cost out of parser benchmarks.
+// benchNopSink discards messages to keep sink cost out of parser benchmarks
 type benchNopSink struct{}
 
 func (benchNopSink) Message(MessageType, []byte) error { return nil }
@@ -20,7 +20,7 @@ func benchPayload(size int) []byte {
 }
 
 // benchStream repeats one message's frames count times, modeling a kernel read
-// that delivered many messages in one buffer.
+// that delivered many messages in one buffer
 func benchStream(count int, frames ...wireFrame) []byte {
 	var one []byte
 	for _, f := range frames {
@@ -35,7 +35,7 @@ func benchStream(count int, frames ...wireFrame) []byte {
 
 // runParseBench measures Parse over stream. Because unmasking is in place, each
 // iteration re-copies the pristine stream into a work buffer, mirroring the
-// engine reading fresh bytes from its shard buffer. payloadBytes drives MB/s.
+// engine reading fresh bytes from its shard buffer. payloadBytes drives MB/s
 func runParseBench(b *testing.B, stream []byte, payloadBytes int) {
 	b.Helper()
 	work := make([]byte, len(stream))
@@ -53,7 +53,7 @@ func runParseBench(b *testing.B, stream []byte, payloadBytes int) {
 }
 
 // BenchmarkParseSmallFrames streams back-to-back small frames (the zero-copy
-// alias path): per-frame header decode plus in-place unmask.
+// alias path): per-frame header decode plus in-place unmask
 func BenchmarkParseSmallFrames(b *testing.B) {
 	for _, size := range []int{64, 512, 4096} {
 		b.Run(strconv.Itoa(size), func(b *testing.B) {
@@ -65,7 +65,7 @@ func BenchmarkParseSmallFrames(b *testing.B) {
 }
 
 // BenchmarkParseFragmented streams one message split into 4 KiB continuation
-// fragments (the copy-and-coalesce reassembly path).
+// fragments (the copy-and-coalesce reassembly path)
 func BenchmarkParseFragmented(b *testing.B) {
 	for _, total := range []int{64 << 10, 256 << 10} {
 		b.Run(strconv.Itoa(total>>10)+"KiB", func(b *testing.B) {
@@ -87,7 +87,7 @@ func BenchmarkParseFragmented(b *testing.B) {
 // BenchmarkParseSplitFrame delivers one frame in fixed-size chunks (aliasing
 // disabled, so the whole payload coalesces). The small-chunk case trickles in
 // below maskCopyThreshold; the large-chunk case streams a multi-MiB frame
-// through 2 MiB reads, where the fused unmask pays off.
+// through 2 MiB reads, where the fused unmask pays off
 func BenchmarkParseSplitFrame(b *testing.B) {
 	for _, bc := range []struct {
 		name         string
@@ -123,7 +123,7 @@ func BenchmarkParseSplitFrame(b *testing.B) {
 }
 
 // BenchmarkParseSmallTextFrames is BenchmarkParseSmallFrames for text messages,
-// adding the UTF-8 validation pass over an ASCII payload.
+// adding the UTF-8 validation pass over an ASCII payload
 func BenchmarkParseSmallTextFrames(b *testing.B) {
 	const size = 512
 	const frames = 64

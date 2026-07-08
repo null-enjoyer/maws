@@ -1009,7 +1009,7 @@ func TestDeflateFragmentedWonBandStaysOffPool(t *testing.T) {
 
 // fragmentedData splits an uncompressed payload into nFrags masked frames (a
 // data frame plus continuations, FIN only on the last), defeating the parser's
-// alias/presize fast paths and forcing coalescing through msgBuf/growMsgBuf.
+// alias/presize fast paths and forcing coalescing through msgBuf/growMsgBuf
 func fragmentedData(payload []byte, nFrags int) []byte {
 	if nFrags < 1 {
 		nFrags = 1
@@ -1039,7 +1039,7 @@ func fragmentedData(payload []byte, nFrags int) []byte {
 
 // TestFragmentedMidReassemblyAllocs checks that a 256 KiB message delivered as
 // many small continuation frames reassembles through the mid pool at ~0
-// steady-state allocs (midRef, never bigRef), not bare-heap per message.
+// steady-state allocs (midRef, never bigRef), not bare-heap per message
 func TestFragmentedMidReassemblyAllocs(t *testing.T) {
 	if raceEnabled {
 		t.Skip("AllocsPerRun is unreliable under -race; the alloc gate runs without -race")
@@ -1062,7 +1062,7 @@ func TestFragmentedMidReassemblyAllocs(t *testing.T) {
 	}
 
 	// Stalled mid-message (last frame withheld): the buffer is checked out from
-	// the mid pool, not the big pool.
+	// the mid pool, not the big pool
 	{
 		p := NewParser(Config{IsServer: true})
 		partial := frag[:len(frag)-1]
@@ -1081,7 +1081,7 @@ func TestFragmentedMidReassemblyAllocs(t *testing.T) {
 	}
 
 	// Steady-state alloc gate: after warmup the per-message GetMid is served from
-	// the pool (prior buffer PutMid'd), so allocs/op collapses to ~0.
+	// the pool (prior buffer PutMid'd), so allocs/op collapses to ~0
 	sink := discardSink{}
 	measure := func(stream []byte) float64 {
 		p := NewParser(Config{IsServer: true})

@@ -12,7 +12,7 @@ var errNotSyscallConn = errors.New("epoll: net.Conn does not implement syscall.C
 
 // Poller wraps a Linux epoll instance and a self-pipe used to interrupt a
 // blocked Wait from another goroutine (see Wake). Descriptors are watched
-// level-triggered (EPOLLET is never set).
+// level-triggered (EPOLLET is never set)
 type Poller struct {
 	epfd  int
 	pipeR int // read end of the self-pipe, registered with epoll
@@ -23,7 +23,7 @@ type Poller struct {
 }
 
 // New creates a Poller with an epoll instance and a non-blocking self-pipe
-// whose read end is registered so Wake can unblock Wait.
+// whose read end is registered so Wake can unblock Wait
 func New() (*Poller, error) {
 	epfd, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
 	if err != nil {
@@ -49,31 +49,31 @@ func New() (*Poller, error) {
 }
 
 // Add registers fd for the requested events. EPOLLRDHUP is always included so a
-// peer half-close is observed even when only Readable/Writable was asked for.
+// peer half-close is observed even when only Readable/Writable was asked for
 func (p *Poller) Add(fd int, events Event) error {
 	ev := syscall.EpollEvent{Events: toEpoll(events) | syscall.EPOLLRDHUP, Fd: int32(fd)}
 	return syscall.EpollCtl(p.epfd, syscall.EPOLL_CTL_ADD, fd, &ev)
 }
 
-// Mod changes the events watched for an already-registered fd.
+// Mod changes the events watched for an already-registered fd
 func (p *Poller) Mod(fd int, events Event) error {
 	ev := syscall.EpollEvent{Events: toEpoll(events) | syscall.EPOLLRDHUP, Fd: int32(fd)}
 	return syscall.EpollCtl(p.epfd, syscall.EPOLL_CTL_MOD, fd, &ev)
 }
 
-// Del removes fd from the poller.
+// Del removes fd from the poller
 func (p *Poller) Del(fd int) error {
 	return syscall.EpollCtl(p.epfd, syscall.EPOLL_CTL_DEL, fd, nil)
 }
 
 // Wait blocks for up to timeoutMs (-1 blocks forever, 0 returns immediately)
-// and copies the ready descriptors into into, returning how many were written.
-// Self-pipe wake-ups are consumed silently and never surface to the caller.
+// and copies the ready descriptors into into, returning how many were written
+// Self-pipe wake-ups are consumed silently and never surface to the caller
 func (p *Poller) Wait(into []Ready, timeoutMs int) (n int, err error) {
 	if len(into) == 0 {
 		return 0, nil
 	}
-	// Grow (never shrink) the scratch buffer so steady-state calls allocate nothing.
+	// Grow (never shrink) the scratch buffer so steady-state calls allocate nothing
 	if cap(p.events) < len(into) {
 		p.events = make([]syscall.EpollEvent, len(into))
 	}
@@ -102,11 +102,11 @@ func (p *Poller) Wait(into []Ready, timeoutMs int) (n int, err error) {
 }
 
 // Wake unblocks a goroutine parked in Wait by writing one byte to the
-// self-pipe. Safe to call concurrently from any goroutine.
+// self-pipe. Safe to call concurrently from any goroutine
 func (p *Poller) Wake() error {
 	var b [1]byte
 	_, err := syscall.Write(p.pipeW, b[:])
-	// A full pipe (EAGAIN) means wake bytes are already pending, so Wait returns anyway.
+	// A full pipe (EAGAIN) means wake bytes are already pending, so Wait returns anyway
 	if err == syscall.EAGAIN {
 		return nil
 	}
@@ -114,7 +114,7 @@ func (p *Poller) Wake() error {
 }
 
 // Close releases the epoll instance and both ends of the self-pipe, returning
-// the first error encountered.
+// the first error encountered
 func (p *Poller) Close() error {
 	err := syscall.Close(p.epfd)
 	if e := syscall.Close(p.pipeR); e != nil && err == nil {
@@ -127,7 +127,7 @@ func (p *Poller) Close() error {
 }
 
 // drainPipe empties the non-blocking self-pipe, stopping on a short read/EOF/error
-// to avoid a trailing read that would only return EAGAIN.
+// to avoid a trailing read that would only return EAGAIN
 func (p *Poller) drainPipe() {
 	for {
 		n, err := syscall.Read(p.pipeR, p.pipeBuf[:])
@@ -149,7 +149,7 @@ func toEpoll(e Event) uint32 {
 }
 
 // fromEpoll maps epoll event bits to Event flags; EPOLLRDHUP and EPOLLHUP both
-// collapse into PeerClosed.
+// collapse into PeerClosed
 func fromEpoll(ev uint32) Event {
 	var e Event
 	if ev&syscall.EPOLLIN != 0 {
@@ -170,7 +170,7 @@ func fromEpoll(ev uint32) Event {
 // DupConnFD duplicates c's underlying socket fd so the poller can watch it
 // independently of the net.Conn: the caller may close c (returning its fd to the
 // runtime) while the poller keeps using the copy. The fd is read via
-// RawConn.Control to avoid racing the runtime, and the dup is close-on-exec.
+// RawConn.Control to avoid racing the runtime, and the dup is close-on-exec
 func DupConnFD(c net.Conn) (int, error) {
 	sc, ok := c.(syscall.Conn)
 	if !ok {

@@ -6,7 +6,7 @@ import (
 )
 
 // MessageType identifies the kind of payload carried by a WebSocket data
-// message, mapping to the RFC 6455 data-frame opcodes.
+// message, mapping to the RFC 6455 data-frame opcodes
 type MessageType uint8
 
 const (
@@ -14,7 +14,7 @@ const (
 	Binary MessageType = 2 // binary message (opcode 0x2)
 )
 
-// StatusCode is a WebSocket close status code as defined in RFC 6455 §7.4.
+// StatusCode is a WebSocket close status code as defined in RFC 6455 §7.4
 type StatusCode int
 
 const (
@@ -30,21 +30,21 @@ const (
 
 // statusNoStatusReceived is the reserved code (RFC 6455 §7.4.1) meaning the peer
 // sent a Close with no status code. It never appears on the wire; a Close with
-// this code is sent as an empty payload.
+// this code is sent as an empty payload
 const statusNoStatusReceived StatusCode = 1005
 
 // StatusNoClose is the value returned by CloseStatus when the error does not
-// represent a WebSocket close handshake.
+// represent a WebSocket close handshake
 const StatusNoClose StatusCode = -1
 
 // closeError reports that the peer closed the connection with a Close frame,
-// carrying the received status code and optional reason text.
+// carrying the received status code and optional reason text
 type closeError struct {
 	code   StatusCode // status code received in the peer's Close frame
 	reason string     // optional human-readable reason text
 }
 
-// Error implements the error interface, rendering the close status and reason.
+// Error implements the error interface, rendering the close status and reason
 func (e *closeError) Error() string {
 	s := "ws: peer closed with status " + strconv.Itoa(int(e.code))
 	if e.reason != "" {
@@ -55,7 +55,7 @@ func (e *closeError) Error() string {
 
 // CloseStatus extracts the WebSocket close status code from err. If err (or any
 // error it wraps) originated from the peer sending a Close frame, the received
-// status code is returned; otherwise it returns StatusNoClose.
+// status code is returned; otherwise it returns StatusNoClose
 func CloseStatus(err error) StatusCode {
 	var ce *closeError
 	if errors.As(err, &ce) {

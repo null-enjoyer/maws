@@ -17,18 +17,18 @@ import (
 
 const defaultWriteBufferSize = 4096
 
-// defaultMaxMessageSize is the default per-message read limit (32 MiB).
+// defaultMaxMessageSize is the default per-message read limit (32 MiB)
 const defaultMaxMessageSize = 32 << 20
 
 var errCloseSent = errors.New("ws: close frame already sent")
 
 // ErrControlTooLong is returned when a control frame payload exceeds the 125-byte
-// limit imposed by RFC 6455.
+// limit imposed by RFC 6455
 var ErrControlTooLong = errors.New("ws: control frame payload exceeds 125 bytes")
 
 // peakBufThreshold is the capacity above which a reusable plaintext buffer is
 // released to the GC instead of retained, so one oversized message does not pin a
-// large allocation for the connection's life.
+// large allocation for the connection's life
 const peakBufThreshold = 64 << 10
 
 const compressedPeakBufThreshold = 128 << 10
@@ -47,7 +47,7 @@ func shrinkPeakComp(b []byte) []byte {
 	return b[:0]
 }
 
-// connOpts carries the parameters used to construct a Conn after a handshake.
+// connOpts carries the parameters used to construct a Conn after a handshake
 type connOpts struct {
 	subprotocol     string           // negotiated subprotocol, or "" if none
 	writeBufferSize int              // size of the outgoing frame buffer; <=0 means default
@@ -56,11 +56,11 @@ type connOpts struct {
 	flateFactory    pmd.FlateFactory // factory for flate readers/writers (pooled)
 }
 
-// Conn is a single full-duplex WebSocket connection over an established net.Conn.
+// Conn is a single full-duplex WebSocket connection over an established net.Conn
 //
 // The write path is mutex-serialized, so control writes (close, ping, pong) are
 // safe to issue concurrently with a streaming writer. The read path is
-// single-goroutine: do not read from more than one goroutine at a time.
+// single-goroutine: do not read from more than one goroutine at a time
 type Conn struct {
 	conn        net.Conn // underlying transport
 	isServer    bool     // true on the server side; clients must mask outgoing frames
@@ -99,17 +99,17 @@ type Conn struct {
 
 	// connRead is nil on Engine-driven connections (the Linux Engine parses frames
 	// itself and never reads through Conn), sparing them the read state. Promoted
-	// fields are only touched after a nil guard (see beginMessage).
+	// fields are only touched after a nil guard (see beginMessage)
 	*connRead
 }
 
 // wscratchSize covers a max-size frame header plus a small payload; larger
-// payloads are framed through the pool.
+// payloads are framed through the pool
 const wscratchSize = 64
 
 // connRead is the per-connection pull-mode read state, allocated only for
 // connections that read through Conn (clients, Conn-driven servers, and the
-// portable goroutine-per-conn Engine); the Linux epoll Engine leaves it nil.
+// portable goroutine-per-conn Engine); the Linux epoll Engine leaves it nil
 type connRead struct {
 	br *bufio.Reader // buffered reader over conn, owning any bytes already read past the handshake
 
@@ -141,7 +141,7 @@ type connRead struct {
 	// consumes its slice, so wbufs is rebuilt over the fixed wvec array each call
 	// to stay 0-alloc; wbufs lives in this heap struct because WriteTo leaks its
 	// receiver address into an interface method, which would otherwise force a
-	// stack temporary to escape and cost one alloc per call.
+	// stack temporary to escape and cost one alloc per call
 	wvec  [2][]byte
 	wbufs net.Buffers
 }
@@ -149,7 +149,7 @@ type connRead struct {
 // newConn builds a Conn around an already-upgraded transport and its buffered
 // reader. A nil br marks an Engine-driven connection that never reads through
 // Conn. Client connections seed a ChaCha8 masking source, panicking if the
-// system CSPRNG is unavailable (unmasked client frames violate the protocol).
+// system CSPRNG is unavailable (unmasked client frames violate the protocol)
 func newConn(nc net.Conn, br *bufio.Reader, isServer bool, opts connOpts) *Conn {
 	wbs := opts.writeBufferSize
 	if wbs <= 0 {
@@ -182,23 +182,23 @@ func newConn(nc net.Conn, br *bufio.Reader, isServer bool, opts connOpts) *Conn 
 }
 
 // Subprotocol returns the subprotocol negotiated during the handshake, or "" if
-// none was selected.
+// none was selected
 func (c *Conn) Subprotocol() string { return c.subprotocol }
 
 // NetConn returns the underlying network connection. Reading from or writing to
 // it directly bypasses framing and corrupts the WebSocket stream; it is intended
-// for deadline control and inspection only.
+// for deadline control and inspection only
 func (c *Conn) NetConn() net.Conn { return c.conn }
 
-// SetReadDeadline sets the read deadline on the underlying connection.
+// SetReadDeadline sets the read deadline on the underlying connection
 func (c *Conn) SetReadDeadline(t time.Time) error { return c.conn.SetReadDeadline(t) }
 
-// SetWriteDeadline sets the write deadline on the underlying connection.
+// SetWriteDeadline sets the write deadline on the underlying connection
 func (c *Conn) SetWriteDeadline(t time.Time) error { return c.conn.SetWriteDeadline(t) }
 
 // SetReadLimit sets the maximum accepted size, in bytes, of a single inbound
 // message. A non-positive limit disables the check. It is a no-op on
-// Engine-driven connections, whose read limit lives on the Engine's parser.
+// Engine-driven connections, whose read limit lives on the Engine's parser
 func (c *Conn) SetReadLimit(limit int64) {
 	if c.connRead == nil {
 		return
@@ -208,7 +208,7 @@ func (c *Conn) SetReadLimit(limit int64) {
 
 // Close sends a close frame with the given status code and reason and returns
 // once it has been written. It is idempotent: a redundant close after one has
-// already been sent reports no error.
+// already been sent reports no error
 func (c *Conn) Close(code StatusCode, reason string) error {
 	err := c.writeControl(frame.OpClose, formatClose(code, reason))
 	if err == errCloseSent {
@@ -218,7 +218,7 @@ func (c *Conn) Close(code StatusCode, reason string) error {
 }
 
 // CloseNow closes the underlying transport immediately without sending a close
-// frame, aborting any in-flight reads or writes.
+// frame, aborting any in-flight reads or writes
 func (c *Conn) CloseNow() error { return c.conn.Close() }
 
 func (c *Conn) lock() { c.mu.Lock() }
@@ -226,7 +226,7 @@ func (c *Conn) lock() { c.mu.Lock() }
 func (c *Conn) unlock() { c.mu.Unlock() }
 
 // checkWritable returns the sticky write error, errCloseSent, or nil. Callers
-// must hold the write mutex.
+// must hold the write mutex
 func (c *Conn) checkWritable() error {
 	if c.writeErr != nil {
 		return c.writeErr
@@ -238,7 +238,7 @@ func (c *Conn) checkWritable() error {
 }
 
 // write sends p, recording the first failure as the sticky writeErr. Callers
-// must hold the write mutex.
+// must hold the write mutex
 func (c *Conn) write(p []byte) error {
 	if _, err := c.conn.Write(p); err != nil {
 		c.writeErr = err
@@ -248,7 +248,7 @@ func (c *Conn) write(p []byte) error {
 }
 
 // newMaskKey draws a fresh 4-byte masking key from the ChaCha8 source. Client
-// connections only.
+// connections only
 func (c *Conn) newMaskKey() [4]byte {
 	n := c.maskRNG.Uint64()
 	return [4]byte{byte(n), byte(n >> 8), byte(n >> 16), byte(n >> 24)}
@@ -256,7 +256,7 @@ func (c *Conn) newMaskKey() [4]byte {
 
 // writeControl encodes and sends one control frame (close, ping, or pong),
 // rejecting payloads over 125 bytes and masking on client connections. It holds
-// the write mutex so it cannot interleave with a data frame.
+// the write mutex so it cannot interleave with a data frame
 func (c *Conn) writeControl(op frame.Opcode, data []byte) error {
 	if len(data) > frame.MaxControlPayload {
 		return ErrControlTooLong
@@ -272,7 +272,7 @@ func (c *Conn) writeControl(op frame.Opcode, data []byte) error {
 		h.MaskKey = c.newMaskKey()
 	}
 	// Header is right-aligned to end at MaxHeaderSize where the payload begins, so
-	// [start:MaxHeaderSize+len] is one contiguous frame.
+	// [start:MaxHeaderSize+len] is one contiguous frame
 	start, err := encodeHeaderInto(c.controlBuf[:], h)
 	if err != nil {
 		return err
@@ -291,7 +291,7 @@ func (c *Conn) writeControl(op frame.Opcode, data []byte) error {
 }
 
 // formatClose builds a close-frame payload: big-endian status code plus optional
-// reason. The 1005 pseudo-code is never sent, so it produces an empty payload.
+// reason. The 1005 pseudo-code is never sent, so it produces an empty payload
 func formatClose(code StatusCode, reason string) []byte {
 	if code == statusNoStatusReceived {
 		return nil

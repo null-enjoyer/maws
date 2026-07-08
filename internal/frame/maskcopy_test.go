@@ -6,7 +6,7 @@ import (
 )
 
 // TestMaskCopyMatchesMask pins MaskCopy to copy+Mask across every unrolled block
-// size and tail, source/dest alignment, and start position.
+// size and tail, source/dest alignment, and start position
 func TestMaskCopyMatchesMask(t *testing.T) {
 	const maxLen, maxOff = 200, 7
 	src := make([]byte, maxOff+maxLen)
@@ -39,7 +39,7 @@ func TestMaskCopyMatchesMask(t *testing.T) {
 }
 
 // TestMaskCopyContinuation verifies the returned position chains split
-// MaskCopy calls identically to masking the whole payload at once.
+// MaskCopy calls identically to masking the whole payload at once
 func TestMaskCopyContinuation(t *testing.T) {
 	const n = 67
 	src := make([]byte, n)
@@ -65,7 +65,7 @@ func TestMaskCopyContinuation(t *testing.T) {
 	}
 }
 
-// TestMaskCopyLongerDst verifies bytes of dst beyond len(src) are untouched.
+// TestMaskCopyLongerDst verifies bytes of dst beyond len(src) are untouched
 func TestMaskCopyLongerDst(t *testing.T) {
 	key := [4]byte{0x37, 0xfa, 0x21, 0x3d}
 	src := make([]byte, 21)
@@ -94,7 +94,7 @@ func TestMaskCopyZeroAllocs(t *testing.T) {
 }
 
 // BenchmarkMaskCopy measures the fused pass; BenchmarkCopyThenMask is the
-// two-pass sequence it replaces, for comparison.
+// two-pass sequence it replaces, for comparison
 func BenchmarkMaskCopy(b *testing.B) {
 	key := [4]byte{0x37, 0xfa, 0x21, 0x3d}
 	for _, bc := range []struct {

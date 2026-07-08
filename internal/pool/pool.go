@@ -1,4 +1,4 @@
-// Package pool recycles []byte buffers in power-of-two size classes, split into three size tiers, to reduce allocation churn.
+// Package pool recycles []byte buffers in power-of-two size classes, split into three size tiers, to reduce allocation churn
 package pool
 
 import (
@@ -14,9 +14,9 @@ const (
 	MaxSize = 1 << maxBits
 )
 
-// pools is the base (small) tier: one sync.Pool per power-of-two size class.
+// pools is the base (small) tier: one sync.Pool per power-of-two size class
 // sync.Pool is fine here (unlike the mid/big tiers) because refilling a small
-// buffer after the GC drops it is cheap.
+// buffer after the GC drops it is cheap
 var pools [maxBits - minBits + 1]sync.Pool
 
 func init() {
@@ -30,7 +30,7 @@ func init() {
 }
 
 // classIndex maps a length to its size-class index, clamping anything at or
-// below MinSize to the smallest class; lengths above MaxSize are unpooled.
+// below MinSize to the smallest class; lengths above MaxSize are unpooled
 func classIndex(n int) (int, bool) {
 	if n > MaxSize {
 		return 0, false
@@ -41,7 +41,7 @@ func classIndex(n int) (int, bool) {
 	return bits.Len(uint(n-1)) - minBits, true
 }
 
-// Get returns a buffer of length n, drawn from its pooled size class when n is within range and otherwise freshly allocated.
+// Get returns a buffer of length n, drawn from its pooled size class when n is within range and otherwise freshly allocated
 func Get(n int) *[]byte {
 	idx, ok := classIndex(n)
 	if !ok {
@@ -53,7 +53,7 @@ func Get(n int) *[]byte {
 	return p
 }
 
-// Put returns a buffer to its size class; buffers whose capacity is not an in-range power of two are dropped.
+// Put returns a buffer to its size class; buffers whose capacity is not an in-range power of two are dropped
 func Put(p *[]byte) {
 	if p == nil {
 		return

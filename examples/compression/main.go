@@ -1,9 +1,9 @@
 // Command compression is an echo server demonstrating permessage-deflate
 // (RFC 7692). Setting Upgrader.Compression makes maws advertise the extension and
 // transparently compress/decompress messages when the client supports it; the
-// message-handling code is otherwise identical to an uncompressed server.
+// message-handling code is otherwise identical to an uncompressed server
 //
-// Run it and connect a compression-capable client to ws://localhost:9005.
+// Run it and connect a compression-capable client to ws://localhost:9005
 package main
 
 import (
@@ -22,7 +22,7 @@ import (
 
 // echo upgrades the request and echoes messages back. With compression
 // negotiated the reader inflates inbound payloads and the writer deflates
-// outbound ones, so the loop is unaware compression is happening.
+// outbound ones, so the loop is unaware compression is happening
 func echo(w http.ResponseWriter, r *http.Request) {
 	u := &maws.Upgrader{
 		OriginPatterns: []string{"*"},
@@ -37,7 +37,7 @@ func echo(w http.ResponseWriter, r *http.Request) {
 	defer c.CloseNow()
 
 	for {
-		// NextReader yields decompressed plaintext when the inbound message was compressed.
+		// NextReader yields decompressed plaintext when the inbound message was compressed
 		typ, rdr, err := c.NextReader()
 		if err != nil {
 			return
@@ -56,14 +56,14 @@ func echo(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-	// Cancel ctx on SIGINT/SIGTERM for a clean shutdown on Ctrl-C.
+	// Cancel ctx on SIGINT/SIGTERM for a clean shutdown on Ctrl-C
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	addr := ":9005"
 	srv := &http.Server{Addr: addr, Handler: http.HandlerFunc(echo)}
 
-	// Drain in-flight requests for up to 5s once the signal arrives.
+	// Drain in-flight requests for up to 5s once the signal arrives
 	go func() {
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
