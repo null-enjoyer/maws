@@ -7,7 +7,7 @@ import (
 
 // Mask XORs b in place with the 4-byte WebSocket masking key, where pos is the
 // key index (mod 4) aligned with b[0]. It returns the key position for the next
-// contiguous chunk, so one payload can be masked across several calls.
+// contiguous chunk, so one payload can be masked across several calls
 func Mask(key [4]byte, pos int, b []byte) int {
 	pos &= 3
 	if len(b) >= 8 {
@@ -39,7 +39,7 @@ func Mask(key [4]byte, pos int, b []byte) int {
 		}
 	}
 	// Fast-path blocks are multiples of 8 = whole 4-byte key cycles, so pos
-	// still aligns key[pos] with b[0] for the byte-wise tail.
+	// still aligns key[pos] with b[0] for the byte-wise tail
 	for i := range b {
 		b[i] ^= key[(pos+i)&3]
 	}
@@ -49,7 +49,7 @@ func Mask(key [4]byte, pos int, b []byte) int {
 // MaskCopy XORs src with the 4-byte masking key while copying it into dst, a
 // single fused pass instead of copy then Mask. pos is the key index (mod 4)
 // aligned with src[0]; it returns the key position for the next contiguous
-// chunk, as Mask does. dst must be at least len(src) bytes and must not overlap src.
+// chunk, as Mask does. dst must be at least len(src) bytes and must not overlap src
 func MaskCopy(key [4]byte, pos int, dst, src []byte) int {
 	pos &= 3
 	total := len(src)
@@ -88,7 +88,7 @@ func MaskCopy(key [4]byte, pos int, dst, src []byte) int {
 		}
 	}
 	// Fast-path blocks are multiples of 8 = whole 4-byte key cycles, so pos
-	// still aligns key[pos] with src[0] for the byte-wise tail.
+	// still aligns key[pos] with src[0] for the byte-wise tail
 	for i := range src {
 		dst[i] = src[i] ^ key[(pos+i)&3]
 	}
@@ -97,7 +97,7 @@ func MaskCopy(key [4]byte, pos int, dst, src []byte) int {
 
 // maskWord packs the 4-byte key into a 64-bit little-endian word (duplicated
 // into the upper 32 bits) rotated so key index pos lands in the lowest byte, so
-// XORing an 8-byte payload chunk masks 8 bytes at once while staying key-aligned.
+// XORing an 8-byte payload chunk masks 8 bytes at once while staying key-aligned
 func maskWord(key [4]byte, pos int) uint64 {
 	k := uint64(key[0]) | uint64(key[1])<<8 | uint64(key[2])<<16 | uint64(key[3])<<24
 	k |= k << 32

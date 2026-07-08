@@ -1,11 +1,11 @@
 package pmd
 
 // maxFlateWindow caps the context-takeover dictionary to the most recent 32 KiB
-// (the DEFLATE sliding-window size).
+// (the DEFLATE sliding-window size)
 const maxFlateWindow = 32 * 1024
 
 // TakeoverWriter compresses successive messages through one flate.Writer reset
-// only once, so the LZ77 history carries across messages (context takeover).
+// only once, so the LZ77 history carries across messages (context takeover)
 type TakeoverWriter struct {
 	fw      FlateWriter
 	aw      appendWriter
@@ -33,7 +33,7 @@ func (w *TakeoverWriter) Level() int { return w.level }
 
 func (w *TakeoverWriter) Compress(dst, src []byte) []byte {
 	w.aw.buf = dst
-	// Reset only for the first message; later messages keep the takeover history.
+	// Reset only for the first message; later messages keep the takeover history
 	if !w.started {
 		w.fw.Reset(&w.aw)
 		w.started = true
@@ -53,7 +53,7 @@ func (w *TakeoverWriter) Compress(dst, src []byte) []byte {
 }
 
 // TakeoverReader inflates successive messages, carrying previous output forward
-// as the flate dictionary so back-references into earlier messages resolve.
+// as the flate dictionary so back-references into earlier messages resolve
 type TakeoverReader struct {
 	fr      FlateReader
 	tr      tailReader
@@ -89,9 +89,9 @@ func (r *TakeoverReader) Decompress(dst, src []byte, maxSize int) ([]byte, error
 }
 
 // updateDict slides the dictionary window forward to end with the latest
-// message, retaining at most maxFlateWindow bytes.
+// message, retaining at most maxFlateWindow bytes
 func (r *TakeoverReader) updateDict(msg []byte) {
-	// msg alone fills the window: keep only its tail.
+	// msg alone fills the window: keep only its tail
 	if len(msg) >= maxFlateWindow {
 		if cap(r.dict) < maxFlateWindow {
 			r.dict = make([]byte, maxFlateWindow)
@@ -104,7 +104,7 @@ func (r *TakeoverReader) updateDict(msg []byte) {
 		r.dict = append(r.dict, msg...)
 		return
 	}
-	// Drop the oldest bytes to make room, then append msg.
+	// Drop the oldest bytes to make room, then append msg
 	drop := len(r.dict) + len(msg) - maxFlateWindow
 	n := copy(r.dict, r.dict[drop:])
 	r.dict = r.dict[:n]

@@ -52,7 +52,7 @@ func (p *extScanner) readToken() string {
 }
 
 // readQuotedString consumes a quoted-string from the opening quote and returns
-// its unescaped contents, enforcing the RFC 7230 quoted-pair and qdtext grammars.
+// its unescaped contents, enforcing the RFC 7230 quoted-pair and qdtext grammars
 func (p *extScanner) readQuotedString() (string, error) {
 	p.i++
 	var b strings.Builder
@@ -164,7 +164,7 @@ type DeflateOffer struct {
 // ParseDeflateOffer validates one permessage-deflate extension instance and
 // extracts its parameters, strict per RFC 7692: each parameter at most once, the
 // no_context_takeover flags valueless, server_max_window_bits valued, and any
-// unrecognized parameter rejects the whole offer (ok=false).
+// unrecognized parameter rejects the whole offer (ok=false)
 func ParseDeflateOffer(ext Extension) (DeflateOffer, bool) {
 	if ext.Name != DeflateExtension {
 		return DeflateOffer{}, false
@@ -196,7 +196,7 @@ func ParseDeflateOffer(ext Extension) (DeflateOffer, bool) {
 			sawSMWB, o.ServerMaxWindowBits = true, n
 		case "client_max_window_bits":
 			// May legally appear valueless (signals the client accepts a custom
-			// window), so presence is tracked separately from the value.
+			// window), so presence is tracked separately from the value
 			if sawCMWB {
 				return DeflateOffer{}, false
 			}
@@ -216,7 +216,7 @@ func ParseDeflateOffer(ext Extension) (DeflateOffer, bool) {
 }
 
 // parseWindowBits parses a max_window_bits value: a 1-2 digit decimal in 8..15
-// with no leading zero.
+// with no leading zero
 func parseWindowBits(s string) (int, bool) {
 	if len(s) == 0 || len(s) > 2 || s[0] == '0' {
 		return 0, false
@@ -253,7 +253,7 @@ type DeflateParams struct {
 // NegotiateDeflate (server side) accepts the first valid permessage-deflate
 // offer in order, returning the agreed parameters and the matching
 // Sec-WebSocket-Extensions response value. An offer requesting a sub-15-bit
-// server window is skipped when cfg.DeclineReducedServerWindow is set.
+// server window is skipped when cfg.DeclineReducedServerWindow is set
 func NegotiateDeflate(offers []Extension, cfg DeflateConfig) (DeflateParams, string, bool) {
 	for _, ext := range offers {
 		if ext.Name != DeflateExtension {
@@ -274,7 +274,7 @@ func NegotiateDeflate(offers []Extension, cfg DeflateConfig) (DeflateParams, str
 
 // acceptDeflate merges offer and config: no-context-takeover if either side
 // asks; each window-bits value the min of offered and configured (default 15
-// encoded as 0); a reduced client window only when the client signaled it accepts one.
+// encoded as 0); a reduced client window only when the client signaled it accepts one
 func acceptDeflate(offer DeflateOffer, cfg DeflateConfig) DeflateParams {
 	var p DeflateParams
 
@@ -309,10 +309,10 @@ func acceptDeflate(offer DeflateOffer, cfg DeflateConfig) DeflateParams {
 
 func OfferDeflate(p DeflateParams) string { return buildDeflateResponse(p) }
 
-// AcceptDeflateResponse (client side) validates the server's chosen extensions.
+// AcceptDeflateResponse (client side) validates the server's chosen extensions
 // The client only offers a stateless server side and a full client window, so it
 // requires exactly permessage-deflate with server_no_context_takeover and rejects
-// any server-imposed client_max_window_bits.
+// any server-imposed client_max_window_bits
 func AcceptDeflateResponse(exts []Extension) (DeflateParams, bool) {
 	if len(exts) != 1 || exts[0].Name != DeflateExtension {
 		return DeflateParams{}, false

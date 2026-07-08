@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// RFC 6455 frame opcodes.
+// RFC 6455 frame opcodes
 const (
 	opCont   byte = 0x0
 	opText   byte = 0x1
@@ -25,11 +25,11 @@ const (
 )
 
 // rsvAcceptGUID is the RFC 6455 magic GUID appended to the client key to compute
-// the Sec-WebSocket-Accept response value.
+// the Sec-WebSocket-Accept response value
 const rsvAcceptGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 // rawFrame is a hand-built frame that can deliberately violate RFC 6455 (bad RSV
-// bits, reserved opcodes, non-minimal lengths, fixed mask keys) to send malformed input.
+// bits, reserved opcodes, non-minimal lengths, fixed mask keys) to send malformed input
 type rawFrame struct {
 	fin     bool
 	rsv1    bool
@@ -75,7 +75,7 @@ func encodeFrame(f rawFrame) []byte {
 		b1 = 0x80
 	}
 
-	// Minimal length encoding unless the case pinned a form to exercise non-minimal lengths.
+	// Minimal length encoding unless the case pinned a form to exercise non-minimal lengths
 	form := f.lenForm
 	if form == 0 {
 		switch {
@@ -127,7 +127,7 @@ type recvFrame struct {
 
 // client is the raw RFC 6455 peer used to drive cases: the WebSocket client in
 // the server-direction gate, the fuzzingserver peer (maskSends cleared) in the
-// inverted client-direction gate.
+// inverted client-direction gate
 type client struct {
 	conn net.Conn
 	br   *bufio.Reader
@@ -141,7 +141,7 @@ type client struct {
 func dial(addr string) (*client, error) { return dialExt(addr, "") }
 
 // dialExt opens a TCP connection and performs the WebSocket opening handshake,
-// optionally sending extOffer as the Sec-WebSocket-Extensions offer.
+// optionally sending extOffer as the Sec-WebSocket-Extensions offer
 func dialExt(addr, extOffer string) (*client, error) {
 	nc, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
@@ -157,7 +157,7 @@ func dialExt(addr, extOffer string) (*client, error) {
 
 // handshake performs the opening handshake by hand (literal HTTP, not a library)
 // so the client stays a strict RFC 6455 peer, then records negotiated extensions
-// after validating the 101 response.
+// after validating the 101 response
 func (c *client) handshake(host, extOffer string) error {
 	var keyBytes [16]byte
 	binary.LittleEndian.PutUint64(keyBytes[0:8], mrand.Uint64())
@@ -211,7 +211,7 @@ func (c *client) setDeadline(d time.Duration) {
 }
 
 // writeBytes writes b in chopsize-byte chunks (one syscall each) to exercise the
-// peer's reader across TCP segment boundaries; a non-positive or oversized chopsize writes b whole.
+// peer's reader across TCP segment boundaries; a non-positive or oversized chopsize writes b whole
 func (c *client) writeBytes(b []byte, chopsize int) error {
 	if chopsize <= 0 || chopsize >= len(b) {
 		_, err := c.conn.Write(b)
@@ -292,7 +292,7 @@ func (c *client) readFrame() (recvFrame, error) {
 }
 
 // result is the outcome of collect: the non-close frames received plus how the
-// stream ended (exactly one of closed/dropped/timedOut).
+// stream ended (exactly one of closed/dropped/timedOut)
 type result struct {
 	frames    []recvFrame
 	closed    bool // a Close frame was received
@@ -302,7 +302,7 @@ type result struct {
 }
 
 // collect reads frames until a Close, a drop, or the deadline, accumulating any
-// non-close frames seen along the way.
+// non-close frames seen along the way
 func (c *client) collect() result {
 	var res result
 	for {
@@ -325,7 +325,7 @@ func (c *client) collect() result {
 }
 
 // closeCodeOf extracts the close code from a Close payload: an empty body maps to
-// 1005 (no code present) and a malformed single-byte body to -1.
+// 1005 (no code present) and a malformed single-byte body to -1
 func closeCodeOf(p []byte) int {
 	switch {
 	case len(p) == 0:

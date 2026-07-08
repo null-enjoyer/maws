@@ -12,7 +12,7 @@ func newEngineStyleConn() *Conn {
 }
 
 // TestEngineConnReadMessageFailsLoud: an engine-mode Conn (no bufio.Reader) must
-// reject ReadMessage with errEngineRead, not panic on the nil reader.
+// reject ReadMessage with errEngineRead, not panic on the nil reader
 func TestEngineConnReadMessageFailsLoud(t *testing.T) {
 	c := newEngineStyleConn()
 	if _, _, err := c.ReadMessage(); !errors.Is(err, errEngineRead) {
@@ -21,7 +21,7 @@ func TestEngineConnReadMessageFailsLoud(t *testing.T) {
 }
 
 // TestEngineConnNextReaderFailsLoud: NextReader on an engine-mode Conn (no
-// bufio.Reader) must return errEngineRead, not panic.
+// bufio.Reader) must return errEngineRead, not panic
 func TestEngineConnNextReaderFailsLoud(t *testing.T) {
 	c := newEngineStyleConn()
 	if _, _, err := c.NextReader(); !errors.Is(err, errEngineRead) {

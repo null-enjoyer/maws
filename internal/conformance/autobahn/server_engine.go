@@ -8,7 +8,7 @@ import (
 )
 
 // engineEchoServer runs the echo over the callback-driven maws.Engine instead of
-// the blocking Conn loop.
+// the blocking Conn loop
 type engineEchoServer struct {
 	srv  *httptest.Server
 	eng  *maws.Engine

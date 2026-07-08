@@ -32,7 +32,7 @@ func (stdlibFactory) NewFlateWriter(level int) (FlateWriter, error) {
 
 func (stdlibFactory) NewFlateReader() FlateReader {
 	// flate.NewReader's concrete type has the dictionary-aware Reset needed for
-	// context takeover; assert it rather than the narrower flate.Resetter.
+	// context takeover; assert it rather than the narrower flate.Resetter
 	fr := flate.NewReader(nil)
 	r, ok := fr.(FlateReader)
 	if !ok {
@@ -54,7 +54,7 @@ type codecCell[T any] struct {
 
 // codecPool is a lock-striped free list: a rotating counter spreads get/put
 // across shards to limit contention, and each probe falls through to the next
-// shard rather than blocking on an empty/full one.
+// shard rather than blocking on an empty/full one
 type codecPool[T any] struct {
 	next  atomic.Uint32
 	cells [codecShards]codecCell[T]
@@ -104,11 +104,11 @@ func newPool(f FlateFactory) *Pool { return &Pool{f: f} }
 
 var defaultPool = newPool(stdlibFactory{})
 
-// poolReg memoizes one Pool per distinct FlateFactory.
+// poolReg memoizes one Pool per distinct FlateFactory
 var poolReg sync.Map
 
 // PoolFor returns the Pool bound to f, creating it on first use; a nil factory
-// maps to the stdlib-backed default pool.
+// maps to the stdlib-backed default pool
 func PoolFor(f FlateFactory) *Pool {
 	if f == nil {
 		return defaultPool

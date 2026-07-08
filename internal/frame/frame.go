@@ -1,5 +1,5 @@
 // Package frame implements WebSocket (RFC 6455) frame header encoding and
-// decoding, in-place payload masking, and close-frame parsing.
+// decoding, in-place payload masking, and close-frame parsing
 package frame
 
 import (
@@ -31,7 +31,7 @@ const (
 	RSV3Bit byte = 0x10
 )
 
-// bitFIN and bitMasked share 0x80 because each is the high bit of its own byte.
+// bitFIN and bitMasked share 0x80 because each is the high bit of its own byte
 const (
 	bitFIN      byte = 0x80
 	bitMasked   byte = 0x80
@@ -149,7 +149,7 @@ func DecodeHeader(buf []byte) (Header, int, error) {
 			return Header{}, 0, ErrShortHeader
 		}
 		v := binary.BigEndian.Uint16(buf[n:])
-		// RFC 6455 mandates the shortest length encoding.
+		// RFC 6455 mandates the shortest length encoding
 		if v <= MaxControlPayload {
 			return Header{}, 0, ErrNonMinimalLength
 		}

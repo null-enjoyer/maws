@@ -8,14 +8,14 @@ import (
 	"strings"
 )
 
-// stdDeflateOffer is the permessage-deflate offer used by most §12/§13 cases.
-// Both sides disable context takeover, so every message compresses independently.
+// stdDeflateOffer is the permessage-deflate offer used by most §12/§13 cases
+// Both sides disable context takeover, so every message compresses independently
 const stdDeflateOffer = "permessage-deflate; client_no_context_takeover; server_no_context_takeover"
 
-// pmdSizes are the payload byte lengths swept by the §12/§13 deflate matrix.
+// pmdSizes are the payload byte lengths swept by the §12/§13 deflate matrix
 var pmdSizes = []int{0, 16, 256, 1024, 8192, 65536}
 
-// pmdModes are the transport variations per size: whole, 64-byte chops, 32-byte fragments.
+// pmdModes are the transport variations per size: whole, 64-byte chops, 32-byte fragments
 var pmdModes = []struct{ chop, frag int }{
 	{0, 0},
 	{64, 0},
@@ -23,7 +23,7 @@ var pmdModes = []struct{ chop, frag int }{
 }
 
 // deflate compresses src as a permessage-deflate body, stripping the trailing
-// 00 00 FF FF marker that RFC 7692 removes from the wire. Empty src yields no output.
+// 00 00 FF FF marker that RFC 7692 removes from the wire. Empty src yields no output
 func deflate(src []byte) []byte {
 	var buf bytes.Buffer
 	fw, err := flate.NewWriter(&buf, flate.DefaultCompression)
@@ -42,7 +42,7 @@ func deflate(src []byte) []byte {
 }
 
 // inflate reverses deflate by re-appending the 00 00 FF FF tail before
-// decompressing; the resulting ErrUnexpectedEOF is expected and treated as success.
+// decompressing; the resulting ErrUnexpectedEOF is expected and treated as success
 func inflate(comp []byte) ([]byte, error) {
 	r := flate.NewReader(io.MultiReader(bytes.NewReader(comp), bytes.NewReader([]byte{0x00, 0x00, 0xff, 0xff})))
 	defer r.Close()
@@ -54,7 +54,7 @@ func inflate(comp []byte) ([]byte, error) {
 }
 
 // dataMessageFrames builds a message's frames, compressing the body when deflate
-// is negotiated and marking only the first frame with RSV1 (RFC 7692).
+// is negotiated and marking only the first frame with RSV1 (RFC 7692)
 func (c *client) dataMessageFrames(opcode byte, body []byte, fragSize int) []rawFrame {
 	payload := body
 	rsv1 := false
@@ -68,7 +68,7 @@ func (c *client) dataMessageFrames(opcode byte, body []byte, fragSize int) []raw
 }
 
 // reassembleMessage joins an echoed message and inflates it when the first data
-// frame's RSV1 bit marks it compressed.
+// frame's RSV1 bit marks it compressed
 func reassembleMessage(frames []recvFrame) (byte, []byte, error) {
 	var typ byte
 	var buf []byte
@@ -103,7 +103,7 @@ func reassembleMessage(frames []recvFrame) (byte, []byte, error) {
 }
 
 // expectEchoMsg is the deflate counterpart of expectEcho: it sends a possibly
-// compressed message and asserts the inflated echo equals wantBody with a clean 1000 close.
+// compressed message and asserts the inflated echo equals wantBody with a clean 1000 close
 func expectEchoMsg(c *client, chop, fragSize int, wantType byte, wantBody []byte) error {
 	c.setDeadline(caseDeadline)
 	frames := c.dataMessageFrames(wantType, wantBody, fragSize)
@@ -133,7 +133,7 @@ func expectEchoMsg(c *client, chop, fragSize int, wantType byte, wantBody []byte
 }
 
 // section12 sweeps the payload/transport matrix against the standard deflate
-// offer, asserting every message round-trips through compression unchanged.
+// offer, asserting every message round-trips through compression unchanged
 func section12() []acase {
 	payloads := []struct {
 		op   byte
@@ -170,7 +170,7 @@ func section12() []acase {
 }
 
 // section13 fuzzes deflate offer negotiation: okFamily covers offers the server
-// must accept, declinedFamily covers offers it must decline while still echoing uncompressed.
+// must accept, declinedFamily covers offers it must decline while still echoing uncompressed
 func section13() []acase {
 	pmdText := func(n int) []byte { return tile([]byte("The quick brown fox jumps over 0123456789. "), n) }
 
@@ -198,7 +198,7 @@ func section13() []acase {
 	}
 
 	// declinedFamily builds cases whose offer the server must decline: it cannot
-	// honor a reduced server_max_window_bits, so the 101 must omit permessage-deflate entirely.
+	// honor a reduced server_max_window_bits, so the 101 must omit permessage-deflate entirely
 	declinedFamily := func(sub int, offer func(vi int) string) []acase {
 		var cs []acase
 		vi := 0
@@ -226,7 +226,7 @@ func section13() []acase {
 		return cs
 	}
 
-	// Each family sweeps window-bit values (8..14 server, 8..15 client) via the offer generators.
+	// Each family sweeps window-bit values (8..14 server, 8..15 client) via the offer generators
 	var cs []acase
 	cs = append(cs, okFamily(1, func(int) string { return stdDeflateOffer })...)
 	cs = append(cs, okFamily(2, func(int) string { return "permessage-deflate" })...)

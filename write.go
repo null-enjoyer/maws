@@ -15,16 +15,16 @@ var (
 )
 
 // writevThreshold is the message size at or above which the server prefers a
-// vectored write (header and payload as separate buffers) over a contiguous copy.
+// vectored write (header and payload as separate buffers) over a contiguous copy
 const writevThreshold = 32 << 10
 
 // frameWriter is implemented by connections that can write a frame's header and
-// payload as separate buffers (e.g. via writev), avoiding a header+payload concat.
+// payload as separate buffers (e.g. via writev), avoiding a header+payload concat
 type frameWriter interface {
 	writeFrame(header, payload []byte) (int, error)
 }
 
-// dataOpcode maps a MessageType to its wire opcode, rejecting non-data types.
+// dataOpcode maps a MessageType to its wire opcode, rejecting non-data types
 func dataOpcode(typ MessageType) (frame.Opcode, error) {
 	switch typ {
 	case Text:
@@ -38,7 +38,7 @@ func dataOpcode(typ MessageType) (frame.Opcode, error) {
 // encodeHeaderInto encodes h right-aligned within the first frame.MaxHeaderSize
 // bytes of buf, so the header (2-14 bytes) sits immediately before a payload
 // stored at buf[frame.MaxHeaderSize:] and the frame is one contiguous slice. It
-// returns the start offset of the encoded header.
+// returns the start offset of the encoded header
 func encodeHeaderInto(buf []byte, h frame.Header) (int, error) {
 	var hdr [frame.MaxHeaderSize]byte
 	n, err := frame.EncodeHeader(hdr[:], h)
@@ -53,7 +53,7 @@ func encodeHeaderInto(buf []byte, h frame.Header) (int, error) {
 // WriteMessage writes data as a single complete WebSocket message of the given
 // type, finalizing any open streaming writer first. When permessage-deflate is
 // enabled the payload is compressed and RSV1 is set. The call is serialized with
-// other writes on the connection.
+// other writes on the connection
 func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 	op, err := dataOpcode(typ)
 	if err != nil {
@@ -68,7 +68,7 @@ func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 		return err
 	}
 	rsv1 := false
-	// rawLen is the uncompressed length, used to pick the write strategy.
+	// rawLen is the uncompressed length, used to pick the write strategy
 	rawLen := len(data)
 	if c.shouldCompressData(op, len(data)) {
 		comp, cerr := c.compress(data)
@@ -93,7 +93,7 @@ func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 
 // writeDataFrameLocked emits a single FIN data frame with the given opcode and
 // RSV1 bit. rawLen is the uncompressed size, used only to choose the write
-// strategy. Clients mask the payload. The caller must hold the write lock.
+// strategy. Clients mask the payload. The caller must hold the write lock
 func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool, rawLen int) error {
 	if err := c.checkWritable(); err != nil {
 		return err
@@ -105,7 +105,7 @@ func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool, raw
 	}
 
 	// Server-side large messages: send header and (unmasked) payload separately
-	// to avoid copying the payload into one contiguous buffer.
+	// to avoid copying the payload into one contiguous buffer
 	if c.isServer && rawLen >= writevThreshold {
 		if fw, ok := c.conn.(frameWriter); ok {
 			hn, err := frame.EncodeHeader(c.wscratch[:frame.MaxHeaderSize], h)
@@ -121,14 +121,14 @@ func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool, raw
 		// Non-frameWriter transport (hijacked *net.TCPConn, *tls.Conn, or
 		// *prefixConn): vectored write via net.Buffers - one writev on *net.TCPConn,
 		// sequential Writes elsewhere, either way no payload concat. connRead is
-		// non-nil here (Engine conns took the frameWriter path); guard defensively.
+		// non-nil here (Engine conns took the frameWriter path); guard defensively
 		if c.connRead != nil {
 			hn, err := frame.EncodeHeader(c.wscratch[:frame.MaxHeaderSize], h)
 			if err != nil {
 				return err
 			}
 			// Rebuild net.Buffers each call: WriteTo advances/nils the slice, but
-			// the backing array never reallocates -> 0 alloc.
+			// the backing array never reallocates -> 0 alloc
 			c.wvec[0] = c.wscratch[:hn]
 			c.wvec[1] = data
 			c.wbufs = net.Buffers(c.wvec[:])
@@ -141,7 +141,7 @@ func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool, raw
 	}
 
 	// Build header+payload in one buffer: inline scratch if it fits, else a
-	// pooled buffer sized to the exact need.
+	// pooled buffer sized to the exact need
 	var buf []byte
 	if need := frame.MaxHeaderSize + len(data); need <= len(c.wscratch) && len(data) < writevThreshold {
 		buf = c.wscratch[:]
@@ -165,7 +165,7 @@ func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool, raw
 // NextWriter begins a streaming message of the given type and returns an
 // io.WriteCloser whose writes are appended to it; any previously open writer is
 // finalized first. The message completes only when the writer is closed. Only one
-// writer may be open at a time; opening another invalidates the previous handle.
+// writer may be open at a time; opening another invalidates the previous handle
 func (c *Conn) NextWriter(typ MessageType) (io.WriteCloser, error) {
 	op, err := dataOpcode(typ)
 	if err != nil {
@@ -179,14 +179,14 @@ func (c *Conn) NextWriter(typ MessageType) (io.WriteCloser, error) {
 	if err := c.checkWritable(); err != nil {
 		return nil, err
 	}
-	// Bumping the generation invalidates any prior messageWriter handle.
+	// Bumping the generation invalidates any prior messageWriter handle
 	c.writerGen++
 	c.writerOpen = true
 	c.writerOp = op
 	c.writerPos = 0
 	c.writerCompress = c.writeDeflate && c.enableWriteCompression && (op == frame.OpText || op == frame.OpBinary)
 	if c.writerCompress {
-		// Compressed messages accumulate the whole body, then compress on Close.
+		// Compressed messages accumulate the whole body, then compress on Close
 		c.writerCompBuf = c.writerCompBuf[:0]
 	} else if c.writeBuf == nil {
 		c.writeBuf = make([]byte, frame.MaxHeaderSize+c.writeBufferSize)
@@ -195,13 +195,13 @@ func (c *Conn) NextWriter(typ MessageType) (io.WriteCloser, error) {
 }
 
 // Ping sends a ping control frame with the given application data, which must
-// not exceed 125 bytes.
+// not exceed 125 bytes
 func (c *Conn) Ping(data []byte) error {
 	return c.writeControl(frame.OpPing, data)
 }
 
 // closeOpenWriterLocked finalizes the current streaming writer if one is open, a
-// no-op otherwise. The caller must hold the write lock.
+// no-op otherwise. The caller must hold the write lock
 func (c *Conn) closeOpenWriterLocked() error {
 	if !c.writerOpen {
 		return nil
@@ -212,7 +212,7 @@ func (c *Conn) closeOpenWriterLocked() error {
 
 // finishWriterLocked completes the in-progress streaming message: a compressed
 // message is compressed and emitted as one frame, otherwise the buffered bytes
-// flush as the final frame. The caller must hold the write lock.
+// flush as the final frame. The caller must hold the write lock
 func (c *Conn) finishWriterLocked() error {
 	if c.writerCompress {
 		c.writerCompress = false
@@ -224,8 +224,8 @@ func (c *Conn) finishWriterLocked() error {
 }
 
 // flushCompressedMessageLocked emits the accumulated streaming body as a single
-// compressed FIN frame (an empty body is sent as an empty uncompressed frame).
-// The caller must hold the write lock.
+// compressed FIN frame (an empty body is sent as an empty uncompressed frame)
+// The caller must hold the write lock
 func (c *Conn) flushCompressedMessageLocked() error {
 	body := c.writerCompBuf
 	if len(body) == 0 {
@@ -248,7 +248,7 @@ func (c *Conn) flushCompressedMessageLocked() error {
 
 // flushWriterFrameLocked writes the bytes buffered in writeBuf as one frame with
 // FIN set to final. Clients mask in place. After the first frame the opcode
-// switches to continuation. The caller must hold the write lock.
+// switches to continuation. The caller must hold the write lock
 func (c *Conn) flushWriterFrameLocked(final bool) error {
 	if err := c.checkWritable(); err != nil {
 		return err
@@ -272,20 +272,20 @@ func (c *Conn) flushWriterFrameLocked(final bool) error {
 }
 
 // messageWriter is the io.WriteCloser handle returned by NextWriter for a single
-// streaming message.
+// streaming message
 type messageWriter struct {
 	c   *Conn
 	gen uint64 // captured at creation, for staleness checks
 }
 
-// valid reports whether this handle still refers to the current open writer.
+// valid reports whether this handle still refers to the current open writer
 func (w *messageWriter) valid() bool {
 	return w.c.writerOpen && w.gen == w.c.writerGen
 }
 
 // Write appends p to the message: buffered until Close for a compressed message,
 // otherwise copied into the framing buffer (emitting non-final frames as it
-// fills). Returns errWriteClosed if the writer is no longer valid.
+// fills). Returns errWriteClosed if the writer is no longer valid
 func (w *messageWriter) Write(p []byte) (int, error) {
 	c := w.c
 	c.lock()
@@ -305,7 +305,7 @@ func (w *messageWriter) Write(p []byte) (int, error) {
 		if len(p) == 0 {
 			return total, nil
 		}
-		// Buffer full, input remains: flush a non-final frame and continue.
+		// Buffer full, input remains: flush a non-final frame and continue
 		if err := c.flushWriterFrameLocked(false); err != nil {
 			return total - len(p), err
 		}
@@ -314,7 +314,7 @@ func (w *messageWriter) Write(p []byte) (int, error) {
 
 // Close finalizes the message, sending the final frame (compressing first if
 // applicable). The handle is invalid afterward. Returns errWriteClosed if the
-// writer was already closed or superseded.
+// writer was already closed or superseded
 func (w *messageWriter) Close() error {
 	c := w.c
 	c.lock()

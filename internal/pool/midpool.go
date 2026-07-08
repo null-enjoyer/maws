@@ -6,7 +6,7 @@ import (
 )
 
 // The mid tier mirrors the big tier's bounded, mutex-protected free-list for
-// medium buffers, under its own per-class cap and total budget.
+// medium buffers, under its own per-class cap and total budget
 const (
 	midMinBits = 17 // smallest mid class: 128 KiB
 	midMaxBits = 21 // largest mid class: 2 MiB
@@ -41,7 +41,7 @@ func midClass(n int) (idx, size int, ok bool) {
 	return b - midMinBits, 1 << b, true
 }
 
-// GetMid returns a buffer of length n from the mid tier, reusing a recycled buffer when available; see GetBig for the size-class semantics.
+// GetMid returns a buffer of length n from the mid tier, reusing a recycled buffer when available; see GetBig for the size-class semantics
 func GetMid(n int) *[]byte {
 	idx, size, ok := midClass(n)
 	if !ok {
@@ -64,7 +64,7 @@ func GetMid(n int) *[]byte {
 	return &b
 }
 
-// PutMid returns a buffer to the mid tier, subject to the per-class cap and retained budget; see PutBig for the acceptance rules.
+// PutMid returns a buffer to the mid tier, subject to the per-class cap and retained budget; see PutBig for the acceptance rules
 func PutMid(p *[]byte) {
 	if p == nil {
 		return

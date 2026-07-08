@@ -259,7 +259,7 @@ func FuzzMask(f *testing.F) {
 			t.Fatalf("chunked Mask (split %d) = % x, want % x", s, c, want)
 		}
 
-		// MaskCopy must equal Mask fused with a copy.
+		// MaskCopy must equal Mask fused with a copy
 		src := append([]byte(nil), data...)
 		dst := make([]byte, len(data))
 		if got := frame.MaskCopy(key, pos, dst, src); got != wantPos {

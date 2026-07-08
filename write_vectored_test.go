@@ -10,7 +10,7 @@ import (
 
 // recordingConn is a non-frameWriter server transport that captures each Write it
 // receives; not implementing buffersWriter forces net.Buffers.WriteTo into
-// sequential Writes, so the test sees header and payload as two distinct buffers.
+// sequential Writes, so the test sees header and payload as two distinct buffers
 type recordingConn struct {
 	nopConn
 	writes [][]byte
@@ -23,7 +23,7 @@ func (rc *recordingConn) Write(p []byte) (int, error) {
 
 // TestServerLargeWriteUsesVectoredNoCopy: a >= writevThreshold message on a
 // non-frameWriter server transport must be emitted via net.Buffers with the
-// payload sent by reference, not copied through a pooled buffer.
+// payload sent by reference, not copied through a pooled buffer
 func TestServerLargeWriteUsesVectoredNoCopy(t *testing.T) {
 	rc := &recordingConn{}
 	c := newConn(rc, bufio.NewReader(nopConn{}), true, connOpts{maxMessageSize: defaultMaxMessageSize})
@@ -36,7 +36,7 @@ func TestServerLargeWriteUsesVectoredNoCopy(t *testing.T) {
 	if len(rc.writes) != 2 {
 		t.Fatalf("got %d writes, want 2 (header + payload via net.Buffers)", len(rc.writes))
 	}
-	// Pointer identity proves the payload aliases the caller's data (zero-copy).
+	// Pointer identity proves the payload aliases the caller's data (zero-copy)
 	if &rc.writes[1][0] != &data[0] {
 		t.Fatal("payload was copied; the writev fallback must send data by reference")
 	}

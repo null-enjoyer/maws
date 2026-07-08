@@ -11,7 +11,7 @@ import (
 )
 
 // defaultCompressionLevel is the flate level used for permessage-deflate (1
-// favors speed over ratio).
+// favors speed over ratio)
 const defaultCompressionLevel = 1
 
 var errInvalidDeflate = errors.New("ws: invalid compressed message")
@@ -19,7 +19,7 @@ var errInvalidDeflate = errors.New("ws: invalid compressed message")
 // negotiateCompression is the server side of the permessage-deflate handshake: it
 // parses the client's offered extensions and, on a compatible offer, returns the
 // response header value to echo and ok=true. Both directions use
-// no_context_takeover; a reduced server window is declined.
+// no_context_takeover; a reduced server window is declined
 func negotiateCompression(extHeaders []string) (responseValue string, ok bool) {
 	offers, err := httphead.ParseExtensions(extHeaders)
 	if err != nil {
@@ -34,7 +34,7 @@ func negotiateCompression(extHeaders []string) (responseValue string, ok bool) {
 }
 
 // clientDeflateOffer builds the Sec-WebSocket-Extensions value offering
-// permessage-deflate with no_context_takeover in both directions.
+// permessage-deflate with no_context_takeover in both directions
 func clientDeflateOffer() string {
 	return httphead.OfferDeflate(httphead.DeflateParams{
 		ServerNoContextTakeover: true,
@@ -43,7 +43,7 @@ func clientDeflateOffer() string {
 }
 
 // applyDeflateResponse parses the server's extension response and reports whether
-// permessage-deflate was accepted.
+// permessage-deflate was accepted
 func applyDeflateResponse(extHeaders []string) bool {
 	exts, err := httphead.ParseExtensions(extHeaders)
 	if err != nil {
@@ -54,20 +54,20 @@ func applyDeflateResponse(extHeaders []string) bool {
 }
 
 // enableCompression turns on permessage-deflate for reading and writing at the
-// default level, after a successful handshake negotiation.
+// default level, after a successful handshake negotiation
 func (c *Conn) enableCompression() {
 	c.writeDeflate = true
 	c.enableWriteCompression = true
 	c.compressionLevel = defaultCompressionLevel
 	// The inbound deflate flag lives on the pull-mode read state, which an
-	// Engine-driven connection does not carry.
+	// Engine-driven connection does not carry
 	if c.connRead != nil {
 		c.readDeflate = true
 	}
 }
 
 // shouldCompressData reports whether an outbound data frame should be compressed:
-// write compression enabled, a data opcode, and a non-empty payload.
+// write compression enabled, a data opcode, and a non-empty payload
 func (c *Conn) shouldCompressData(op frame.Opcode, n int) bool {
 	if !c.writeDeflate || !c.enableWriteCompression {
 		return false
@@ -79,7 +79,7 @@ func (c *Conn) shouldCompressData(op frame.Opcode, n int) bool {
 }
 
 // decompressCap returns the maximum allowed decompressed message size: the
-// configured read limit if set, otherwise the package default.
+// configured read limit if set, otherwise the package default
 func (c *Conn) decompressCap() int {
 	if c.readLimit > 0 {
 		return int(c.readLimit)
@@ -91,7 +91,7 @@ func (c *Conn) decompressCap() int {
 // scratch (writeCompBuf), or for large inputs borrows a pooled mid buffer sized
 // to the deflate worst case, tracked in writeCompRef for the caller to return
 // after the frame is written. The result aliases internal state and is valid only
-// until the next compress call.
+// until the next compress call
 func (c *Conn) compress(src []byte) ([]byte, error) {
 	dst := c.writeCompBuf[:0]
 	if len(src) >= pool.MinMid {
@@ -117,7 +117,7 @@ func (c *Conn) compress(src []byte) ([]byte, error) {
 }
 
 // decompress inflates comp into a fresh buffer, returning pmd.ErrTooLarge if the
-// output would exceed the connection's decompressed-size cap.
+// output would exceed the connection's decompressed-size cap
 func (c *Conn) decompress(comp []byte) ([]byte, error) {
 	return pmd.PoolFor(c.flateFactory).Decompress(nil, comp, c.decompressCap())
 }
@@ -125,13 +125,13 @@ func (c *Conn) decompress(comp []byte) ([]byte, error) {
 // collectCompressed reads the full compressed payload of the current message
 // across continuation frames and returns the unmasked compressed bytes (stored in
 // readCompBuf for reuse). If the accumulated size exceeds the decompressed-size
-// cap it sends Close and returns a fatal read error.
+// cap it sends Close and returns a fatal read error
 func (c *Conn) collectCompressed() ([]byte, error) {
 	capLimit := c.decompressCap()
 	buf := c.readCompBuf[:0]
 	for {
 		for c.readRemaining > 0 {
-			// Bound compressed input by the cap; reject oversized without reading all.
+			// Bound compressed input by the cap; reject oversized without reading all
 			if len(buf) > capLimit {
 				_ = c.writeControl(frame.OpClose, formatClose(StatusMessageTooBig, ""))
 				c.readCompBuf = buf
@@ -176,7 +176,7 @@ func (c *Conn) collectCompressed() ([]byte, error) {
 }
 
 // growCompCap returns the smallest power of two >= max(need, 512), used to size
-// the compressed-read accumulator.
+// the compressed-read accumulator
 func growCompCap(need int) int {
 	n := 512
 	for n < need {
@@ -188,7 +188,7 @@ func growCompCap(need int) int {
 // inflateMessage collects and decompresses the current compressed message. On a
 // too-large result it sends Close (MessageTooBig), on any other inflate failure
 // Close (ProtocolError); text is UTF-8-validated, sending Close (InvalidPayload)
-// on failure. Each failure path returns a fatal read error.
+// on failure. Each failure path returns a fatal read error
 func (c *Conn) inflateMessage() ([]byte, error) {
 	comp, err := c.collectCompressed()
 	if err != nil {
@@ -215,7 +215,7 @@ func (c *Conn) inflateMessage() ([]byte, error) {
 
 // readInflatedRead drains the current compressed message via io.Reader: the first
 // call inflates and caches the whole message, later calls copy from the cache,
-// and exhaustion resets read state and returns io.EOF.
+// and exhaustion resets read state and returns io.EOF
 func (c *Conn) readInflatedRead(p []byte) (int, error) {
 	if !c.readInflateDone {
 		out, err := c.inflateMessage()
@@ -245,7 +245,7 @@ func (c *Conn) readInflatedRead(p []byte) (int, error) {
 // readInflatedRead, then written from the cache. A short or failed write leaves
 // readInflatedPos at the unwritten bytes so a later Read or WriteTo resumes. If
 // gen goes stale (w.Write re-entered and superseded the reader), the
-// end-of-message resets belong to the new message and are skipped.
+// end-of-message resets belong to the new message and are skipped
 func (c *Conn) writeInflatedTo(w io.Writer, gen uint64) (int64, error) {
 	if !c.readInflateDone {
 		out, err := c.inflateMessage()
