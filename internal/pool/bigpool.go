@@ -6,12 +6,9 @@ import (
 )
 
 // The big tier hands out multi-MiB reassembly buffers (up to 256 MiB) from a
-// manually managed, mutex-protected free-list rather than a sync.Pool. sync.Pool
-// is drained by the GC, so between messages such a buffer would be reclaimed and
-// then re-faulted on the next message, which is ruinous at these sizes. Reuse is
-// instead bounded by a fixed total retained budget (bigBudget) and a per-class
-// cap (bigPerClass), so the memory held idle is capped independently of the
-// number of connections.
+// mutex-protected free-list rather than a sync.Pool: the GC would drain a
+// sync.Pool between messages and re-fault the buffer, ruinous at these sizes.
+// Idle memory is instead bounded by bigBudget (total) and bigPerClass (per class).
 const (
 	bigMinBits = 21 // smallest big class: 2 MiB
 	bigMaxBits = 28 // largest big class: 256 MiB
@@ -36,10 +33,8 @@ var (
 	bigRetained int64 // total bytes currently pooled, kept <= bigBudget; guarded by bigMu
 )
 
-// bigClass maps a requested length to its big-tier size class, returning the
-// bucket index, the power-of-two capacity buffers in that class carry, and
-// whether n falls within the tier. bits.Len(n-1) is the exponent of the
-// smallest power of two >= n.
+// bigClass maps a length to its big-tier size class: bucket index, the
+// power-of-two class capacity, and whether n falls within the tier.
 func bigClass(n int) (idx, size int, ok bool) {
 	if n < MinBig || n > MaxBig {
 		return 0, 0, false
@@ -51,10 +46,9 @@ func bigClass(n int) (idx, size int, ok bool) {
 	return b - bigMinBits, 1 << b, true
 }
 
-// GetBig returns a buffer of length n. For lengths within the big tier it pops a
-// recycled buffer when the class has one, otherwise it allocates a fresh buffer
-// at the full class capacity so a later PutBig can recycle it. Lengths outside
-// the tier are allocated exactly and never pooled.
+// GetBig returns a buffer of length n. Within the big tier it reuses a pooled
+// buffer or allocates one at full class capacity so PutBig can later recycle it;
+// lengths outside the tier are allocated exactly and never pooled.
 func GetBig(n int) *[]byte {
 	idx, size, ok := bigClass(n)
 	if !ok {
@@ -77,11 +71,10 @@ func GetBig(n int) *[]byte {
 	return &b
 }
 
-// PutBig returns a buffer to the big tier. Only buffers whose capacity is a
-// power of two within the tier are accepted; the capacity itself encodes the
-// class (recovered via TrailingZeros), so exactly-sized buffers from the
-// unpooled path are rejected here. A buffer is retained only while both the
-// per-class cap and the total budget permit, otherwise it is left for the GC.
+// PutBig returns a buffer to the big tier. Only capacities that are an in-tier
+// power of two are accepted (the capacity encodes the class), so exactly-sized
+// buffers are rejected. A buffer is retained only while the per-class cap and
+// total budget permit.
 func PutBig(p *[]byte) {
 	if p == nil {
 		return

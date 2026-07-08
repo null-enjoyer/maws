@@ -15,7 +15,7 @@ const (
 )
 
 // pools is the base (small) tier: one sync.Pool per power-of-two size class.
-// Unlike the mid and big tiers, sync.Pool is fine here because refilling a small
+// sync.Pool is fine here (unlike the mid/big tiers) because refilling a small
 // buffer after the GC drops it is cheap.
 var pools [maxBits - minBits + 1]sync.Pool
 

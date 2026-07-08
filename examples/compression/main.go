@@ -1,8 +1,7 @@
-// Command compression is an echo server that demonstrates permessage-deflate
-// (RFC 7692). Setting Upgrader.Compression makes maws advertise the extension
-// during the handshake and transparently compress outbound and decompress
-// inbound messages whenever the client also supports it; the message-handling
-// code is otherwise identical to an uncompressed server.
+// Command compression is an echo server demonstrating permessage-deflate
+// (RFC 7692). Setting Upgrader.Compression makes maws advertise the extension and
+// transparently compress/decompress messages when the client supports it; the
+// message-handling code is otherwise identical to an uncompressed server.
 //
 // Run it and connect a compression-capable client to ws://localhost:9005.
 package main
@@ -22,9 +21,8 @@ import (
 )
 
 // echo upgrades the request and echoes messages back. With compression
-// negotiated the reader transparently inflates inbound payloads and the writer
-// deflates outbound ones, so the loop itself is unaware that any compression is
-// happening.
+// negotiated the reader inflates inbound payloads and the writer deflates
+// outbound ones, so the loop is unaware compression is happening.
 func echo(w http.ResponseWriter, r *http.Request) {
 	u := &maws.Upgrader{
 		OriginPatterns: []string{"*"},
@@ -39,8 +37,7 @@ func echo(w http.ResponseWriter, r *http.Request) {
 	defer c.CloseNow()
 
 	for {
-		// NextReader yields decompressed plaintext when the inbound message was
-		// compressed; the message type tells text from binary.
+		// NextReader yields decompressed plaintext when the inbound message was compressed.
 		typ, rdr, err := c.NextReader()
 		if err != nil {
 			return
@@ -52,7 +49,6 @@ func echo(w http.ResponseWriter, r *http.Request) {
 		if _, err := io.Copy(wtr, rdr); err != nil {
 			return
 		}
-		// Close compresses (when negotiated) and flushes the final frame.
 		if err := wtr.Close(); err != nil {
 			return
 		}
@@ -60,7 +56,7 @@ func echo(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-	// Cancel ctx on SIGINT/SIGTERM so the server shuts down cleanly on Ctrl-C.
+	// Cancel ctx on SIGINT/SIGTERM for a clean shutdown on Ctrl-C.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
