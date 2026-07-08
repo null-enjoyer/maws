@@ -5,7 +5,7 @@
 [![CI](https://github.com/null-enjoyer/maws/actions/workflows/ci.yml/badge.svg)](https://github.com/null-enjoyer/maws/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/null-enjoyer/maws.svg)](https://pkg.go.dev/github.com/null-enjoyer/maws)
 [![Go Report Card](https://goreportcard.com/badge/github.com/null-enjoyer/maws)](https://goreportcard.com/report/github.com/null-enjoyer/maws)
-[![Autobahn](https://img.shields.io/badge/Autobahn-passing-brightgreen)](internal/conformance/autobahn/CASES.md)
+[![Autobahn](https://img.shields.io/badge/Autobahn-passing-brightgreen)](internal/conformance/autobahn/README.md)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/null-enjoyer/maws?sort=semver)](https://github.com/null-enjoyer/maws/releases)

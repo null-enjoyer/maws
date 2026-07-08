@@ -1,76 +1,68 @@
 # Autobahn conformance - maws server & client
 
-This directory holds two independent ways to run the Autobahn Testsuite
-`fuzzingclient` (server role) against the maws echo server, plus the
-byte-exact case catalog (`CASES.md`) both are checked against.
+maws is verified against an in-tree, stdlib-only reproduction of the
+[Autobahn Testsuite](https://github.com/crossbario/autobahn-testsuite). It runs
+entirely in-process (no Docker) and is the gate that runs in CI.
 
-It also runs the **client-direction gate** (`TestAutobahnClient`): the same
-catalog inverted (§1-10 + §12 = 391 cases) is driven by a raw RFC 6455
-*fuzzingserver* peer (`acceptPeer`) against the maws `Dialer`, which echoes as
-the system under test. §13 (permessage-deflate offer negotiation) is excluded -
-the client emits a single fixed offer, so there is no offer matrix to fuzz; its
-response handling is covered by `httphead.AcceptDeflateResponse` unit tests. The
-inverted gate reuses the catalog because every case closure speaks role-agnostic
-frame primitives; only the mask bit (`maskSends`) and the handshake direction
-differ.
+## Verdict
 
-1. **`go test ./internal/conformance/autobahn/`** - a stdlib-only, Go-native
-   reproduction of the fuzzingclient that runs entirely in-process (no Docker).
-   This is the gate that runs in CI and is described first below.
-2. **The official `crossbario/autobahn-testsuite` Docker image** - the
-   authoritative `wstest -m fuzzingclient` run, for when Docker is available.
-   Config in [`config/fuzzingclient.json`](config/fuzzingclient.json).
+**Server gate** - the `fuzzingclient` catalog (§1-13, **517 cases**) driven
+against the `examples/echo` server, run three times, once per runtime (blocking
+`Conn`, push-mode parser, and epoll `Engine`):
 
-Both drive the same `examples/echo` server semantics and reproduce the same
-verdict, including the §12/13 permessage-deflate matrix. Sections 1-10 are the
-no-compression core (**301 cases**).
+> **466 OK + 36 conformant declines + 15 informational, 0 fail**
 
----
+**Client gate** (`TestAutobahnClient`) - the same catalog inverted (§1-10 + §12
+= **391 cases**), driven by a raw RFC 6455 *fuzzingserver* peer against the maws
+`Dialer`:
 
-## 1. Go-native test (no Docker)
+> **0 fail**
+
+The byte-exact catalog both gates check against is [`CASES.md`](CASES.md).
+
+## Run it
 
 ```bash
-# Full run - all 517 cases of §1-13 (per server runtime), including the 8/16 MiB
-# §9 echoes, the §9.7/9.8 timing group, and the §12/13 permessage-deflate matrix.
+# Full run - all 517 cases per runtime, including the 8/16 MiB §9 echoes,
+# the §9.7/9.8 timing group, and the §12/13 permessage-deflate matrix.
 go test -v -run TestAutobahn ./internal/conformance/autobahn/
 
-# Fast run - skips the heavy (8/16 MiB and 1000×-message timing) cases.
+# Fast run - skips the heavy (8/16 MiB and 1000x-message timing) cases.
 go test -short -run TestAutobahn ./internal/conformance/autobahn/
 ```
 
-It starts an in-process `httptest.Server` whose handler upgrades with
-`maws.Upgrader{OriginPatterns: ["*"], Compression: true}` and runs the reference streaming echo loop
-(`NextReader` → `NextWriter` via `io.Copy`, then `wtr.Close`) with
-`SetReadLimit(64<<20)` - i.e. exactly `examples/echo`. A raw RFC 6455 client
-(no use of `internal/frame` for sending, so it can emit malformed frames)
-connects per case and asserts the server's exact close behaviour from `CASES.md`:
-echo-OK + clean 1000, protocol error → 1002, invalid UTF-8 → 1007, with the
-three informational cases (7.1.6, 7.13.1, 7.13.2) and the 9.7/9.8 timing group
-always passing. The test prints a per-section pass/fail/info/skip table and
-fails if any non-informational case deviates.
+The harness starts an `httptest.Server` whose handler is exactly `examples/echo`
+(`maws.Upgrader{OriginPatterns: ["*"], Compression: true}`, streaming
+`NextReader` -> `NextWriter` echo, `SetReadLimit(64<<20)`). A raw client - which
+does not use `internal/frame` to send, so it can emit malformed frames - drives
+each case and asserts the server's exact close behaviour: echo-OK + clean 1000,
+protocol error -> 1002, invalid UTF-8 -> 1007. The test prints a per-section
+pass/fail/info/skip table and fails if any non-informational case deviates.
 
----
+## What's declined, and why
 
-## 2. Official Docker harness (`wstest`)
+The 36 declines are the §13.3.*/13.5.* cases that offer a reduced
+`server_max_window_bits`. The default engine is stdlib `compress/flate`, which
+cannot emit a reduced-window stream, so maws conformantly *declines* the offer
+and negotiates without it - a clean close, not a failure. Everything else in the
+§12/13 permessage-deflate matrix passes.
 
-Docker is **not** required for the gate above; this is for cross-checking with
-the upstream suite when Docker is available.
+The 15 informational cases never gate: **7.1.6, 7.13.1, 7.13.2**, plus the
+§9.7/§9.8 roundtrip-timing group (performance-only).
 
-### a. Start the echo server on :9001
+§13 offer negotiation is N/A to the client gate: the maws `Dialer` emits a single
+fixed offer, so there is no offer matrix to fuzz; its response handling is
+covered by `httphead.AcceptDeflateResponse` unit tests.
 
-```bash
-go run ./examples/echo      # listens on :9001 - the port the fuzzingclient expects
-```
+## Cross-checking with the official `wstest` (optional)
 
-`examples/echo/main.go` is the `:9001` echo server: it upgrades every request
-and streams each message back unchanged.
-
-### b. Run the fuzzingclient
-
-Run the container with `--network host` so it can reach the echo server on
-`127.0.0.1:9001` (the address in [`config/fuzzingclient.json`](config/fuzzingclient.json)):
+Docker is not required for the gate above. To cross-check against the upstream
+suite, run the `examples/echo` server on `:9001` and point the official
+container at it:
 
 ```bash
+go run ./examples/echo   # listens on :9001, the port the fuzzingclient expects
+
 docker run -it --rm --network host \
     -v "${PWD}/internal/conformance/autobahn/config:/config" \
     -v "${PWD}/internal/conformance/autobahn/reports:/reports" \
@@ -78,11 +70,7 @@ docker run -it --rm --network host \
     wstest -m fuzzingclient -s /config/fuzzingclient.json
 ```
 
-This runs cases `1.*`-`10.*` plus `12.*`/`13.*` (the permessage-deflate gate), per
-the config's `cases` list; §8 and §11 have no cases. It writes the
-HTML/JSON report to `internal/conformance/autobahn/reports/server/` (`/reports/server`
-inside the container, per the config's `outdir`). Open
-`reports/server/index.html` to inspect per-case results.
-
-`"options": {"failByDrop": false}` matches `CASES.md`: a server that fails a
-connection by sending its Close frame and then dropping TCP is conformant.
+It writes an HTML/JSON report to `reports/server/`; open
+`reports/server/index.html`. The config's `"failByDrop": false` matches the
+harness: a server that fails a connection by sending its Close frame and then
+dropping TCP is conformant.
