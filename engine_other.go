@@ -9,30 +9,28 @@ import (
 	"sync"
 )
 
-// errEngineShutdown reports that the engine is closing; it replaces the
-// underlying read error so handlers can distinguish shutdown from peer loss.
+// errEngineShutdown replaces the underlying read error during shutdown so
+// handlers can distinguish it from peer loss.
 var errEngineShutdown = errors.New("ws: engine shutting down")
 
-// Engine is the portable fallback implementation used on every platform other
-// than Linux. Instead of a shared epoll reactor it runs one goroutine per
-// connection, blocking in ReadMessage. It exposes the same public API as the
-// Linux engine so callers are source-compatible across platforms.
+// Engine is the portable fallback used on every platform other than Linux:
+// instead of a shared epoll reactor it runs one goroutine per connection,
+// blocking in ReadMessage. It exposes the same public API as the Linux engine.
 type Engine struct {
-	handler      Handler      // required per-message callback
-	openHandler  OpenHandler  // optional open callback (nil if unimplemented)
-	closeHandler CloseHandler // optional close callback (nil if unimplemented)
-	upgrader     Upgrader     // handshake configuration
-	readLimit    int64        // max message size applied to each connection
+	handler      Handler
+	openHandler  OpenHandler
+	closeHandler CloseHandler
+	upgrader     Upgrader
+	readLimit    int64
 
 	mu     sync.Mutex         // guards conns, count and closed
 	conns  map[*Conn]struct{} // set of live connections
-	count  int64              // number of live connections
-	closed bool               // true once Close has been called
-	wg     sync.WaitGroup     // tracks per-connection serve goroutines
+	count  int64
+	closed bool
+	wg     sync.WaitGroup // tracks per-connection serve goroutines
 }
 
-// NewEngine constructs an Engine. On this platform it only wires up the
-// handler interfaces and connection set; the per-connection goroutines are
+// NewEngine constructs an Engine. On this platform per-connection goroutines are
 // started lazily by Handler as connections are accepted.
 func NewEngine(h Handler, opts EngineOptions) (*Engine, error) {
 	e := &Engine{
@@ -59,8 +57,8 @@ func (e *Engine) Handler() http.Handler {
 			return
 		}
 		e.mu.Lock()
-		// Reject connections that race in after Close has begun so we do
-		// not leak a goroutine the WaitGroup would never see finish.
+		// Reject connections racing in after Close so the WaitGroup never awaits
+		// a goroutine it will not see finish.
 		if e.closed {
 			e.mu.Unlock()
 			_ = c.CloseNow()
@@ -74,9 +72,9 @@ func (e *Engine) Handler() http.Handler {
 	})
 }
 
-// serve runs the read loop for a single connection until it errors or the
-// engine shuts down, then invokes the close handler. It always cleans up the
-// connection registration and releases the WaitGroup on return.
+// serve runs the read loop for a single connection until it errors or the engine
+// shuts down, then invokes the close handler. It always deregisters the
+// connection and releases the WaitGroup on return.
 func (e *Engine) serve(c *Conn) {
 	defer e.wg.Done()
 	defer func() {
@@ -89,9 +87,8 @@ func (e *Engine) serve(c *Conn) {
 	c.SetReadLimit(e.readLimit)
 
 	var cause error
-	// Isolate the open/read/handle sequence so a handler panic becomes a
-	// teardown cause rather than crashing the process, while still allowing
-	// the close handler below to run.
+	// Isolate open/read/handle so a handler panic becomes a teardown cause
+	// rather than crashing the process, while the close handler below still runs.
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -101,14 +98,12 @@ func (e *Engine) serve(c *Conn) {
 		if e.openHandler != nil {
 			e.openHandler.HandleOpen(c)
 		}
-		// scratch is reused across messages; Handle borrows it only for
-		// the duration of the call (see Handler.Handle's ownership rule).
+		// scratch is reused across messages; Handle borrows it only for the call.
 		scratch := []byte{}
 		for {
 			mt, data, err := c.ReadMessage()
 			if err != nil {
-				// Map a read failure during shutdown to a stable cause so
-				// handlers see errEngineShutdown rather than the raw error.
+				// Map a shutdown read failure to a stable cause.
 				if e.shuttingDown() {
 					err = errEngineShutdown
 				}
@@ -124,7 +119,7 @@ func (e *Engine) serve(c *Conn) {
 	}()
 
 	if e.closeHandler != nil {
-		// A panic in the close handler must not escape serve.
+		// A close-handler panic must not escape serve.
 		func() {
 			defer func() { _ = recover() }()
 			e.closeHandler.HandleClose(c, cause)
@@ -146,8 +141,8 @@ func (e *Engine) Count() int {
 	return int(e.count)
 }
 
-// Close stops accepting new connections, force-closes every live connection,
-// and blocks until all serve goroutines have finished. It is idempotent.
+// Close stops accepting connections, force-closes every live connection, and
+// blocks until all serve goroutines finish. Idempotent.
 func (e *Engine) Close() error {
 	e.mu.Lock()
 	if e.closed {
@@ -155,9 +150,8 @@ func (e *Engine) Close() error {
 		return nil
 	}
 	e.closed = true
-	// Snapshot the connection set under the lock, then close outside it:
-	// CloseNow wakes serve goroutines whose deferred cleanup also takes
-	// e.mu, so holding it here would deadlock.
+	// Snapshot under the lock, close outside it: CloseNow wakes serve goroutines
+	// whose deferred cleanup also takes e.mu, so holding it here would deadlock.
 	conns := make([]*Conn, 0, len(e.conns))
 	for c := range e.conns {
 		conns = append(conns, c)

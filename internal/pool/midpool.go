@@ -6,8 +6,7 @@ import (
 )
 
 // The mid tier mirrors the big tier's bounded, mutex-protected free-list for
-// medium buffers, again to survive the inter-message GC that would drain a
-// sync.Pool, under its own per-class cap and total retained budget.
+// medium buffers, under its own per-class cap and total budget.
 const (
 	midMinBits = 17 // smallest mid class: 128 KiB
 	midMaxBits = 21 // largest mid class: 2 MiB

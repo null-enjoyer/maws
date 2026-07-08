@@ -17,17 +17,16 @@ func main() {
 
 	ctx := context.Background()
 
-	// Dial is the one-liner client: it connects, runs the opening handshake, and
-	// returns an established Conn. The middle return value is the server's
-	// *http.Response, ignored here.
+	// Dial is the one-liner client: connect, run the handshake, return a Conn. The
+	// middle return value is the server's *http.Response.
 	c, _, err := maws.Dial(ctx, "ws://localhost:9001")
 	if err != nil {
 		log.Fatalf("dial: %v", err)
 	}
 	defer c.CloseNow()
 
-	// WriteMessage/ReadMessage are the whole-message convenience API, in contrast
-	// to the streaming NextWriter/NextReader used by the echo server.
+	// WriteMessage/ReadMessage are the whole-message API, versus the streaming
+	// NextWriter/NextReader used by the echo server.
 	if err := c.WriteMessage(maws.Text, []byte("hello from maws.Dial")); err != nil {
 		log.Fatalf("write: %v", err)
 	}
@@ -37,8 +36,8 @@ func main() {
 	}
 	log.Printf("echo: %s", msg)
 
-	// Close sends a Close frame with a status code and reason (the polite
-	// shutdown), unlike CloseNow which simply drops the socket.
+	// Close sends a Close frame with a status code and reason; CloseNow just drops
+	// the socket.
 	_ = c.Close(maws.StatusNormalClosure, "bye")
 
 	// A Dialer exposes the knobs the Dial helper hides.
@@ -56,8 +55,7 @@ func main() {
 	}
 	defer c2.CloseNow()
 
-	// Subprotocol reports what the server actually selected, or "" if the server
-	// accepted none of the offered protocols.
+	// Subprotocol reports what the server selected, or "" if it accepted none.
 	log.Printf("negotiated subprotocol: %q", c2.Subprotocol())
 
 	if err := c2.WriteMessage(maws.Text, []byte("hello from Dialer")); err != nil {

@@ -67,9 +67,8 @@ var DefaultDialer = &Dialer{}
 // not a valid WebSocket handshake. Callers may test for it with errors.Is.
 var ErrBadHandshake = errors.New("ws: bad handshake")
 
-// mandatoryRequestHeaders is the set of canonicalized header names that the
-// handshake controls itself; entries supplied via Dialer.Header are skipped so
-// they cannot clobber the generated values.
+// mandatoryRequestHeaders are the canonicalized header names the handshake
+// controls itself; entries supplied via Dialer.Header are skipped.
 var mandatoryRequestHeaders = map[string]struct{}{
 	"Host":                     {},
 	"Upgrade":                  {},
@@ -96,8 +95,7 @@ func (d *Dialer) Dial(ctx context.Context, urlStr string) (*Conn, *http.Response
 		return nil, nil, err
 	}
 
-	// Apply HandshakeTimeout only as a fallback: a caller-supplied deadline
-	// always takes precedence over the dialer's timeout.
+	// A caller-supplied deadline takes precedence over HandshakeTimeout.
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline && d.HandshakeTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, d.HandshakeTimeout)
@@ -118,8 +116,6 @@ func (d *Dialer) Dial(ctx context.Context, urlStr string) (*Conn, *http.Response
 // No dialing or TLS setup is done; the caller owns the transport. This is useful
 // for custom transports, proxies, or pre-negotiated TLS connections.
 func (d *Dialer) DialConn(ctx context.Context, nc net.Conn, urlStr string) (*Conn, *http.Response, error) {
-	// Only the request URI and Host header are needed; addr/secure are unused
-	// because the transport is supplied by the caller.
 	_, _, hostHeader, requestURI, _, err := d.parseDialURL(urlStr)
 	if err != nil {
 		return nil, nil, err
@@ -133,11 +129,9 @@ func (d *Dialer) DialConn(ctx context.Context, nc net.Conn, urlStr string) (*Con
 	return d.handshakeOver(nc, requestURI, hostHeader, deadline, hasDeadline)
 }
 
-// parseDialURL splits a ws:// or wss:// URL into the pieces the dialer needs:
-// addr is the host:port to connect to, hostname is the bare host (also used as
-// the TLS server name), hostHeader is the value for the Host request header,
-// requestURI is the request-target (path plus optional query), and secure
-// reports whether TLS is required. An unsupported scheme is an error.
+// parseDialURL splits a ws:// or wss:// URL into the dial address, hostname (TLS
+// server name), Host header, request-target, and secure flag. An unsupported
+// scheme is an error.
 func (d *Dialer) parseDialURL(urlStr string) (addr, hostname, hostHeader, requestURI string, secure bool, err error) {
 	u, err := url.Parse(urlStr)
 	if err != nil {
@@ -158,8 +152,7 @@ func (d *Dialer) parseDialURL(urlStr string) (addr, hostname, hostHeader, reques
 		port = defaultPort
 	}
 	addr = net.JoinHostPort(hostname, port)
-	// Omit the port from the Host header when it is the scheme default, per
-	// HTTP convention; include it only for non-default ports.
+	// Omit the port from the Host header when it is the scheme default.
 	hostHeader = hostname
 	if port != defaultPort {
 		hostHeader = net.JoinHostPort(hostname, port)
@@ -174,13 +167,11 @@ func (d *Dialer) parseDialURL(urlStr string) (addr, hostname, hostHeader, reques
 	return addr, hostname, hostHeader, requestURI, secure, nil
 }
 
-// handshakeOver runs the opening handshake over an established transport: it
-// generates the Sec-WebSocket-Key, writes the upgrade request, reads and
-// validates the response, and on success returns the wrapped Conn. The transport
-// is closed on any failure. The bufio.Reader created here is handed to the Conn
-// so any bytes already buffered past the response headers are not lost.
+// handshakeOver runs the opening handshake over an established transport,
+// returning the wrapped Conn on success and closing the transport on any failure.
+// The bufio.Reader it creates is handed to the Conn so bytes already buffered
+// past the response headers are not lost.
 func (d *Dialer) handshakeOver(transport net.Conn, requestURI, hostHeader string, deadline time.Time, hasDeadline bool) (*Conn, *http.Response, error) {
-	// Bound the whole handshake by the deadline; cleared again on success.
 	if hasDeadline {
 		_ = transport.SetDeadline(deadline)
 	}
@@ -210,22 +201,19 @@ func (d *Dialer) handshakeOver(transport net.Conn, requestURI, hostHeader string
 	c, err := d.finishHandshake(transport, br, resp, key)
 	if err != nil {
 		_ = transport.Close()
-		// resp is returned so the caller can inspect the rejecting response.
 		return nil, resp, err
 	}
 
-	// Clear the handshake deadline; per-operation deadlines take over afterward.
+	// Clear the handshake deadline; per-operation deadlines take over.
 	if hasDeadline {
 		_ = transport.SetDeadline(time.Time{})
 	}
 	return c, resp, nil
 }
 
-// dialTransport opens the underlying TCP connection to addr (via NetDial when
-// set, otherwise net.Dialer) and, for secure connections, performs the TLS
-// handshake and returns the *tls.Conn. The TLS config is cloned so the caller's
-// config is never mutated, and ServerName defaults to hostname for SNI and
-// certificate verification.
+// dialTransport opens the TCP connection to addr (via NetDial when set) and, for
+// secure connections, performs the TLS handshake. The TLS config is cloned so the
+// caller's is never mutated, and ServerName defaults to hostname.
 func (d *Dialer) dialTransport(ctx context.Context, addr, hostname string, secure bool) (net.Conn, error) {
 	var (
 		nc  net.Conn
@@ -244,8 +232,7 @@ func (d *Dialer) dialTransport(ctx context.Context, addr, hostname string, secur
 		return nc, nil
 	}
 
-	// Clone the caller's config (or start fresh) so we can set ServerName
-	// without mutating shared state.
+	// Clone (or start fresh) so setting ServerName does not mutate shared state.
 	cfg := d.TLSConfig
 	if cfg == nil {
 		cfg = &tls.Config{}
@@ -263,10 +250,9 @@ func (d *Dialer) dialTransport(ctx context.Context, addr, hostname string, secur
 	return tlsConn, nil
 }
 
-// buildRequest serializes the HTTP/1.1 GET upgrade request as raw bytes: the
-// request line, the mandatory WebSocket headers (including the supplied key),
-// the optional subprotocol and permessage-deflate offers, and finally any
-// caller-provided headers that are not handshake-reserved.
+// buildRequest serializes the HTTP/1.1 GET upgrade request: request line,
+// mandatory WebSocket headers (with key), optional subprotocol and deflate
+// offers, and any non-reserved caller headers.
 func (d *Dialer) buildRequest(requestURI, hostHeader, key string) []byte {
 	var b strings.Builder
 	b.WriteString("GET ")
@@ -288,8 +274,6 @@ func (d *Dialer) buildRequest(requestURI, hostHeader, key string) []byte {
 		b.WriteString("\r\n")
 	}
 	for k, vs := range d.Header {
-		// Skip handshake-reserved headers so user values cannot override the
-		// generated Host/Upgrade/Sec-WebSocket-* fields above.
 		if _, mandatory := mandatoryRequestHeaders[http.CanonicalHeaderKey(k)]; mandatory {
 			continue
 		}
@@ -304,11 +288,10 @@ func (d *Dialer) buildRequest(requestURI, hostHeader, key string) []byte {
 	return []byte(b.String())
 }
 
-// finishHandshake validates the server's upgrade response against RFC 6455:
-// it requires a 101 status, the Connection/Upgrade tokens, and a matching
-// Sec-WebSocket-Accept derived from key. It then resolves the negotiated
-// subprotocol and permessage-deflate state and, on success, constructs the
-// client Conn. Any validation failure returns an error wrapping ErrBadHandshake.
+// finishHandshake validates the server's upgrade response (101 status,
+// Connection/Upgrade tokens, matching Sec-WebSocket-Accept), resolves the
+// negotiated subprotocol and deflate state, and constructs the client Conn. Any
+// validation failure returns an error wrapping ErrBadHandshake.
 func (d *Dialer) finishHandshake(transport net.Conn, br *bufio.Reader, resp *http.Response, key string) (*Conn, error) {
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		return nil, fmt.Errorf("%w: unexpected HTTP status %s", ErrBadHandshake, resp.Status)
@@ -319,8 +302,6 @@ func (d *Dialer) finishHandshake(transport net.Conn, br *bufio.Reader, resp *htt
 	if !httphead.TokenListContains(resp.Header["Upgrade"], "websocket") {
 		return nil, fmt.Errorf("%w: 'Upgrade' header missing 'websocket' token", ErrBadHandshake)
 	}
-	// Confirm the server proved it understood the handshake by echoing the
-	// expected accept key computed from our Sec-WebSocket-Key.
 	if resp.Header.Get("Sec-WebSocket-Accept") != httphead.ComputeAcceptKey(key) {
 		return nil, fmt.Errorf("%w: Sec-WebSocket-Accept mismatch", ErrBadHandshake)
 	}
@@ -339,7 +320,6 @@ func (d *Dialer) finishHandshake(transport net.Conn, br *bufio.Reader, resp *htt
 
 	var compression bool
 	if extHeaders := resp.Header.Values("Sec-WebSocket-Extensions"); len(extHeaders) > 0 {
-		// Reject extensions we never offered, then validate the deflate params.
 		if !d.Compression {
 			return nil, fmt.Errorf("%w: server returned unsolicited Sec-WebSocket-Extensions", ErrBadHandshake)
 		}
@@ -349,7 +329,6 @@ func (d *Dialer) finishHandshake(transport net.Conn, br *bufio.Reader, resp *htt
 		compression = true
 	}
 
-	// isServer=false: this is a client connection, so outbound frames are masked.
 	return newConn(transport, br, false, connOpts{
 		subprotocol:     subprotocol,
 		writeBufferSize: d.WriteBufferSize,
@@ -359,8 +338,7 @@ func (d *Dialer) finishHandshake(transport net.Conn, br *bufio.Reader, resp *htt
 	}), nil
 }
 
-// maxMessageSize returns the configured MaxMessageSize, or defaultMaxMessageSize
-// when it is unset (<= 0).
+// maxMessageSize returns MaxMessageSize, or defaultMaxMessageSize when unset.
 func (d *Dialer) maxMessageSize() int64 {
 	if d.MaxMessageSize > 0 {
 		return d.MaxMessageSize
