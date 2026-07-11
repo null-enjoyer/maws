@@ -13,6 +13,26 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  lint:
+    name: golangci-lint (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ['.', 'bench', 'compress/klauspost']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache: false
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          # keep in sync with the pin in Makefile (GOLANGCI_VERSION)
+          version: v2.12.2
+          # each module finds the shared .golangci.yml via upward search
+          working-directory: ${{ matrix.module }}
+
   test:
     name: build · vet · test · race · autobahn
     runs-on: ubuntu-latest
