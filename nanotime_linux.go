@@ -2,8 +2,7 @@
 
 package maws
 
-// Blank import required by //go:linkname below
-import _ "unsafe"
+import _ "unsafe" // blank import required by the //go:linkname below
 
 // nanotime returns the runtime's monotonic clock in nanoseconds. It is cheaper
 // than time.Now (no wall-clock read or time.Time alloc) and jump-immune, used by

@@ -45,7 +45,7 @@ func deflate(src []byte) []byte {
 // decompressing; the resulting ErrUnexpectedEOF is expected and treated as success
 func inflate(comp []byte) ([]byte, error) {
 	r := flate.NewReader(io.MultiReader(bytes.NewReader(comp), bytes.NewReader([]byte{0x00, 0x00, 0xff, 0xff})))
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	out, err := io.ReadAll(r)
 	if err == io.ErrUnexpectedEOF {
 		err = nil
@@ -145,13 +145,11 @@ func section12() []acase {
 		{opBinary, func(n int) []byte { return tile(mustHex("00fe23faf0"), n) }},
 		{opText, func(n int) []byte { return tile([]byte(`{"key":"value","num":1234567890},`), n) }},
 	}
-	var cs []acase
+	cs := make([]acase, 0, len(pmdModes)*len(pmdSizes)*len(payloads))
 	for pi, pl := range payloads {
-		pl := pl
 		vi := 0
 		for _, sz := range pmdSizes {
 			for _, m := range pmdModes {
-				sz, m := sz, m
 				vi++
 				cs = append(cs, acase{
 					id:        fmt.Sprintf("12.%d.%d", pi+1, vi),
@@ -175,11 +173,10 @@ func section13() []acase {
 	pmdText := func(n int) []byte { return tile([]byte("The quick brown fox jumps over 0123456789. "), n) }
 
 	okFamily := func(sub int, offer func(vi int) string) []acase {
-		var cs []acase
+		cs := make([]acase, 0, len(pmdModes)*len(pmdSizes))
 		vi := 0
 		for _, sz := range pmdSizes {
 			for _, m := range pmdModes {
-				sz, m := sz, m
 				vi++
 				vix := vi
 				cs = append(cs, acase{
@@ -200,11 +197,10 @@ func section13() []acase {
 	// declinedFamily builds cases whose offer the server must decline: it cannot
 	// honor a reduced server_max_window_bits, so the 101 must omit permessage-deflate entirely
 	declinedFamily := func(sub int, offer func(vi int) string) []acase {
-		var cs []acase
+		cs := make([]acase, 0, len(pmdModes)*len(pmdSizes))
 		vi := 0
 		for _, sz := range pmdSizes {
 			for _, m := range pmdModes {
-				sz, m := sz, m
 				vi++
 				vix := vi
 				cs = append(cs, acase{

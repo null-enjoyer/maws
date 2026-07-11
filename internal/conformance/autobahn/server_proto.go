@@ -41,7 +41,7 @@ func protoEchoHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	defer c.CloseNow()
+	defer func() { _ = c.CloseNow() }()
 	nc := c.NetConn()
 
 	deflate := protoNegotiatedCompression(r)

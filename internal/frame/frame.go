@@ -8,8 +8,10 @@ import (
 	"unicode/utf8"
 )
 
+// Opcode is a WebSocket frame opcode (RFC 6455 section 5.2)
 type Opcode byte
 
+// Frame opcodes defined by RFC 6455
 const (
 	OpContinuation Opcode = 0x0
 	OpText         Opcode = 0x1
@@ -19,12 +21,14 @@ const (
 	OpPong         Opcode = 0xA
 )
 
+// Frame header size bounds and the control-frame payload limit
 const (
 	MinHeaderSize     = 2
 	MaxHeaderSize     = 14
 	MaxControlPayload = 125
 )
 
+// RSV bit masks for byte 0 of a frame header
 const (
 	RSV1Bit byte = 0x40
 	RSV2Bit byte = 0x20
@@ -40,8 +44,10 @@ const (
 	len64Marker byte = 127
 )
 
+// CloseNoStatusReceived is the RFC 6455 code reported for an empty close payload
 const CloseNoStatusReceived = 1005
 
+// Errors returned by header decoding, encoding, and close-frame parsing
 var (
 	ErrShortHeader        = errors.New("frame: buffer shorter than frame header")
 	ErrShortBuffer        = errors.New("frame: buffer too small for frame header")
@@ -56,6 +62,7 @@ var (
 	ErrCloseReasonUTF8    = errors.New("frame: close reason is not valid UTF-8")
 )
 
+// Header holds the decoded fields of a WebSocket frame header
 type Header struct {
 	FIN     bool
 	RSV1    bool
@@ -67,10 +74,13 @@ type Header struct {
 	Length  int64
 }
 
+// IsControl reports whether o is a control opcode (close, ping, pong)
 func (o Opcode) IsControl() bool { return o&0x8 != 0 }
 
+// IsData reports whether o is a data opcode (continuation, text, binary)
 func (o Opcode) IsData() bool { return o <= OpBinary }
 
+// IsReserved reports whether o is not one of the opcodes defined by RFC 6455
 func (o Opcode) IsReserved() bool {
 	switch o {
 	case OpContinuation, OpText, OpBinary, OpClose, OpPing, OpPong:
@@ -79,6 +89,7 @@ func (o Opcode) IsReserved() bool {
 	return true
 }
 
+// RSV returns the RSV1..RSV3 bits of h packed into a byte
 func (h Header) RSV() byte {
 	var b byte
 	if h.RSV1 {
@@ -93,6 +104,7 @@ func (h Header) RSV() byte {
 	return b
 }
 
+// ValidateRSV returns ErrUnexpectedRSV if h sets any RSV bit outside allowed
 func ValidateRSV(h Header, allowed byte) error {
 	if h.RSV()&^allowed != 0 {
 		return ErrUnexpectedRSV
@@ -100,6 +112,7 @@ func ValidateRSV(h Header, allowed byte) error {
 	return nil
 }
 
+// HeaderSize returns the full header length in bytes given the first two bytes
 func HeaderSize(b0, b1 byte) int {
 	_ = b0 // only byte 1 determines size; b0 accepted for a symmetric call site
 	n := MinHeaderSize
@@ -115,6 +128,7 @@ func HeaderSize(b0, b1 byte) int {
 	return n
 }
 
+// DecodeHeader parses a frame header from buf and returns it with its byte length
 func DecodeHeader(buf []byte) (Header, int, error) {
 	if len(buf) < MinHeaderSize {
 		return Header{}, 0, ErrShortHeader
@@ -182,6 +196,7 @@ func DecodeHeader(buf []byte) (Header, int, error) {
 	return h, n, nil
 }
 
+// EncodeHeader writes h into buf and returns the number of bytes written
 func EncodeHeader(buf []byte, h Header) (int, error) {
 	if h.Opcode.IsReserved() {
 		return 0, ErrReservedOpcode
@@ -247,12 +262,14 @@ func EncodeHeader(buf []byte, h Header) (int, error) {
 	return n, nil
 }
 
+// IsValidReceivedCloseCode reports whether code is a valid received close code
 func IsValidReceivedCloseCode(code int) bool {
 	return (code >= 1000 && code <= 1003) ||
 		(code >= 1007 && code <= 1013) ||
 		(code >= 3000 && code <= 4999)
 }
 
+// ParseClose splits a close-frame payload into its status code and UTF-8 reason
 func ParseClose(p []byte) (code int, reason []byte, err error) {
 	switch len(p) {
 	case 0:

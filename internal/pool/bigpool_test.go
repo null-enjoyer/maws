@@ -40,7 +40,7 @@ func TestGetBigCapacityIsClass(t *testing.T) {
 
 func TestPutGetReuse(t *testing.T) {
 	resetBigPool()
-	b := make([]byte, MinBig, MinBig)
+	b := make([]byte, MinBig)
 	b[0] = 0xAB
 	p := &b
 	PutBig(p)
@@ -62,7 +62,7 @@ func TestPutGetReuse(t *testing.T) {
 func TestPutBigDropsNonClass(t *testing.T) {
 	resetBigPool()
 	for _, capN := range []int{MinBig - 1, MinBig + 1, 3 << 20, MaxBig + 1, MaxBig << 1} {
-		b := make([]byte, capN, capN)
+		b := make([]byte, capN)
 		PutBig(&b)
 	}
 	if bigRetained != 0 {
@@ -74,7 +74,7 @@ func TestPutBigDropsNonClass(t *testing.T) {
 func TestPerClassCap(t *testing.T) {
 	resetBigPool()
 	for i := 0; i < bigPerClass+3; i++ {
-		b := make([]byte, MinBig, MinBig)
+		b := make([]byte, MinBig)
 		PutBig(&b)
 	}
 	if want := int64(bigPerClass) * int64(MinBig); bigRetained != want {
@@ -87,7 +87,7 @@ func TestBudgetCap(t *testing.T) {
 	for bits := bigMaxBits; bits >= bigMinBits; bits-- {
 		size := 1 << bits
 		for i := 0; i < bigPerClass; i++ {
-			b := make([]byte, size, size)
+			b := make([]byte, size)
 			PutBig(&b)
 			if bigRetained > bigBudget {
 				t.Fatalf("retained %d exceeded budget %d (class 1<<%d)", bigRetained, bigBudget, bits)

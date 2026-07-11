@@ -197,9 +197,9 @@ func TestDecompressBombRejected(t *testing.T) {
 	}
 	t.Logf("bomb: %d bytes -> %d compressed (%.0fx)", bombSize, len(comp), float64(bombSize)/float64(len(comp)))
 
-	const cap = 1 << 20
+	const maxSize = 1 << 20
 	dst := make([]byte, 0, 4096)
-	got, err := Decompress(dst, comp, cap)
+	got, err := Decompress(dst, comp, maxSize)
 	if err != ErrTooLarge {
 		t.Fatalf("Decompress(bomb) err = %v, want ErrTooLarge", err)
 	}
@@ -230,13 +230,13 @@ func TestDecompressCapMemoryBounded(t *testing.T) {
 	bomb := make([]byte, bombSize)
 	comp, _ := Compress(nil, bomb, flate.BestCompression)
 
-	const cap = 64 << 10
-	got, err := Decompress(nil, comp, cap)
+	const maxSize = 64 << 10
+	got, err := Decompress(nil, comp, maxSize)
 	if err != ErrTooLarge {
 		t.Fatalf("err = %v, want ErrTooLarge", err)
 	}
-	if c := cap2(got); c > cap+1 {
-		t.Fatalf("buffer cap %d exceeded maxSize+1 (%d) during bomb inflate", c, cap+1)
+	if c := cap2(got); c > maxSize+1 {
+		t.Fatalf("buffer cap %d exceeded maxSize+1 (%d) during bomb inflate", c, maxSize+1)
 	}
 }
 
@@ -534,10 +534,10 @@ func FuzzDecompressNoPanicWithinCap(f *testing.F) {
 	f.Add([]byte{0x00})
 	f.Add([]byte{0xde, 0xad})
 	f.Fuzz(func(t *testing.T, src []byte) {
-		const cap = 1 << 16
-		got, err := Decompress(nil, src, cap)
-		if err == nil && len(got) > cap {
-			t.Fatalf("output %d exceeded cap %d with nil error", len(got), cap)
+		const maxSize = 1 << 16
+		got, err := Decompress(nil, src, maxSize)
+		if err == nil && len(got) > maxSize {
+			t.Fatalf("output %d exceeded cap %d with nil error", len(got), maxSize)
 		}
 	})
 }

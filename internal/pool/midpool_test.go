@@ -40,7 +40,7 @@ func TestGetMidCapacityIsClass(t *testing.T) {
 
 func TestPutGetMidReuse(t *testing.T) {
 	resetMidPool()
-	b := make([]byte, MinMid, MinMid)
+	b := make([]byte, MinMid)
 	b[0] = 0xAB
 	p := &b
 	PutMid(p)
@@ -62,7 +62,7 @@ func TestPutGetMidReuse(t *testing.T) {
 func TestPutMidDropsNonClass(t *testing.T) {
 	resetMidPool()
 	for _, capN := range []int{MinMid - 1, MinMid + 1, 192 << 10, MaxMid + 1, MaxMid << 1} {
-		b := make([]byte, capN, capN)
+		b := make([]byte, capN)
 		PutMid(&b)
 	}
 	if midRetained != 0 {
@@ -74,7 +74,7 @@ func TestPutMidDropsNonClass(t *testing.T) {
 func TestMidPerClassCap(t *testing.T) {
 	resetMidPool()
 	for i := 0; i < midPerClass+3; i++ {
-		b := make([]byte, MinMid, MinMid)
+		b := make([]byte, MinMid)
 		PutMid(&b)
 	}
 	if want := int64(midPerClass) * int64(MinMid); midRetained != want {
@@ -85,7 +85,7 @@ func TestMidPerClassCap(t *testing.T) {
 func TestMidBudgetIndependentOfN(t *testing.T) {
 	resetMidPool()
 	for i := 0; i < 100000; i++ {
-		b := make([]byte, MinMid, MinMid)
+		b := make([]byte, MinMid)
 		PutMid(&b)
 		if midRetained > midBudget {
 			t.Fatalf("retained %d exceeded budget %d after single-class Put %d", midRetained, midBudget, i)
@@ -98,7 +98,7 @@ func TestMidBudgetIndependentOfN(t *testing.T) {
 	for round := 0; round < 1000; round++ {
 		for bits := midMaxBits; bits >= midMinBits; bits-- {
 			size := 1 << bits
-			b := make([]byte, size, size)
+			b := make([]byte, size)
 			PutMid(&b)
 			if midRetained > midBudget {
 				t.Fatalf("retained %d exceeded budget %d (class 1<<%d, round %d)", midRetained, midBudget, bits, round)

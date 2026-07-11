@@ -220,9 +220,7 @@ func TestDeflateActiveThenIdleProbe(t *testing.T) {
 		t.Errorf("N=4000 retained pooled scratch %d exceeds fixed budget %d", rLarge, fixedBudget)
 	}
 	const retainedFlatSlack = pool.MinMid
-	if growth := rLarge - rSmall; growth < 0 {
-		growth = -growth
-	} else if growth > retainedFlatSlack {
+	if growth := rLarge - rSmall; growth > retainedFlatSlack {
 		t.Errorf("retained pooled scratch grew %d bytes from N=1000 to N=4000 (>%d): not flat in N - per-conn peak pinning?", growth, retainedFlatSlack)
 	}
 

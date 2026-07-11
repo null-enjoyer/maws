@@ -9,7 +9,10 @@ import (
 const (
 	minBits = 6
 	maxBits = 20
+)
 
+// MinSize and MaxSize bound the buffer size classes pool serves
+const (
 	MinSize = 1 << minBits
 	MaxSize = 1 << maxBits
 )

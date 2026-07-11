@@ -23,7 +23,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("dial: %v", err)
 	}
-	defer c.CloseNow()
+	defer func() { _ = c.CloseNow() }()
 
 	// WriteMessage/ReadMessage are the whole-message API, versus the streaming
 	// NextWriter/NextReader used by the echo server
@@ -53,7 +53,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("dial (Dialer): %v", err)
 	}
-	defer c2.CloseNow()
+	defer func() { _ = c2.CloseNow() }()
 
 	// Subprotocol reports what the server selected, or "" if it accepted none
 	log.Printf("negotiated subprotocol: %q", c2.Subprotocol())

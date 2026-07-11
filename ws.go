@@ -9,6 +9,7 @@ import (
 // message, mapping to the RFC 6455 data-frame opcodes
 type MessageType uint8
 
+// Text and Binary are the RFC 6455 data-message types
 const (
 	Text   MessageType = 1 // UTF-8 text message (opcode 0x1)
 	Binary MessageType = 2 // binary message (opcode 0x2)
@@ -17,6 +18,7 @@ const (
 // StatusCode is a WebSocket close status code as defined in RFC 6455 §7.4
 type StatusCode int
 
+// StatusNormalClosure and the codes below are the RFC 6455 §7.4.1 close codes
 const (
 	StatusNormalClosure   StatusCode = 1000 // normal closure; purpose fulfilled
 	StatusGoingAway       StatusCode = 1001 // endpoint is going away (e.g. server shutdown)

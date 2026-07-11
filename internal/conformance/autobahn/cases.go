@@ -37,7 +37,7 @@ var vss = mustHex("cebae1bdb9cf83cebcceb5")
 // allCases returns the full catalog in section order (8 and 11 are empty; 12/13
 // are the permessage-deflate families in pmd.go)
 func allCases() []acase {
-	var cs []acase
+	cs := make([]acase, 0, 517)
 	cs = append(cs, section1()...)
 	cs = append(cs, section2()...)
 	cs = append(cs, section3()...)
@@ -58,7 +58,6 @@ func section1() []acase {
 	sizes := []int{0, 125, 126, 127, 128, 65535, 65536}
 	var cs []acase
 	for i, n := range sizes {
-		n := n
 		cs = append(cs, acase{id: fmt.Sprintf("1.1.%d", i+1), run: func(c *client) error {
 			p := repeat('*', n)
 			return expectEcho(c, 0, opText, p, dataFrame(opText, p))
@@ -69,7 +68,6 @@ func section1() []acase {
 		return expectEcho(c, 997, opText, p, dataFrame(opText, p))
 	}})
 	for i, n := range sizes {
-		n := n
 		cs = append(cs, acase{id: fmt.Sprintf("1.2.%d", i+1), run: func(c *client) error {
 			p := repeat(0xFE, n)
 			return expectEcho(c, 0, opBinary, p, dataFrame(opBinary, p))
@@ -326,14 +324,14 @@ func section5() []acase {
 			return expectFail(c, 0, []int{1002}, false,
 				frag(opText, f1), dataFrame(opText, f2))
 		}},
-		{id: "5.19", run: func(c *client) error { return section519(c, false) }},
-		{id: "5.20", run: func(c *client) error { return section519(c, true) }},
+		{id: "5.19", run: func(c *client) error { return section519(c) }},
+		{id: "5.20", run: func(c *client) error { return section519(c) }},
 	}
 }
 
 // section519 drives cases 5.19/5.20: a five-part fragmented text message with two
 // interleaved pings, expecting both pongs and the joined echo back
-func section519(c *client, sync bool) error {
+func section519(c *client) error {
 	c.setDeadline(caseDeadline)
 	p1 := []byte("pong1")
 	p2 := []byte("pong2")
@@ -682,7 +680,6 @@ func section7() []acase {
 
 	validCodes := []int{1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 3000, 3999, 4000, 4999}
 	for i, code := range validCodes {
-		code := code
 		cs = append(cs, acase{id: fmt.Sprintf("7.7.%d", i+1), run: func(c *client) error {
 			return expectCleanClose(c, []int{code, 1000}, closeFrame(code, nil))
 		}})
@@ -690,7 +687,6 @@ func section7() []acase {
 
 	invalidCodes := []int{0, 999, 1004, 1005, 1006, 1016, 1100, 2000, 2999}
 	for i, code := range invalidCodes {
-		code := code
 		cs = append(cs, acase{id: fmt.Sprintf("7.9.%d", i+1), run: func(c *client) error {
 			return expectFail(c, 0, []int{1002}, false, closeFrame(code, nil))
 		}})
@@ -723,14 +719,12 @@ func section9() []acase {
 		{4 << 20, false}, {8 << 20, true}, {16 << 20, true},
 	}
 	for i, s := range ladder {
-		s := s
 		cs = append(cs, acase{id: fmt.Sprintf("9.1.%d", i+1), heavy: s.heavy, run: func(c *client) error {
 			p := tile(textPat, s.n)
 			return expectEcho(c, 0, opText, p, dataFrame(opText, p))
 		}})
 	}
 	for i, s := range ladder {
-		s := s
 		cs = append(cs, acase{id: fmt.Sprintf("9.2.%d", i+1), heavy: s.heavy, run: func(c *client) error {
 			p := tile(binPat, s.n)
 			return expectEcho(c, 0, opBinary, p, dataFrame(opBinary, p))
@@ -739,14 +733,12 @@ func section9() []acase {
 
 	fragSizes := []int{64, 256, 1 << 10, 4 << 10, 16 << 10, 64 << 10, 256 << 10, 1 << 20, 4 << 20}
 	for i, fs := range fragSizes {
-		fs := fs
 		cs = append(cs, acase{id: fmt.Sprintf("9.3.%d", i+1), run: func(c *client) error {
 			p := repeat('*', 4<<20)
 			return expectEcho(c, 0, opText, p, fragmentFrames(opText, p, fs)...)
 		}})
 	}
 	for i, fs := range fragSizes {
-		fs := fs
 		cs = append(cs, acase{id: fmt.Sprintf("9.4.%d", i+1), run: func(c *client) error {
 			p := repeat(0xFE, 4<<20)
 			return expectEcho(c, 0, opBinary, p, fragmentFrames(opBinary, p, fs)...)
@@ -755,14 +747,12 @@ func section9() []acase {
 
 	chopSizes := []int{64, 128, 256, 512, 1024, 2048}
 	for i, ch := range chopSizes {
-		ch := ch
 		cs = append(cs, acase{id: fmt.Sprintf("9.5.%d", i+1), run: func(c *client) error {
 			p := repeat('*', 1<<20)
 			return expectEcho(c, ch, opText, p, dataFrame(opText, p))
 		}})
 	}
 	for i, ch := range chopSizes {
-		ch := ch
 		cs = append(cs, acase{id: fmt.Sprintf("9.6.%d", i+1), run: func(c *client) error {
 			p := repeat(0xFE, 1<<20)
 			return expectEcho(c, ch, opBinary, p, dataFrame(opBinary, p))
@@ -773,7 +763,6 @@ func section9() []acase {
 		{0, 1000}, {16, 1000}, {64, 1000}, {256, 1000}, {1024, 1000}, {4096, 1000},
 	}
 	for i, r := range rt {
-		r := r
 		cs = append(cs, acase{id: fmt.Sprintf("9.7.%d", i+1), info: true, heavy: true, run: func(c *client) error {
 			return roundtrip(c, opText, '*', r.length, r.count)
 		}})

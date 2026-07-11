@@ -80,7 +80,7 @@ func NewEngine(h Handler, opts EngineOptions) (*Engine, error) {
 	if wq <= 0 {
 		// Floor the cap, but never below the largest single message we may queue
 		wq = defaultWriteQueueLimitFloor
-		if lim := opts.Upgrader.maxMessageSize(); lim > int64(wq) {
+		if lim := opts.maxMessageSize(); lim > int64(wq) {
 			wq = int(lim)
 		}
 	}
@@ -94,7 +94,7 @@ func NewEngine(h Handler, opts EngineOptions) (*Engine, error) {
 	e := &Engine{
 		handler:    h,
 		upgrader:   opts.Upgrader,
-		readLimit:  opts.Upgrader.maxMessageSize(),
+		readLimit:  opts.maxMessageSize(),
 		wqLimit:    wq,
 		spinBudget: spin,
 		nShards:    n,
