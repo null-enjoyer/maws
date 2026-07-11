@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     name: build · vet · test · race · autobahn
@@ -18,6 +22,8 @@ jobs:
         with:
           go-version: '1.25'
           check-latest: true
+          # root module has no go.sum, nothing to cache
+          cache: false
 
       - name: gofmt (must be clean)
         run: |
@@ -36,12 +42,9 @@ jobs:
         run: go test ./...
 
       - name: test -race
-        # Drives all three runtimes (blocking Conn, push parser, epoll Engine)
-        # through the full 517-case Autobahn catalog over churning TCP conns.
         run: go test -race ./...
 
       - name: dependency-free check
-        # The library module must stay stdlib + internal only (no require lines).
         run: |
           if grep -qE '^\s*require' go.mod; then
             echo "go.mod gained a dependency - the library must stay dependency-free:"; cat go.mod; exit 1
@@ -59,28 +62,30 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25'
+          cache: false
       - name: build for ${{ matrix.goos }}/${{ matrix.goarch }}
-        # The epoll Engine is linux-only; non-linux uses the goroutine-per-conn
-        # fallback (engine_other.go). Both must compile.
+        # non-linux compiles the goroutine-per-conn fallback (engine_other.go)
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
         run: go build ./...
 
-  bench-build:
-    name: benchmark module builds
+  bench:
+    name: benchmark module (build + unit tests)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25'
+          cache-dependency-path: bench/go.sum
       - name: build comparative benchmarks
-        # The bench module (vs gorilla/coder/gws) is a separate module so its
-        # competitor deps never enter the library go.mod. Build only - perf
-        # numbers are not gated in CI (too noisy on shared runners).
         working-directory: bench
         run: go build ./... && go vet ./...
+      - name: bench harness unit tests
+        # unit tests only - perf numbers are too noisy on shared runners to gate
+        working-directory: bench
+        run: go test ./...
 
   klauspost-submodule:
     name: optional klauspost engine submodule
@@ -90,10 +95,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25'
+          cache-dependency-path: compress/klauspost/go.sum
       - name: build & test compress/klauspost
-        # The optional klauspost deflate engine is a SEPARATE nested module
-        # (github.com/null-enjoyer/maws/compress/klauspost) so the
-        # github.com/klauspost/compress dependency stays out of the root module.
-        # It replaces maws => ../.., so it builds against the working tree.
+        # separate module with a replace maws => ../.., builds against the working tree
         working-directory: compress/klauspost
         run: go build ./... && go vet ./... && go test ./...
