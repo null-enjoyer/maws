@@ -34,7 +34,7 @@ func echo(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	defer c.CloseNow()
+	defer func() { _ = c.CloseNow() }()
 
 	for {
 		// NextReader yields decompressed plaintext when the inbound message was compressed

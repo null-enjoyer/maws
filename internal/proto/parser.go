@@ -79,6 +79,7 @@ type Parser struct {
 	ctlLen int
 }
 
+// NewParser returns a push-mode Parser configured by cfg
 func NewParser(cfg Config) *Parser { return &Parser{cfg: cfg} }
 
 // InMessage reports whether the parser is partway through a (possibly

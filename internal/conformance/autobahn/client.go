@@ -138,8 +138,6 @@ type client struct {
 	acceptedExt string // raw Sec-WebSocket-Extensions value the peer returned
 }
 
-func dial(addr string) (*client, error) { return dialExt(addr, "") }
-
 // dialExt opens a TCP connection and performs the WebSocket opening handshake,
 // optionally sending extOffer as the Sec-WebSocket-Extensions offer
 func dialExt(addr, extOffer string) (*client, error) {
@@ -149,7 +147,7 @@ func dialExt(addr, extOffer string) (*client, error) {
 	}
 	c := &client{conn: nc, br: bufio.NewReaderSize(nc, 1<<16), maskSends: true}
 	if err := c.handshake(addr, extOffer); err != nil {
-		nc.Close()
+		_ = nc.Close()
 		return nil, err
 	}
 	return c, nil
@@ -183,6 +181,7 @@ func (c *client) handshake(host, extOffer string) error {
 	if err != nil {
 		return fmt.Errorf("read handshake response: %w", err)
 	}
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		return fmt.Errorf("handshake status = %d, want 101", resp.StatusCode)
 	}
@@ -200,12 +199,16 @@ func (c *client) handshake(host, extOffer string) error {
 
 func computeAccept(key string) string {
 	h := sha1.New()
-	io.WriteString(h, key+rsvAcceptGUID)
+	_, _ = io.WriteString(h, key+rsvAcceptGUID)
 	return base64.StdEncoding.EncodeToString(h.Sum(nil))
 }
 
 func (c *client) Close() error { return c.conn.Close() }
 
+// setDeadline sets the read/write deadline d from now. Every caller passes
+// caseDeadline today; d stays a parameter so a case can pin a shorter window.
+//
+//nolint:unparam // d is intentionally a knob even though every caller uses caseDeadline
 func (c *client) setDeadline(d time.Duration) {
 	_ = c.conn.SetDeadline(time.Now().Add(d))
 }

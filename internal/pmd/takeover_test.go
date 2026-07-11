@@ -210,8 +210,8 @@ func TestTakeoverBombStillCapped(t *testing.T) {
 		t.Fatalf("bomb body %d too large for a meaningful test", len(body))
 	}
 	r := NewTakeoverReader()
-	const cap = 1 << 20
-	got, err := r.Decompress(nil, body, cap)
+	const maxSize = 1 << 20
+	got, err := r.Decompress(nil, body, maxSize)
 	if err != ErrTooLarge {
 		t.Fatalf("err = %v, want ErrTooLarge", err)
 	}

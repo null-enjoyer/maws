@@ -5,23 +5,29 @@ package proto
 
 import "github.com/null-enjoyer/maws/internal/pmd"
 
+// MessageType is the kind of a completed data message (text or binary)
 type MessageType uint8
 
+// Data message types
 const (
 	Text   MessageType = 1
 	Binary MessageType = 2
 )
 
+// Opcode is a WebSocket control-frame opcode
 type Opcode byte
 
+// Control-frame opcodes
 const (
 	Close Opcode = 0x8
 	Ping  Opcode = 0x9
 	Pong  Opcode = 0xA
 )
 
+// Status is a WebSocket close status code
 type Status int
 
+// Close status codes; 1005 is a synthetic local code that never appears on the wire
 const (
 	StatusNormalClosure    Status = 1000
 	StatusProtocolError    Status = 1002
@@ -32,6 +38,7 @@ const (
 
 const defaultMaxMessageSize = 32 << 20
 
+// Config configures a Parser
 type Config struct {
 	IsServer     bool
 	Deflate      bool
@@ -39,11 +46,13 @@ type Config struct {
 	FlateFactory pmd.FlateFactory
 }
 
+// Sink receives completed messages and control frames from a Parser
 type Sink interface {
 	Message(typ MessageType, data []byte) error
 	Control(op Opcode, data []byte) error
 }
 
+// ProtocolError is a fatal protocol violation carrying the close status to report
 type ProtocolError struct {
 	Status Status
 	Reason string
@@ -51,6 +60,7 @@ type ProtocolError struct {
 
 func (e *ProtocolError) Error() string { return "proto: protocol error: " + e.Reason }
 
+// CloseError reports a close frame received from the peer
 type CloseError struct {
 	Code   Status
 	Reason string

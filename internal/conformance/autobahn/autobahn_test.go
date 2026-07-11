@@ -31,7 +31,6 @@ func runAutobahnCatalog(t *testing.T, addr, title string) {
 	var failures []string
 
 	for _, cs := range cases {
-		cs := cs
 		sec := sectionOf(cs.id)
 		tl := get(sec)
 		tl.total++

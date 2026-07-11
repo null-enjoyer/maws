@@ -30,7 +30,6 @@ func snapshotEngineConns(t *testing.T, e *Engine) []lazyConnState {
 		wg  sync.WaitGroup
 	)
 	for _, s := range e.shards {
-		s := s
 		wg.Add(1)
 		s.enqueue(func() {
 			defer wg.Done()

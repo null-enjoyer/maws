@@ -360,7 +360,6 @@ func TestDifferentialPullVsPush(t *testing.T) {
 	}
 
 	for _, v := range vectors {
-		v := v
 		t.Run(v.name, func(t *testing.T) {
 			pull := runBlocking(v.frames, v.deflate)
 			push := runProto(v.frames, v.deflate)

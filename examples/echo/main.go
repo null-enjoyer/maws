@@ -58,7 +58,7 @@ func echo(w http.ResponseWriter, r *http.Request) {
 	}
 	// CloseNow drops the transport when the handler returns; safe even after a
 	// close handshake
-	defer c.CloseNow()
+	defer func() { _ = c.CloseNow() }()
 
 	// Cap a single inbound message so a hostile peer can't exhaust memory
 	c.SetReadLimit(64 << 20)

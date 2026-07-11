@@ -32,6 +32,7 @@ func (a *appendWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// Writer compresses one message per Compress call with no context takeover
 type Writer struct {
 	fw    FlateWriter
 	aw    appendWriter
@@ -46,12 +47,17 @@ func newWriter(f FlateFactory, level int) (*Writer, error) {
 	return &Writer{fw: fw, level: level}, nil
 }
 
+// NewWriter returns a Writer at the given compression level backed by the
+// stdlib flate engine
 func NewWriter(level int) (*Writer, error) {
 	return newWriter(stdlibFactory{}, level)
 }
 
+// Level reports the compression level the Writer was created with
 func (w *Writer) Level() int { return w.level }
 
+// Compress appends the deflated form of src to dst and returns the result,
+// with the RFC 7692 sync-flush terminator stripped
 func (w *Writer) Compress(dst, src []byte) []byte {
 	w.aw.buf = dst
 	w.fw.Reset(&w.aw)
@@ -119,6 +125,7 @@ func (t *tailReader) ReadByte() (byte, error) {
 	return 0, io.EOF
 }
 
+// Reader inflates one message per Decompress call with no context takeover
 type Reader struct {
 	fr      FlateReader
 	br      bytes.Reader
@@ -130,10 +137,13 @@ func newReader(f FlateFactory) *Reader {
 	return &Reader{fr: f.NewFlateReader()}
 }
 
+// NewReader returns a Reader backed by the stdlib flate engine
 func NewReader() *Reader {
 	return newReader(stdlibFactory{})
 }
 
+// Decompress appends the inflated form of src to dst and returns the result,
+// failing if the output would exceed maxSize
 func (r *Reader) Decompress(dst, src []byte, maxSize int) ([]byte, error) {
 	start := len(dst)
 	var err error

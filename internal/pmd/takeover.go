@@ -21,16 +21,23 @@ func newTakeoverWriter(f FlateFactory, level int) (*TakeoverWriter, error) {
 	return &TakeoverWriter{fw: fw, level: level}, nil
 }
 
+// NewTakeoverWriter returns a context-takeover writer at the given level backed
+// by the stdlib flate engine
 func NewTakeoverWriter(level int) (*TakeoverWriter, error) {
 	return newTakeoverWriter(stdlibFactory{}, level)
 }
 
+// NewTakeoverWriter returns a context-takeover writer at the given level backed
+// by the pool's flate factory
 func (p *Pool) NewTakeoverWriter(level int) (*TakeoverWriter, error) {
 	return newTakeoverWriter(p.f, level)
 }
 
+// Level reports the compression level the writer was created with
 func (w *TakeoverWriter) Level() int { return w.level }
 
+// Compress appends the deflated form of src to dst, keeping the LZ77 history
+// from prior messages so back-references resolve across the stream
 func (w *TakeoverWriter) Compress(dst, src []byte) []byte {
 	w.aw.buf = dst
 	// Reset only for the first message; later messages keep the takeover history
@@ -65,14 +72,20 @@ func newTakeoverReader(f FlateFactory) *TakeoverReader {
 	return &TakeoverReader{fr: f.NewFlateReader()}
 }
 
+// NewTakeoverReader returns a context-takeover reader backed by the stdlib
+// flate engine
 func NewTakeoverReader() *TakeoverReader {
 	return newTakeoverReader(stdlibFactory{})
 }
 
+// NewTakeoverReader returns a context-takeover reader backed by the pool's
+// flate factory
 func (p *Pool) NewTakeoverReader() *TakeoverReader {
 	return newTakeoverReader(p.f)
 }
 
+// Decompress appends the inflated form of src to dst, carrying earlier output
+// forward as the flate dictionary, and fails if the output would exceed maxSize
 func (r *TakeoverReader) Decompress(dst, src []byte, maxSize int) ([]byte, error) {
 	start := len(dst)
 	r.tr.reset(src)

@@ -22,6 +22,7 @@ func ComputeAcceptKey(key string) string {
 	return base64.StdEncoding.EncodeToString(h.Sum(nil))
 }
 
+// GenerateKey returns a fresh base64 Sec-WebSocket-Key from 16 random bytes
 func GenerateKey() (string, error) {
 	var p [16]byte
 	if _, err := rand.Read(p[:]); err != nil {
@@ -30,6 +31,8 @@ func GenerateKey() (string, error) {
 	return base64.StdEncoding.EncodeToString(p[:]), nil
 }
 
+// IsValidKey reports whether key is a base64 encoding of exactly 16 bytes, as
+// required for Sec-WebSocket-Key
 func IsValidKey(key string) bool {
 	if len(key) != 24 {
 		return false
@@ -57,6 +60,8 @@ func TokenListContains(values []string, token string) bool {
 	return false
 }
 
+// ParseTokenList splits comma-separated header field values into trimmed,
+// non-empty tokens in order
 func ParseTokenList(values []string) []string {
 	var tokens []string
 	for _, v := range values {
@@ -75,6 +80,8 @@ func ParseTokenList(values []string) []string {
 	return tokens
 }
 
+// SelectSubprotocol returns the first server-preferred subprotocol also offered
+// by the client, or "" when none match
 func SelectSubprotocol(serverPreference, clientOffered []string) string {
 	for _, s := range serverPreference {
 		for _, c := range clientOffered {

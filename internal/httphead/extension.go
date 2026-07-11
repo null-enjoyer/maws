@@ -6,21 +6,27 @@ import (
 	"strings"
 )
 
+// DeflateExtension is the RFC 7692 permessage-deflate extension name
 const DeflateExtension = "permessage-deflate"
 
 var errMalformedExtension = errors.New("websocket: malformed Sec-WebSocket-Extensions header")
 
+// Extension is one parsed Sec-WebSocket-Extensions entry with its parameters
 type Extension struct {
 	Name   string
 	Params []ExtensionParam
 }
 
+// ExtensionParam is a single name=value parameter of an Extension. HasValue
+// distinguishes a valueless flag from an empty value.
 type ExtensionParam struct {
 	Name     string
 	Value    string
 	HasValue bool
 }
 
+// ParseExtensions parses the Sec-WebSocket-Extensions header field values into
+// an ordered list of extensions, returning an error on malformed input
 func ParseExtensions(values []string) ([]Extension, error) {
 	var exts []Extension
 	for _, v := range values {
@@ -68,7 +74,7 @@ func (p *extScanner) readQuotedString() (string, error) {
 				return "", errMalformedExtension
 			}
 			q := p.s[p.i]
-			if q != '\t' && q != ' ' && !(q >= 0x21 && q <= 0x7e) && q < 0x80 {
+			if q != '\t' && q != ' ' && (q < 0x21 || q > 0x7e) && q < 0x80 {
 				return "", errMalformedExtension
 			}
 			b.WriteByte(q)
@@ -153,6 +159,7 @@ func isTokenChar(b byte) bool {
 	return (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
 }
 
+// DeflateOffer holds the parameters of one permessage-deflate offer
 type DeflateOffer struct {
 	ServerNoContextTakeover    bool
 	ClientNoContextTakeover    bool
@@ -235,6 +242,8 @@ func parseWindowBits(s string) (int, bool) {
 	return n, true
 }
 
+// DeflateConfig is the server-side permessage-deflate policy applied when
+// negotiating an offer
 type DeflateConfig struct {
 	ServerNoContextTakeover    bool
 	ClientNoContextTakeover    bool
@@ -243,6 +252,7 @@ type DeflateConfig struct {
 	DeclineReducedServerWindow bool
 }
 
+// DeflateParams is the agreed permessage-deflate configuration for a connection
 type DeflateParams struct {
 	ServerNoContextTakeover bool
 	ClientNoContextTakeover bool
@@ -307,6 +317,7 @@ func acceptDeflate(offer DeflateOffer, cfg DeflateConfig) DeflateParams {
 	return p
 }
 
+// OfferDeflate builds the Sec-WebSocket-Extensions value for the given params
 func OfferDeflate(p DeflateParams) string { return buildDeflateResponse(p) }
 
 // AcceptDeflateResponse (client side) validates the server's chosen extensions

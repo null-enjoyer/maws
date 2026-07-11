@@ -8,17 +8,23 @@ import (
 	"sync/atomic"
 )
 
+// FlateWriter is the deflate compressor pmd drives, satisfied by
+// compress/flate and by drop-in engines like klauspost
 type FlateWriter interface {
 	Reset(dst io.Writer)
 	Write(p []byte) (int, error)
 	Flush() error
 }
 
+// FlateReader is the deflate decompressor pmd drives. Reset takes a dictionary
+// to support permessage-deflate context takeover.
 type FlateReader interface {
 	io.Reader
 	Reset(r io.Reader, dict []byte) error
 }
 
+// FlateFactory builds the flate writers and readers a Pool reuses, letting
+// callers swap in an alternative deflate engine
 type FlateFactory interface {
 	NewFlateWriter(level int) (FlateWriter, error)
 	NewFlateReader() FlateReader
@@ -94,6 +100,7 @@ func (p *codecPool[T]) put(v T) {
 	}
 }
 
+// Pool reuses flate writers and readers across messages for one FlateFactory
 type Pool struct {
 	f           FlateFactory
 	writerPools [maxLevel - minLevel + 1]codecPool[*Writer]
@@ -148,6 +155,7 @@ func (p *Pool) putReader(r *Reader) {
 	p.readerPool.put(r)
 }
 
+// Compress appends the deflated form of src to dst and returns the result
 func (p *Pool) Compress(dst, src []byte, level int) ([]byte, error) {
 	w, err := p.getWriter(level)
 	if err != nil {
@@ -158,6 +166,8 @@ func (p *Pool) Compress(dst, src []byte, level int) ([]byte, error) {
 	return out, nil
 }
 
+// Decompress appends the inflated form of src to dst and returns the result.
+// It fails if the output would exceed maxSize.
 func (p *Pool) Decompress(dst, src []byte, maxSize int) ([]byte, error) {
 	r := p.getReader()
 	out, err := r.Decompress(dst, src, maxSize)
@@ -165,10 +175,13 @@ func (p *Pool) Decompress(dst, src []byte, maxSize int) ([]byte, error) {
 	return out, err
 }
 
+// Compress deflates src into dst using the stdlib-backed default pool
 func Compress(dst, src []byte, level int) ([]byte, error) {
 	return defaultPool.Compress(dst, src, level)
 }
 
+// Decompress inflates src into dst using the stdlib-backed default pool,
+// capping the output at maxSize
 func Decompress(dst, src []byte, maxSize int) ([]byte, error) {
 	return defaultPool.Decompress(dst, src, maxSize)
 }

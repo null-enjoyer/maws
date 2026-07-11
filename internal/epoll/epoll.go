@@ -10,6 +10,8 @@ var ErrUnsupported = errors.New("epoll: unsupported platform")
 // Event is a bitmask of readiness and error conditions for a file descriptor
 type Event uint32
 
+// Readable, Writable, PeerClosed and Error are the readiness and error
+// conditions reported for a watched file descriptor
 const (
 	Readable Event = 1 << iota
 	Writable
