@@ -39,7 +39,7 @@
 
 ## Quick Start
 
-Requires Go 1.25+.
+Requires Go 1.24+.
 
 ```
 go get github.com/null-enjoyer/maws
