@@ -6,14 +6,14 @@ entirely in-process (no Docker) and is the gate that runs in CI.
 
 ## Verdict
 
-**Server gate** - the `fuzzingclient` catalog (§1-13, **517 cases**) driven
+**Server gate** - the `fuzzingclient` catalog (§1-13, 517 cases) driven
 against the `examples/echo` server, run three times, once per runtime (blocking
 `Conn`, push-mode parser, and epoll `Engine`):
 
 > **466 OK + 36 conformant declines + 15 informational, 0 fail**
 
 **Client gate** (`TestAutobahnClient`) - the same catalog inverted (§1-10 + §12
-= **391 cases**), driven by a raw RFC 6455 *fuzzingserver* peer against the maws
+= 391 cases), driven by a raw RFC 6455 *fuzzingserver* peer against the maws
 `Dialer`:
 
 > **0 fail**
@@ -47,7 +47,7 @@ cannot emit a reduced-window stream, so maws conformantly *declines* the offer
 and negotiates without it - a clean close, not a failure. Everything else in the
 §12/13 permessage-deflate matrix passes.
 
-The 15 informational cases never gate: **7.1.6, 7.13.1, 7.13.2**, plus the
+The 15 informational cases never gate: 7.1.6, 7.13.1, 7.13.2, plus the
 §9.7/§9.8 roundtrip-timing group (performance-only).
 
 §13 offer negotiation is N/A to the client gate: the maws `Dialer` emits a single

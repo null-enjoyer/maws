@@ -4,7 +4,7 @@ Thank you for your interest in contributing. Please read this guide before openi
 
 ## Design
 
-Before making structural changes, read the [Design](README.md#design) section of the README (the
+Before making structural changes, read the [Runtimes](README.md#runtimes) section of the README (the
 "one protocol, two drivers" decision). The [AGENTS.md](AGENTS.md) file is the day-to-day operating
 manual.
 
@@ -43,9 +43,9 @@ standard library and internal packages. The optional klauspost compression engin
 separate `compress/klauspost` submodule and must never be imported by the root.
 
 **Autobahn is the gate.** Any protocol change must keep Autobahn §1-13 green on all three server
-runtimes (blocking `Conn`, push-parser, and epoll `Engine`) AND the client gate (`TestAutobahnClient`).
-The required result is **466 OK + 36 conformant declines + 15 informational, 0 fail** for servers
-and **0 fail** for the client (391 cases).
+runtimes (blocking `Conn`, push-parser, and epoll `Engine`) and the client gate (`TestAutobahnClient`).
+The required result is 466 OK + 36 conformant declines + 15 informational, 0 fail for servers
+and 0 fail for the client (391 cases).
 
 **Two state machines, one fix.** `read.go` (pull mode) and `internal/proto` (push mode) are separate
 implementations of the same protocol. A protocol fix must be applied to both, and
