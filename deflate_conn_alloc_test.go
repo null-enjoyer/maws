@@ -1,0 +1,139 @@
+package maws
+
+import (
+	"bufio"
+	"math/rand"
+	"runtime"
+	"runtime/debug"
+	"testing"
+
+	"github.com/null-enjoyer/maws/internal/pmd"
+)
+
+// jsonish returns a corpus that deflates to about a third of its size, matching
+// the bench json corpus: repeated record keys with random hex values
+func jsonish(size int) []byte {
+	r := rand.New(rand.NewSource(1))
+	const hexdig = "0123456789abcdef"
+	out := make([]byte, 0, size+256)
+	hex := func(n int) {
+		for i := 0; i < n; i++ {
+			out = append(out, hexdig[r.Intn(16)])
+		}
+	}
+	for len(out) < size {
+		out = append(out, `{"ts":"2026-07-14T04:57:50Z","level":"info","svc":"edge","id":"`...)
+		hex(64)
+		out = append(out, `","trace":"`...)
+		hex(64)
+		out = append(out, `","msg":"request completed","dur_ms":`...)
+		out = append(out, byte('0'+r.Intn(10)), byte('0'+r.Intn(10)), byte('0'+r.Intn(10)))
+		out = append(out, "}\n"...)
+	}
+	return out[:size]
+}
+
+var deflateCorpora = []struct {
+	name string
+	gen  func(int) []byte
+}{
+	{"json", jsonish},
+	{"random", incompressible},
+}
+
+// newDeflateReadEchoConn builds a server Conn whose transport replays frameStream
+// forever, the pull-mode shape the maws-conn echo server runs
+func newDeflateReadEchoConn(frameStream []byte) *Conn {
+	lr := &loopReader{data: frameStream}
+	return newConn(nopConn{}, bufio.NewReaderSize(lr, benchReadBufSize), true, connOpts{
+		maxMessageSize: defaultMaxMessageSize,
+		compression:    true,
+	})
+}
+
+// TestDeflateCorpusRatios reports the compressed size of each corpus, which sets
+// which side of compressedPeakBufThreshold the read accumulator lands on
+func TestDeflateCorpusRatios(t *testing.T) {
+	for _, size := range []int{64 << 10, 1 << 20} {
+		for _, c := range deflateCorpora {
+			body, err := pmd.Compress(nil, c.gen(size), defaultCompressionLevel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("%s/%d: compressed=%d ratio=%.2f retained=%v",
+				c.name, size, len(body), float64(size)/float64(len(body)),
+				len(body) <= compressedPeakBufThreshold)
+		}
+	}
+}
+
+// TestConnDeflateReadBytesPerOp pins the bytes the pull-mode read path allocates
+// per compressed message. Both per-message deflate buffers are presized and
+// pooled, so the only sizeable allocation left is the caller-owned buffer
+// ReadMessage returns; anything beyond that means a buffer went back to growing
+// from scratch, which costs roughly twice the message size per message and gets
+// worse the less the payload compresses (an incompressible 1 MiB message once
+// allocated 7.3 MB here against json's 4.2 MB)
+func TestConnDeflateReadBytesPerOp(t *testing.T) {
+	if raceEnabled {
+		t.Skip("bytes/op measurement is unreliable under -race (codec pool churn)")
+	}
+	old := debug.SetGCPercent(-1)
+	defer debug.SetGCPercent(old)
+	for _, size := range []int{64 << 10, 1 << 20} {
+		for _, c := range deflateCorpora {
+			// The returned message buffer, plus slack for the codec and framing
+			maxBytesPerOp := float64(size) + float64(size)/8 + 8<<10
+			conn := newDeflateReadEchoConn(compressedClientFrame(c.gen(size)))
+			step := func() {
+				_, data, err := conn.ReadMessage()
+				if err != nil {
+					t.Fatalf("%s/%d: read: %v", c.name, size, err)
+				}
+				if err := conn.WriteMessage(Binary, data); err != nil {
+					t.Fatalf("%s/%d: write: %v", c.name, size, err)
+				}
+			}
+			for i := 0; i < 16; i++ {
+				step()
+			}
+			const N = 200
+			var a, b runtime.MemStats
+			runtime.ReadMemStats(&a)
+			for i := 0; i < N; i++ {
+				step()
+			}
+			runtime.ReadMemStats(&b)
+			got := float64(b.TotalAlloc-a.TotalAlloc) / N
+			t.Logf("%s/%d: %.0f bytes/op", c.name, size, got)
+			if got > maxBytesPerOp {
+				t.Errorf("%s/%d: %.0f bytes/op exceeds %.0f - a deflate read buffer is being regrown per message, not reused",
+					c.name, size, got, maxBytesPerOp)
+			}
+		}
+	}
+}
+
+// BenchmarkConnDeflateEcho drives ReadMessage plus WriteMessage with
+// permessage-deflate on: inflate the client frame, deflate the echo
+func BenchmarkConnDeflateEcho(b *testing.B) {
+	for _, size := range []int{64 << 10, 1 << 20} {
+		for _, c := range deflateCorpora {
+			b.Run(c.name+"/"+itoa(size), func(b *testing.B) {
+				conn := newDeflateReadEchoConn(compressedClientFrame(c.gen(size)))
+				b.SetBytes(int64(size))
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					_, data, err := conn.ReadMessage()
+					if err != nil {
+						b.Fatal(err)
+					}
+					if err := conn.WriteMessage(Binary, data); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}

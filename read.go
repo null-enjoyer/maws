@@ -194,7 +194,11 @@ func (c *Conn) beginMessage() (MessageType, error) {
 	c.readerGen++
 	c.readCompressed = false
 	c.readInflateDone = false
-	c.readInflated = nil
+	// Recycle rather than drop: a message abandoned mid-drain still holds its
+	// buffers, and clearing them here would restart the inflate growth ladder on
+	// every message. shrinkPeak still refuses to pin an oversized one
+	c.releaseInflated()
+	c.readInflated = shrinkPeak(c.readInflated)
 	c.readInflatedPos = 0
 	// Drain whatever remains of the previous, possibly fragmented, message
 	for c.readMsgType != 0 {

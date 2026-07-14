@@ -116,10 +116,76 @@ func (c *Conn) compress(src []byte) ([]byte, error) {
 	return out, nil
 }
 
-// decompress inflates comp into a fresh buffer, returning pmd.ErrTooLarge if the
-// output would exceed the connection's decompressed-size cap
+// decompress inflates comp, returning pmd.ErrTooLarge if the output would exceed
+// the connection's decompressed-size cap. The destination is seeded from the
+// buffer the previous message left behind, or from a pooled buffer sized by the
+// previous inflated length, so steady same-size traffic inflates in place instead
+// of rebuilding the buffer by doubling from 512 bytes on every message
 func (c *Conn) decompress(comp []byte) ([]byte, error) {
-	return pmd.PoolFor(c.flateFactory).Decompress(nil, comp, c.decompressCap())
+	dst := c.readInflated[:0]
+	if hint := c.readInflatedHint; hint >= pool.MinMid && hint <= pool.MaxMid && hint <= c.decompressCap() {
+		c.readInflatedRef = pool.GetMid(hint)
+		dst = (*c.readInflatedRef)[:0]
+	}
+	out, err := pmd.PoolFor(c.flateFactory).Decompress(dst, comp, c.decompressCap())
+	if err != nil {
+		c.releaseInflated()
+		return nil, err
+	}
+	// A message larger than the hint outgrows the pooled buffer: hand it back
+	if c.readInflatedRef != nil && cap(out) != cap(*c.readInflatedRef) {
+		pool.PutMid(c.readInflatedRef)
+		c.readInflatedRef = nil
+	}
+	c.readInflatedHint = len(out)
+	return out, nil
+}
+
+// releaseInflated returns the pooled inflate buffer, if one is held, and drops the
+// alias into it. Called at end of message and whenever a message is abandoned
+func (c *Conn) releaseInflated() {
+	if c.readInflatedRef != nil {
+		pool.PutMid(c.readInflatedRef)
+		c.readInflatedRef = nil
+		c.readInflated = nil
+	}
+}
+
+// endInflated recycles the per-message deflate buffers once the consumer has
+// drained the message: pooled buffers go back to the pool, moderately sized heap
+// buffers are kept for the next message, and oversized ones are dropped
+func (c *Conn) endInflated() {
+	c.readCompBuf = shrinkPeakComp(c.readCompBuf)
+	c.releaseInflated()
+	c.readInflated = shrinkPeak(c.readInflated)
+}
+
+// startCompBuf returns the accumulator for the inbound compressed message,
+// presized to the opening frame's length when the message is unfragmented (that
+// length is then the exact compressed size) and to the previous message's
+// compressed size otherwise. A mid-sized buffer is borrowed from the pool and
+// tracked in readCompRef. Both sources are bounded by the pool's largest class and
+// by the read limit, so a peer cannot dictate an unbounded presize
+func (c *Conn) startCompBuf(capLimit int) []byte {
+	size := c.readCompHint
+	if c.readFinal && c.readRemaining <= int64(pool.MaxMid) {
+		size = int(c.readRemaining)
+	}
+	if size >= pool.MinMid && size <= pool.MaxMid && size <= capLimit {
+		c.readCompRef = pool.GetMid(size)
+		return (*c.readCompRef)[:0]
+	}
+	return c.readCompBuf[:0]
+}
+
+// releaseComp returns the pooled compressed accumulator once inflation has
+// consumed it, dropping the alias into it
+func (c *Conn) releaseComp() {
+	if c.readCompRef != nil {
+		pool.PutMid(c.readCompRef)
+		c.readCompRef = nil
+		c.readCompBuf = nil
+	}
 }
 
 // collectCompressed reads the full compressed payload of the current message
@@ -128,7 +194,7 @@ func (c *Conn) decompress(comp []byte) ([]byte, error) {
 // cap it sends Close and returns a fatal read error
 func (c *Conn) collectCompressed() ([]byte, error) {
 	capLimit := c.decompressCap()
-	buf := c.readCompBuf[:0]
+	buf := c.startCompBuf(capLimit)
 	for {
 		for c.readRemaining > 0 {
 			// Bound compressed input by the cap; reject oversized without reading all
@@ -172,6 +238,7 @@ func (c *Conn) collectCompressed() ([]byte, error) {
 		}
 	}
 	c.readCompBuf = buf
+	c.readCompHint = len(buf)
 	return buf, nil
 }
 
@@ -192,9 +259,12 @@ func growCompCap(need int) int {
 func (c *Conn) inflateMessage() ([]byte, error) {
 	comp, err := c.collectCompressed()
 	if err != nil {
+		c.releaseComp()
 		return nil, err
 	}
 	out, err := c.decompress(comp)
+	// The compressed bytes are dead once inflation has read them
+	c.releaseComp()
 	if err != nil {
 		if err == pmd.ErrTooLarge {
 			_ = c.writeControl(frame.OpClose, formatClose(StatusMessageTooBig, ""))
@@ -228,8 +298,7 @@ func (c *Conn) readInflatedRead(p []byte) (int, error) {
 	}
 	if c.readInflatedPos >= len(c.readInflated) {
 		c.readMsgType = 0
-		c.readCompBuf = shrinkPeakComp(c.readCompBuf)
-		c.readInflated = shrinkPeak(c.readInflated)
+		c.endInflated()
 		return 0, io.EOF
 	}
 	if len(p) == 0 {
@@ -272,7 +341,6 @@ func (c *Conn) writeInflatedTo(w io.Writer, gen uint64) (int64, error) {
 		return total, nil
 	}
 	c.readMsgType = 0
-	c.readCompBuf = shrinkPeakComp(c.readCompBuf)
-	c.readInflated = shrinkPeak(c.readInflated)
+	c.endInflated()
 	return total, nil
 }
