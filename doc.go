@@ -10,7 +10,7 @@
 //   - Dialer (and the package-level Dial helper) establishes a client Conn to a
 //     ws:// or wss:// endpoint
 //   - Engine is an opt-in, event-driven server that multiplexes many
-//     connections over epoll
+//     connections over epoll (Linux only)
 //
 // # Connection model
 //
@@ -19,12 +19,11 @@
 // default for most workloads
 //
 // For servers holding a very large number of mostly idle connections, the Engine
-// is an event-driven alternative. On Linux it uses epoll to service many
-// connections from a small worker pool, invoking a user Handler as messages
-// arrive; on non-Linux platforms it falls back to a goroutine-per-connection
-// implementation with the same API, so application code is portable without build
-// tags. Its Handler runs on a shared event-loop goroutine and must not block, and
-// the Conn it receives is write-only (the loop drives reads)
+// is an event-driven alternative. It uses epoll to service many connections from
+// a small worker pool, invoking a user Handler as messages arrive. Its Handler
+// runs on a shared event-loop goroutine and must not block, and the Conn it
+// receives is write-only (the loop drives reads). The Engine is Linux-only: the
+// type is absent on other platforms, so referencing it there fails to compile
 //
 // # Compression
 //

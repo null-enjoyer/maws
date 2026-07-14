@@ -3,9 +3,9 @@
 | Example | What it shows | Run | Port | Connect |
 |---------|--------------|-----|------|---------|
 | [echo](echo/) | Blocking `Upgrader` + `NextReader`/`NextWriter` streaming echo; graceful shutdown | `go run ./examples/echo` | 9001 | `websocat ws://localhost:9001` |
-| [engine](engine/) | Epoll `Engine` with `OpenHandler`/`CloseHandler`; graceful shutdown | `go run ./examples/engine` | 9002 | `websocat ws://localhost:9002` |
+| [engine](engine/) | Epoll `Engine` with `OpenHandler`/`CloseHandler`; graceful shutdown (Linux only) | `go run ./examples/engine` | 9002 | `websocat ws://localhost:9002` |
 | [client](client/) | `maws.Dial` + `Dialer` (subprotocols, compression, handshake timeout); send/recv/close | `go run ./examples/echo` then `go run ./examples/client` | - | connects to :9001 |
-| [chat](chat/) | Engine broadcast: cross-goroutine writes, fan-out, copy-before-goroutine | `go run ./examples/chat` | 9003 | `websocat ws://localhost:9003` (open multiple tabs) |
+| [chat](chat/) | Engine broadcast: cross-goroutine writes, fan-out, copy-before-goroutine (Linux only) | `go run ./examples/chat` | 9003 | `websocat ws://localhost:9003` (open multiple tabs) |
 | [compat](compat/) | One-import-swap from `gorilla/websocket` to `compat/gorilla` | `go run ./examples/compat` | 9004 | `websocat ws://localhost:9004` |
 | [compression](compression/) | `Upgrader{Compression:true}` permessage-deflate echo (stdlib flate) | `go run ./examples/compression` | 9005 | `websocat -t ws://localhost:9005` |
 

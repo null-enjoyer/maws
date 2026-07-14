@@ -1,6 +1,9 @@
+//go:build linux
+
 // Command chat is a broadcast chat server built on the maws Engine: every message
 // from any client is relayed to all connected clients. It shows how to keep shared
-// state across Engine callbacks, which may run concurrently on different shards
+// state across Engine callbacks, which may run concurrently on different shards.
+// The Engine is Linux-only, so this example is too
 //
 // Run it and connect several WebSocket clients to ws://localhost:9003
 package main
