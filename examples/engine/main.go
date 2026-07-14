@@ -1,7 +1,9 @@
+//go:build linux
+
 // Command engine is a maws echo server built on the event-driven Engine rather
 // than a goroutine per connection. The Engine multiplexes many connections over
-// epoll (on Linux; a goroutine-per-connection fallback elsewhere) and invokes a
-// user Handler as messages arrive, scaling to large numbers of mostly-idle connections
+// epoll and invokes a user Handler as messages arrive, scaling to large numbers
+// of mostly-idle connections. The Engine is Linux-only, so this example is too
 //
 // Run it and point any WebSocket client at ws://localhost:9002
 package main

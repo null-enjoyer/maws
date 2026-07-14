@@ -128,8 +128,9 @@ without a goroutine apiece.
   back from another goroutine (cross-goroutine writes are safe).
 - The delivered `Conn` is write-only. The loop owns reads, so there are no read methods and no
   per-connection deadline. Use an app-side idle timer plus `CloseNow` instead.
-- Linux only. On other platforms the `Engine` transparently falls back to goroutine-per-connection
-  with the same `Handler` API, with no build tags.
+- Linux only: the `Engine` is built on epoll and the type does not exist on other platforms, so
+  using it off Linux is a compile error rather than a silent behavior change. The blocking `Conn`
+  is the portable path.
 
 ### Goroutine-per-connection
 
@@ -150,7 +151,7 @@ The default runtime: one goroutine per connection, a blocking API, and the full 
 | **memory / conn** | low, no goroutine per connection | higher, one goroutine per connection |
 | **latency** | stays low as connection count grows | lowest per-message overhead at moderate counts |
 | **connection count** | tens of thousands, mostly idle | low to moderate |
-| **platform** | Linux (fallback elsewhere) | all |
+| **platform** | Linux only | all |
 | **best for** | presence, pub/sub, fan-out, idle density | request/response, per-message work (DB, business logic) |
 
 Rule of thumb: start with `Conn` and move to the `Engine` only when idle-connection density is the

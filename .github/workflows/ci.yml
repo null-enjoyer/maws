@@ -71,7 +71,7 @@ jobs:
           fi
 
   cross-build:
-    name: cross-platform build (!linux fallback)
+    name: cross-platform build (non-Linux)
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -84,11 +84,35 @@ jobs:
           go-version: '1.25'
           cache: false
       - name: build for ${{ matrix.goos }}/${{ matrix.goarch }}
-        # non-linux compiles the goroutine-per-conn fallback (engine_other.go)
+        # the Engine is Linux-only; this proves the rest of maws still compiles without it
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
         run: go build ./...
+
+  cross-build-bench:
+    name: cross-platform build (bench, darwin)
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache: false
+          cache-dependency-path: bench/go.sum
+      # bench keeps a non-Linux build (rlimit_other.go, metric/proc_other.go), so a
+      # provider adapter that goes Linux-only must still leave its key in the srv
+      # registry: `libs:` and `colors:` in presets.yml validate against it on every
+      # platform. vet compiles the tests too. Windows is not a bench target
+      - name: build bench for darwin/${{ matrix.goarch }}
+        working-directory: bench
+        env:
+          GOOS: darwin
+          GOARCH: ${{ matrix.goarch }}
+        run: go build ./... && go vet ./...
 
   bench:
     name: benchmark module (build + unit tests)

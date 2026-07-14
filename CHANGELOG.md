@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking:** the non-Linux `Engine` fallback. `Engine`, `NewEngine`, `EngineOptions`, `Handler`,
+  `OpenHandler` and `CloseHandler` are now Linux-only and do not exist on other platforms, so code
+  referencing them off Linux no longer compiles. Previously the `Engine` silently fell back to a
+  goroutine-per-connection implementation, which advertised epoll scaling it could not deliver.
+  Portable code should use the blocking `Conn` (`Upgrader` / `Dial`), which is unchanged and runs
+  everywhere. Non-Linux `Engine` users can either switch to `Conn` or guard their `Engine` code with
+  a `//go:build linux` tag.
+
 <!-- Template for a release entry. On release, copy it below [Unreleased],
      fill in the version and date, drop unused subsections, and update the
      compare links at the bottom.

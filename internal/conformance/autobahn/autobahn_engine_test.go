@@ -1,3 +1,5 @@
+//go:build linux
+
 package autobahn
 
 import "testing"

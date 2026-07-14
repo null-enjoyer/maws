@@ -108,8 +108,8 @@ type Conn struct {
 const wscratchSize = 64
 
 // connRead is the per-connection pull-mode read state, allocated only for
-// connections that read through Conn (clients, Conn-driven servers, and the
-// portable goroutine-per-conn Engine); the Linux epoll Engine leaves it nil
+// connections that read through Conn (clients and Conn-driven servers). The
+// epoll Engine drives the push-mode parser instead and leaves it nil
 type connRead struct {
 	br *bufio.Reader // buffered reader over conn, owning any bytes already read past the handshake
 

@@ -1,3 +1,5 @@
+//go:build linux
+
 package maws
 
 // Handler receives a complete WebSocket message for a connection. It is the
