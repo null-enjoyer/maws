@@ -121,6 +121,15 @@ type connRead struct {
 	readInflatedPos int    // consumer read offset into readInflated
 	readInflateDone bool   // inflation for the current message has completed
 
+	// Pooled backing for the two per-message deflate buffers, plus the size hints
+	// that presize them. Without a hint both buffers would restart the growth
+	// ladder on every message, which costs about twice the message size in fresh
+	// allocations per message and scales with how poorly the payload compresses
+	readCompRef      *[]byte // pooled buffer borrowed for readCompBuf, returned after inflation
+	readCompHint     int     // previous message's compressed size, presizes readCompBuf when fragmented
+	readInflatedRef  *[]byte // pooled buffer borrowed for readInflated, returned at end of message
+	readInflatedHint int     // previous message's inflated size, presizes the inflate destination
+
 	readErr       error           // sticky read error; once set, all further reads fail
 	readFinal     bool            // current frame has the FIN bit set
 	readRemaining int64           // unread payload bytes left in the current frame
