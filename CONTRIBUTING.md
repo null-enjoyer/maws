@@ -5,8 +5,7 @@ Thank you for your interest in contributing. Please read this guide before openi
 ## Design
 
 Before making structural changes, read the [Runtimes](README.md#runtimes) section of the README (the
-"one protocol, two drivers" decision). The [AGENTS.md](AGENTS.md) file is the day-to-day operating
-manual.
+"one protocol, two drivers" decision).
 
 ## Build and test
 
