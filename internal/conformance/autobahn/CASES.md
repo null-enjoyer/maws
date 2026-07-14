@@ -7,23 +7,23 @@ Go-native conformance harness (`internal/conformance/autobahn`, server/echo
 role) reproduces in `cases.go`; the exact test vectors live there. The official
 `wstest` Docker run regenerates the same verdict when Docker is available.
 
-Server-role totals: **517 cases** - §1=16, §2=11, §3=7, §4=10, §5=20, §6=145,
+Server-role totals: 517 cases - §1=16, §2=11, §3=7, §4=10, §5=20, §6=145,
 §7=37, §9=54, §10=1, §12=90, §13=126. (§8 has no cases.) Without compression the
-gate is **§1-10 = 301 cases**; §12/13 (permessage-deflate) cover the rest.
+gate is §1-10 = 301 cases; §12/13 (permessage-deflate) cover the rest.
 
-INFORMATIONAL cases (always pass; never gate): **7.1.6, 7.13.1, 7.13.2** (and
+INFORMATIONAL cases (always pass; never gate): 7.1.6, 7.13.1, 7.13.2 (and
 the 9.7/9.8 roundtrip-timing group, performance-only).
 
 ## Harness semantics
 
 A conformant echo server must:
-- echo every received DATA message byte-for-byte with the same opcode/binary flag;
+- echo every received data message byte-for-byte with the same opcode/binary flag;
 - reply Pong to Ping with identical payload; auto-handle pong (ignore);
 - **fail the connection** (send Close with the indicated code, then a TCP drop
   is acceptable) on every protocol / UTF-8 violation.
 
 `chopsize=N` = the frame's octet stream is written to TCP in N-byte chunks
-(TCP-level chopping, NOT WS fragmentation) - server must reassemble identically.
+(TCP-level chopping, not WS fragmentation) - server must reassemble identically.
 `payload_len` tiling: a frame of declared length L from pattern P carries
 `P*(L//len(P)) + P[:L%len(P)]`.
 
@@ -70,7 +70,7 @@ records what each group tests and its expected outcome class.
   - **7.3 payload length (6)** - len0 and code-only clean; a 1-byte (reason-only)
     or over-125 close payload -> 1002/drop.
   - **7.5 payload value (1)** - 7.5.1 invalid-UTF-8 close reason -> 1002 or 1007 / drop.
-  - **7.7 valid codes (13)** - 1000-1011 and 3000-4999 sample -> clean, echo NORMAL
+  - **7.7 valid codes (13)** - 1000-1011 and 3000-4999 sample -> clean, echo normal
     or the same code.
   - **7.9 invalid codes (9)** - 0, 999, 1004, 1005, 1006, 1016, 1100, 2000, 2999
     -> FAIL 1002. (The suite does not test 1012-1015 here.)
@@ -84,5 +84,5 @@ records what each group tests and its expected outcome class.
   at 1300 bytes -> server echoes the full message, clean 1000.
 - **§12/13 (permessage-deflate gate)** - §12 (90) echoes compressed payloads
   (decompress -> recompress); §13 (126) fuzzes pmd parameter negotiation. The
-  reduced `server_max_window_bits` cases (§13.3.\*/13.5.\* server role, **36**)
-  are conformantly **declined** with stdlib flate - a clean close, not a failure.
+  reduced `server_max_window_bits` cases (§13.3.\*/13.5.\* server role, 36)
+  are conformantly declined with stdlib flate - a clean close, not a failure.
