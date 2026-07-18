@@ -879,10 +879,26 @@ func (ec *engineConn) Write(p []byte) (int, error) {
 
 // writeLocked is Write's body once wmu is held. The bypass control paths
 // (queuePong, queueClose) reuse it so their closeSent check and the enqueue
-// share one wmu critical section. Must hold wmu
+// share one wmu critical section. It is the single enforcement point for "no
+// frame after close": the app write path checks closeSent under c.mu before it
+// encodes, so a close committed on the loop (queueClose) between that check and
+// this append would otherwise let a data frame land after the CLOSE frame, which
+// RFC 6455 5.5.1 forbids. Reject any non-close frame once closeSent is set, and
+// commit closeSent here for a close so the check and the append share one wmu
+// section. Must hold wmu
 func (ec *engineConn) writeLocked(p []byte) (int, error) {
 	if ec.closed {
 		return 0, errEngineConnClosed
+	}
+	c := ec.connOf()
+	isClose := len(p) > 0 && frame.Opcode(p[0]&0x0f) == frame.OpClose
+	if !isClose && c.closeSent.Load() {
+		return 0, errCloseSent
+	}
+	if isClose {
+		// Mirror writeControlLocked: set before the write so no later append can
+		// observe closeSent false while a close is on its way to the wire
+		c.closeSent.Store(true)
 	}
 	total := len(p)
 	tail := p
@@ -926,6 +942,17 @@ func (ec *engineConn) writeFrame(header, payload []byte) (int, error) {
 	defer ec.wmu.Unlock()
 	if ec.closed {
 		return 0, errEngineConnClosed
+	}
+	// Same no-frame-after-close gate as writeLocked (see there). A close never
+	// reaches this vectored path, but a data frame appended after a close would,
+	// so gate it on closeSent
+	c := ec.connOf()
+	isClose := len(header) > 0 && frame.Opcode(header[0]&0x0f) == frame.OpClose
+	if !isClose && c.closeSent.Load() {
+		return 0, errCloseSent
+	}
+	if isClose {
+		c.closeSent.Store(true)
 	}
 	total := len(header) + len(payload)
 	hoff, poff := 0, 0
