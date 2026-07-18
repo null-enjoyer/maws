@@ -294,6 +294,13 @@ func (c *Conn) writeControl(op frame.Opcode, data []byte) error {
 	}
 	c.lock()
 	defer c.unlock()
+	return c.writeControlLocked(op, data)
+}
+
+// writeControlLocked is writeControl's body once the write mutex is held. The
+// caller has bounded data to MaxControlPayload. Holding the mutex across encode
+// and write keeps a control frame from interleaving with a data frame
+func (c *Conn) writeControlLocked(op frame.Opcode, data []byte) error {
 	if err := c.checkWritable(); err != nil {
 		return err
 	}
