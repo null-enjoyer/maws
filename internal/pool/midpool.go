@@ -35,13 +35,13 @@ func midClass(n int) (idx, size int, ok bool) {
 		return 0, 0, false
 	}
 	b := bits.Len(uint(n - 1))
-	if b < midMinBits {
-		b = midMinBits
-	}
 	return b - midMinBits, 1 << b, true
 }
 
-// GetMid returns a buffer of length n from the mid tier, reusing a recycled buffer when available; see GetBig for the size-class semantics
+// GetMid returns a buffer of length n from the mid tier, reusing a recycled buffer when available; see GetBig for the size-class semantics.
+// The contents of the returned buffer's [0:n] are undefined - the free-list is
+// process-global and reused across connections, so callers must overwrite the
+// bytes before exposing them
 func GetMid(n int) *[]byte {
 	idx, size, ok := midClass(n)
 	if !ok {

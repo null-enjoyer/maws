@@ -29,6 +29,33 @@ func TestWriteMessageAllocs(t *testing.T) {
 	}
 }
 
+// TestWriteMessageDeflateAllocs pins the compressed WriteMessage path to zero heap
+// allocations per call. The deflate scratch is inline for small payloads and a
+// pooled mid buffer for large ones, so a warm connection frames and deflates in
+// place. Both a compressible corpus (deflates smaller) and an incompressible one
+// (hits the pooled worst-case sizing) are exercised so a regression on either side
+// is caught
+func TestWriteMessageDeflateAllocs(t *testing.T) {
+	corpora := []struct {
+		name string
+		gen  func(int) []byte
+	}{
+		{"compressible", makeCompressible},
+		{"incompressible", incompressible},
+	}
+	for _, size := range []int{64, 1024, 16384, 262144} {
+		for _, corpus := range corpora {
+			c := newWriteConn(true)
+			data := corpus.gen(size)
+			assertAllocs(t, "WriteMessage/deflate/"+corpus.name+"/"+itoa(size), 0, func() {
+				if err := c.WriteMessage(Text, data); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}
+
 // TestReadPathAllocs pins NextReader plus a full drain to at most one allocation
 // per message (the reader object itself); reads stream into a caller-supplied
 // scratch, so the steady state must not allocate per frame or per Read

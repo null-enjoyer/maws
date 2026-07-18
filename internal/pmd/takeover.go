@@ -36,6 +36,13 @@ func (p *Pool) NewTakeoverWriter(level int) (*TakeoverWriter, error) {
 // Level reports the compression level the writer was created with
 func (w *TakeoverWriter) Level() int { return w.level }
 
+// Reset drops the carried LZ77 history so the writer can be reused on a fresh
+// connection without leaking a prior peer's compression context
+func (w *TakeoverWriter) Reset() {
+	w.aw.buf = nil
+	w.started = false
+}
+
 // Compress appends the deflated form of src to dst, keeping the LZ77 history
 // from prior messages so back-references resolve across the stream
 func (w *TakeoverWriter) Compress(dst, src []byte) []byte {
@@ -82,6 +89,13 @@ func NewTakeoverReader() *TakeoverReader {
 // flate factory
 func (p *Pool) NewTakeoverReader() *TakeoverReader {
 	return newTakeoverReader(p.f)
+}
+
+// Reset drops the carried dictionary so the reader can be reused on a fresh
+// connection without leaking a prior peer's decompression context
+func (r *TakeoverReader) Reset() {
+	r.tr.reset(nil)
+	r.dict = r.dict[:0]
 }
 
 // Decompress appends the inflated form of src to dst, carrying earlier output
