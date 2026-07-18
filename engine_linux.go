@@ -267,6 +267,10 @@ type shard struct {
 	readBuf []byte
 	ready   []epoll.Ready
 
+	// pongBuf encodes an auto-pong on the loop when c.mu is contended (see
+	// engineConn.Control). Loop-owned, so one scratch is reused across the shard
+	pongBuf [frame.MaxHeaderSize + frame.MaxControlPayload]byte
+
 	taskMu sync.Mutex // guards tasks
 	tasks  []func()   // cross-goroutine work to run on the loop
 
@@ -765,10 +769,42 @@ func (ec *engineConn) Message(typ proto.MessageType, data []byte) error {
 // Control is the parser callback for control frames: Ping is answered with a
 // Pong of the same payload; Close is handled via the parser's error path. Loop-only
 func (ec *engineConn) Control(op proto.Opcode, data []byte) error {
-	if op == proto.Ping {
-		return ec.connOf().writeControl(frame.OpPong, data)
+	if op != proto.Ping {
+		return nil
 	}
-	return nil
+	c := ec.connOf()
+	// Prefer the mutex-guarded control path, so the pong observes a concurrent
+	// close or sticky write error exactly as the blocking Conn does. TryLock
+	// keeps the shard loop from blocking behind an off-loop writer that holds
+	// c.mu across a slow op (e.g. compression), which would stall pongs and I/O
+	// for every other connection on the shard. On contention, encode the pong on
+	// the loop and enqueue it through the wmu-serialized queue instead
+	if c.mu.TryLock() {
+		err := c.writeControlLocked(frame.OpPong, data)
+		c.mu.Unlock()
+		return err
+	}
+	return ec.queuePong(data)
+}
+
+// queuePong encodes an unmasked pong into the shard's loop-owned scratch and
+// enqueues it through the wmu-serialized outbound queue, bypassing c.mu. Every
+// data frame is enqueued as one whole Write under wmu, so the pong lands at a
+// frame boundary and can never split a data frame's header from its payload.
+// Used only when c.mu is held off-loop. Loop-only
+func (ec *engineConn) queuePong(data []byte) error {
+	if len(data) > frame.MaxControlPayload {
+		return ErrControlTooLong
+	}
+	buf := ec.shard.pongBuf[:]
+	h := frame.Header{FIN: true, Opcode: frame.OpPong, Length: int64(len(data))}
+	start, err := encodeHeaderInto(buf, h)
+	if err != nil {
+		return err
+	}
+	copy(buf[frame.MaxHeaderSize:], data)
+	_, err = ec.Write(buf[start : frame.MaxHeaderSize+len(data)])
+	return err
 }
 
 // The methods below (Write, writeFrame, Read, Close, addr and deadline
