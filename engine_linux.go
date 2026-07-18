@@ -520,14 +520,22 @@ func (s *shard) handleParseErr(ec *engineConn, err error) {
 	}
 }
 
-// linger marks a connection as closing: keep the fd readable only to flush the
-// queue and observe the peer's EOF, discarding further inbound data. No-op if
-// already torn down. Loop-only
+// linger marks a connection as closing: flush the queued close frame, then tear
+// the transport down once it drains rather than waiting for the peer's EOF. If
+// the frame cannot be flushed now, onWritable completes the teardown on drain
+// No-op if already torn down. Loop-only
 func (s *shard) linger(ec *engineConn) {
 	if ec.tornDown.Load() {
 		return
 	}
 	ec.lingering = true
+	s.drainQueued(ec)
+	ec.wmu.Lock()
+	drained := ec.woff >= len(ec.wq)
+	ec.wmu.Unlock()
+	if drained {
+		s.teardown(ec, io.EOF)
+	}
 }
 
 // onWritable flushes the outbound queue when the socket reports writable: it
@@ -536,6 +544,7 @@ func (s *shard) linger(ec *engineConn) {
 func (s *shard) onWritable(ec *engineConn) {
 	ec.wmu.Lock()
 	var failed error
+	drained := false
 	if !ec.closed {
 		for ec.woff < len(ec.wq) {
 			n, err := writeOnce(ec.fd, ec.wq[ec.woff:])
@@ -554,6 +563,7 @@ func (s *shard) onWritable(ec *engineConn) {
 		if failed == nil && ec.woff >= len(ec.wq) {
 			ec.wq = ec.wq[:0]
 			ec.woff = 0
+			drained = true
 			if ec.epolloutArmed {
 				ec.epolloutArmed = false
 				_ = s.poller.Mod(ec.fd, epoll.Readable)
@@ -564,6 +574,12 @@ func (s *shard) onWritable(ec *engineConn) {
 	// Tear down outside the write lock to avoid re-entering it in teardown
 	if failed != nil {
 		s.teardown(ec, errEngineWriteFailed)
+		return
+	}
+	// A lingering connection whose close frame has flushed is done regardless of
+	// whether the peer ever closes TCP
+	if drained && ec.lingering {
+		s.teardown(ec, io.EOF)
 	}
 }
 
@@ -580,7 +596,9 @@ func (s *shard) teardown(ec *engineConn, cause error) {
 	}
 	ec.wmu.Lock()
 	ec.closed = true
-	_ = s.poller.Del(ec.fd)
+	if s.poller != nil {
+		_ = s.poller.Del(ec.fd)
+	}
 	_ = syscall.Close(ec.fd)
 	ec.wmu.Unlock()
 	atomic.AddInt64(&s.count, -1)
@@ -625,6 +643,7 @@ type engineConn struct {
 	lingering  bool // close frame queued; draining for EOF
 	closeCause error
 	tornDown   atomic.Bool // set once teardown has run; makes it idempotent
+	noDispatch atomic.Bool // set by Close; suppresses remaining coalesced dispatch
 
 	wmu           sync.Mutex // guards wq, woff, epolloutArmed, closed
 	wq            []byte     // outbound queue (unsent + sent prefix)
@@ -677,6 +696,9 @@ func (ec *engineConn) buildConn() {
 // Message is the parser callback for a completed data message: it maps the
 // proto type to the public MessageType and dispatches to the Handler. Loop-only
 func (ec *engineConn) Message(typ proto.MessageType, data []byte) error {
+	if ec.noDispatch.Load() {
+		return nil
+	}
 	var mt MessageType
 	switch typ {
 	case proto.Text:
@@ -703,9 +725,9 @@ func (ec *engineConn) Control(op proto.Opcode, data []byte) error {
 // a separate wrapper allocation per connection
 
 // Write attempts an immediate non-blocking send and queues whatever the kernel
-// rejects, arming EPOLLOUT so onWritable finishes the flush. If the backlog
-// would exceed WriteQueueLimit the connection is scheduled for slow-consumer
-// teardown. Safe off the shard loop; serialized by wmu
+// rejects, arming EPOLLOUT so onWritable finishes the flush. A write that would
+// push the backlog past WriteQueueLimit is rejected with errEngineSlowConsumer
+// rather than queued. Safe off the shard loop; serialized by wmu
 func (ec *engineConn) Write(p []byte) (int, error) {
 	ec.wmu.Lock()
 	defer ec.wmu.Unlock()
@@ -731,10 +753,7 @@ func (ec *engineConn) Write(p []byte) (int, error) {
 		ec.woff = 0
 		tail = p[n:]
 	}
-	// Teardown is deferred to the loop because we hold wmu here
-	if lim := ec.shard.e.wqLimit; lim > 0 && len(ec.wq)-ec.woff > lim {
-		s := ec.shard
-		s.enqueue(func() { s.teardown(ec, errEngineSlowConsumer) })
+	if lim := ec.shard.e.wqLimit; lim > 0 && len(ec.wq)-ec.woff+len(tail) > lim {
 		return 0, errEngineSlowConsumer
 	}
 	ec.wq = append(ec.wq, tail...)
@@ -776,9 +795,7 @@ func (ec *engineConn) writeFrame(header, payload []byte) (int, error) {
 			hoff = len(header)
 		}
 	}
-	if lim := ec.shard.e.wqLimit; lim > 0 && len(ec.wq)-ec.woff > lim {
-		s := ec.shard
-		s.enqueue(func() { s.teardown(ec, errEngineSlowConsumer) })
+	if lim := ec.shard.e.wqLimit; lim > 0 && len(ec.wq)-ec.woff+(len(header)-hoff)+(len(payload)-poff) > lim {
 		return 0, errEngineSlowConsumer
 	}
 	ec.wq = append(ec.wq, header[hoff:]...)
@@ -805,6 +822,7 @@ func (ec *engineConn) Close() error {
 	if ec.tornDown.Load() {
 		return nil
 	}
+	ec.noDispatch.Store(true)
 	s := ec.shard
 	s.enqueue(func() { s.teardown(ec, io.EOF) })
 	return nil

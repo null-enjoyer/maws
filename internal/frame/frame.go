@@ -265,7 +265,7 @@ func EncodeHeader(buf []byte, h Header) (int, error) {
 // IsValidReceivedCloseCode reports whether code is a valid received close code
 func IsValidReceivedCloseCode(code int) bool {
 	return (code >= 1000 && code <= 1003) ||
-		(code >= 1007 && code <= 1013) ||
+		(code >= 1007 && code <= 1014) ||
 		(code >= 3000 && code <= 4999)
 }
 

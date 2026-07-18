@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 
 	"github.com/null-enjoyer/maws/internal/frame"
 	"github.com/null-enjoyer/maws/internal/pool"
@@ -111,6 +112,10 @@ func (c *Conn) advanceFrame() error {
 	}
 
 	if h.Opcode == frame.OpContinuation {
+		if h.Length > math.MaxInt64-c.readMsgCount {
+			_ = c.writeControl(frame.OpClose, formatClose(StatusMessageTooBig, ""))
+			return c.fatalReadError(errReadLimit)
+		}
 		c.readMsgCount += h.Length
 	} else {
 		// Leading data frame: reset per-message state, latch type and RSV1
@@ -174,9 +179,7 @@ func (c *Conn) handleClose(payload []byte) error {
 	if perr == frame.ErrCloseReasonUTF8 {
 		return c.failProtocol("invalid UTF-8 in close reason")
 	}
-	if !c.closeSent {
-		_ = c.writeControl(frame.OpClose, formatClose(StatusCode(code), ""))
-	}
+	_ = c.writeControl(frame.OpClose, formatClose(StatusCode(code), ""))
 	return c.fatalReadError(&closeError{code: StatusCode(code), reason: string(reason)})
 }
 
@@ -192,6 +195,9 @@ func (c *Conn) beginMessage() (MessageType, error) {
 		return 0, c.readErr
 	}
 	c.readerGen++
+	// An abandoned uncompressed text message is still UTF-8 validated as it drains,
+	// matching messageReader.Read
+	validate := c.readMsgType == Text && !c.readCompressed
 	c.readCompressed = false
 	c.readInflateDone = false
 	// Recycle rather than drop: a message abandoned mid-drain still holds its
@@ -203,12 +209,20 @@ func (c *Conn) beginMessage() (MessageType, error) {
 	// Drain whatever remains of the previous, possibly fragmented, message
 	for c.readMsgType != 0 {
 		if c.readRemaining > 0 {
-			if err := c.discard(c.readRemaining); err != nil {
+			if validate {
+				if err := c.drainValidate(c.readRemaining); err != nil {
+					return 0, err
+				}
+			} else if err := c.discard(c.readRemaining); err != nil {
 				return 0, err
 			}
 			c.readRemaining = 0
 		}
 		if c.readFinal {
+			if validate && !c.readUTF8.Done() {
+				_ = c.writeControl(frame.OpClose, formatClose(StatusInvalidPayload, "invalid UTF-8"))
+				return 0, c.fatalReadError(errInvalidUTF8)
+			}
 			c.readMsgType = 0
 			break
 		}
@@ -236,6 +250,36 @@ func (c *Conn) discard(n int64) error {
 			return c.fatalReadError(mapReadErr(err))
 		}
 		n -= chunk
+	}
+	return nil
+}
+
+// drainValidate reads and unmasks n payload bytes of an abandoned text message,
+// feeding them through the UTF-8 validator so invalid input still fails the
+// connection instead of being silently discarded
+func (c *Conn) drainValidate(n int64) error {
+	scratch := pool.Get(32 << 10)
+	defer pool.Put(scratch)
+	buf := *scratch
+	for n > 0 {
+		chunk := buf
+		if int64(len(chunk)) > n {
+			chunk = chunk[:n]
+		}
+		rn, err := c.br.Read(chunk)
+		if rn > 0 {
+			if c.readMasked {
+				c.readMaskPos = frame.Mask(c.readMaskKey, c.readMaskPos, chunk[:rn])
+			}
+			if !c.readUTF8.Feed(chunk[:rn]) {
+				_ = c.writeControl(frame.OpClose, formatClose(StatusInvalidPayload, "invalid UTF-8"))
+				return c.fatalReadError(errInvalidUTF8)
+			}
+			n -= int64(rn)
+		}
+		if err != nil {
+			return c.fatalReadError(mapReadErr(err))
+		}
 	}
 	return nil
 }
