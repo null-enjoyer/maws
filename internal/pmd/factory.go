@@ -116,10 +116,14 @@ var defaultPool = newPool(stdlibFactory{})
 var poolReg sync.Map
 
 // PoolFor returns the Pool bound to f, creating it on first use; a nil factory
-// maps to the stdlib-backed default pool. A comparable factory is memoized in
-// poolReg so its codecs are reused across messages. A non-comparable factory (a
-// legal value type with a slice, map, or func field) would panic as a sync.Map
-// key, so it gets a fresh unshared pool - correctness over cross-message reuse.
+// maps to the stdlib-backed default pool. A hashable factory is memoized in
+// poolReg so its codecs are reused across messages. A factory that cannot be a
+// sync.Map key gets a fresh unshared pool - correctness over cross-message
+// reuse. Unhashability comes in two flavors: a statically non-comparable type
+// (a slice, map, or func field) is rejected up front by reflect.Comparable,
+// while a type that is statically comparable but transitively holds a
+// non-hashable value (an interface field carrying a slice, say) only panics
+// when the runtime hashes it - loadPool catches that panic.
 func PoolFor(f FlateFactory) *Pool {
 	if f == nil {
 		return defaultPool
@@ -127,11 +131,35 @@ func PoolFor(f FlateFactory) *Pool {
 	if !reflect.TypeOf(f).Comparable() {
 		return newPool(f)
 	}
-	if v, ok := poolReg.Load(f); ok {
-		return v.(*Pool)
+	if p, hashable := loadPool(f); hashable {
+		if p != nil {
+			return p
+		}
+		// f is hashable but not yet registered. A successful probe already ran
+		// the hash without panicking, so the store below cannot panic either
+		actual, _ := poolReg.LoadOrStore(f, newPool(f))
+		return actual.(*Pool)
 	}
-	actual, _ := poolReg.LoadOrStore(f, newPool(f))
-	return actual.(*Pool)
+	return newPool(f)
+}
+
+// loadPool probes poolReg for f. reflect.Comparable reports only static
+// comparability, so a statically comparable factory that transitively holds a
+// non-hashable value still panics when the runtime hashes it as a map key. The
+// recover is scoped to just the map access and reports hashable=false on that
+// panic, letting PoolFor fall back to an unshared pool. A hit returns the
+// memoized pool, a miss returns (nil, true).
+func loadPool(f FlateFactory) (p *Pool, hashable bool) {
+	hashable = true
+	defer func() {
+		if recover() != nil {
+			p, hashable = nil, false
+		}
+	}()
+	if v, ok := poolReg.Load(f); ok {
+		return v.(*Pool), true
+	}
+	return nil, true
 }
 
 func (p *Pool) getWriter(level int) (*Writer, error) {
