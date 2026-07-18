@@ -326,25 +326,42 @@ func (c *Conn) writeInflatedTo(w io.Writer, gen uint64) (int64, error) {
 		c.readInflatedPos = 0
 		c.readInflateDone = true
 	}
+	// w.Write is user code and may re-enter the Conn (NextReader plus a partial
+	// Read of the following message), which recycles c.readInflated's backing
+	// array to hold that next message. Copy each chunk into this pooled scratch and
+	// hand w the copy, never the connection-owned slice. It is pooled, so drain
+	// stays 0-alloc
+	scratch := pool.Get(32 << 10)
+	defer pool.Put(scratch)
 	var total int64
-	if c.readInflatedPos < len(c.readInflated) {
-		// Capture the buffer and offset before the write. w.Write may re-enter the
-		// Conn (NextReader plus a partial Read of the following message), which
-		// replaces c.readInflated and resets c.readInflatedPos. Decide the
-		// short-write from these locals, and advance c.readInflatedPos only while
-		// this reader is still current, so a re-entrant write cannot clobber the
-		// next message's inflate offset
+	for {
+		// A re-entrant NextReader supersedes this reader, and c.readInflated then
+		// belongs to the new message; re-check staleness every iteration and stop
+		// with the prefix delivered so far
+		if gen != c.readerGen {
+			return total, nil
+		}
 		start := c.readInflatedPos
-		buf := c.readInflated
-		n, err := w.Write(buf[start:])
-		total = int64(n)
+		if start >= len(c.readInflated) {
+			break
+		}
+		chunk := c.readInflated[start:]
+		if len(chunk) > len(*scratch) {
+			chunk = chunk[:len(*scratch)]
+		}
+		buf := (*scratch)[:len(chunk)]
+		copy(buf, chunk)
+		n, err := w.Write(buf)
+		total += int64(n)
+		// Advance the offset only while this reader is still current, so a re-entrant
+		// write cannot clobber the next message's inflate offset
 		if gen == c.readerGen {
 			c.readInflatedPos = start + n
 		}
 		if err != nil {
 			return total, err
 		}
-		if start+n < len(buf) {
+		if n < len(buf) {
 			return total, io.ErrShortWrite
 		}
 	}
