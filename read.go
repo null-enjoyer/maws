@@ -210,7 +210,6 @@ func (c *Conn) beginMessage() (MessageType, error) {
 	// An abandoned uncompressed text message is still UTF-8 validated as it drains,
 	// matching messageReader.Read
 	validate := c.readMsgType == Text && !c.readCompressed
-	c.readCompressed = false
 	c.readInflateDone = false
 	// Recycle rather than drop: a message abandoned mid-drain still holds its
 	// buffers, and clearing them here would restart the inflate growth ladder on
@@ -242,6 +241,11 @@ func (c *Conn) beginMessage() (MessageType, error) {
 			return 0, err
 		}
 	}
+	// Clear only after the drain. The abandoned message's continuation frames are
+	// bounded by advanceFrame off its own readCompressed, so a near-limit compressed
+	// message drains under deflateWireBound rather than the tighter uncompressed
+	// limit. The next message's leading data frame re-latches this flag
+	c.readCompressed = false
 	for c.readMsgType == 0 {
 		if err := c.advanceFrame(); err != nil {
 			return 0, err
