@@ -79,8 +79,11 @@ type Conn struct {
 
 	mu sync.Mutex // serializes all writes to conn
 
-	writeErr  error // sticky write error; once set, all further writes fail
-	closeSent bool  // set once a close frame has been written
+	writeErr error // sticky write error; once set, all further writes fail
+	// closeSent is set once a close frame has been written. Atomic so the engine's
+	// off-loop bypass (queuePong / queueClose) can observe it lock-free without
+	// taking c.mu; every other access is still under c.mu
+	closeSent atomic.Bool
 
 	writeBuf        []byte // staging buffer for outgoing data-message frames
 	writeBufferSize int    // configured capacity target for writeBuf
@@ -262,7 +265,7 @@ func (c *Conn) checkWritable() error {
 	if c.writeErr != nil {
 		return c.writeErr
 	}
-	if c.closeSent {
+	if c.closeSent.Load() {
 		return errCloseSent
 	}
 	return nil
@@ -319,11 +322,15 @@ func (c *Conn) writeControlLocked(op frame.Opcode, data []byte) error {
 	if !c.isServer {
 		frame.Mask(h.MaskKey, 0, c.controlBuf[frame.MaxHeaderSize:frame.MaxHeaderSize+len(data)])
 	}
+	// Set before the write so the engine's lock-free bypass (queuePong /
+	// queueClose, which read closeSent under wmu) never sees a close reach the
+	// outbound queue while closeSent still reads false. checkWritable checks
+	// writeErr first, so a failed write is still surfaced
+	if op == frame.OpClose {
+		c.closeSent.Store(true)
+	}
 	if err := c.write(c.controlBuf[start : frame.MaxHeaderSize+len(data)]); err != nil {
 		return err
-	}
-	if op == frame.OpClose {
-		c.closeSent = true
 	}
 	return nil
 }
