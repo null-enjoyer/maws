@@ -54,6 +54,7 @@ func MaskCopy(key [4]byte, pos int, dst, src []byte) int {
 	pos &= 3
 	total := len(src)
 	dst = dst[:total]
+	checkNoOverlap(dst, src)
 	if total >= 8 {
 		k := maskWord(key, pos)
 		le := binary.LittleEndian

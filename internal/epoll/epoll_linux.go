@@ -5,10 +5,19 @@ package epoll
 import (
 	"errors"
 	"net"
+	"sync"
 	"syscall"
 )
 
 var errNotSyscallConn = errors.New("epoll: net.Conn does not implement syscall.Conn")
+
+// errPollerClosed is returned by Add/Mod/Del once Close has run
+var errPollerClosed = errors.New("epoll: poller closed")
+
+// fDupFdCloexec is F_DUPFD_CLOEXEC: duplicate a descriptor as the lowest free
+// number at or above the third argument, atomically close-on-exec. The stdlib
+// syscall package does not export the constant on Linux
+const fDupFdCloexec = 1030
 
 // Poller wraps a Linux epoll instance and a self-pipe used to interrupt a
 // blocked Wait from another goroutine (see Wake). Descriptors are watched
@@ -17,6 +26,12 @@ type Poller struct {
 	epfd  int
 	pipeR int // read end of the self-pipe, registered with epoll
 	pipeW int // write end, written by Wake
+
+	// mu guards closed and serializes Add/Mod/Del/Wake against Close so an
+	// off-loop caller cannot act on a descriptor a concurrent Close is tearing
+	// down. Wait stays lock-free (the loop always joins before Engine.Close)
+	mu     sync.Mutex
+	closed bool
 
 	events  []syscall.EpollEvent // reused across Wait calls to stay allocation-free
 	pipeBuf [64]byte
@@ -50,19 +65,36 @@ func New() (*Poller, error) {
 
 // Add registers fd for the requested events. EPOLLRDHUP is always included so a
 // peer half-close is observed even when only Readable/Writable was asked for
+// Returns errPollerClosed once Close has run
 func (p *Poller) Add(fd int, events Event) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return errPollerClosed
+	}
 	ev := syscall.EpollEvent{Events: toEpoll(events) | syscall.EPOLLRDHUP, Fd: int32(fd)}
 	return syscall.EpollCtl(p.epfd, syscall.EPOLL_CTL_ADD, fd, &ev)
 }
 
-// Mod changes the events watched for an already-registered fd
+// Mod changes the events watched for an already-registered fd. Returns
+// errPollerClosed once Close has run
 func (p *Poller) Mod(fd int, events Event) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return errPollerClosed
+	}
 	ev := syscall.EpollEvent{Events: toEpoll(events) | syscall.EPOLLRDHUP, Fd: int32(fd)}
 	return syscall.EpollCtl(p.epfd, syscall.EPOLL_CTL_MOD, fd, &ev)
 }
 
-// Del removes fd from the poller
+// Del removes fd from the poller. Returns errPollerClosed once Close has run
 func (p *Poller) Del(fd int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return errPollerClosed
+	}
 	return syscall.EpollCtl(p.epfd, syscall.EPOLL_CTL_DEL, fd, nil)
 }
 
@@ -102,8 +134,14 @@ func (p *Poller) Wait(into []Ready, timeoutMs int) (n int, err error) {
 }
 
 // Wake unblocks a goroutine parked in Wait by writing one byte to the
-// self-pipe. Safe to call concurrently from any goroutine
+// self-pipe. Safe to call concurrently from any goroutine. A no-op once Close
+// has run
 func (p *Poller) Wake() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
 	var b [1]byte
 	_, err := syscall.Write(p.pipeW, b[:])
 	// A full pipe (EAGAIN) means wake bytes are already pending, so Wait returns anyway
@@ -114,8 +152,15 @@ func (p *Poller) Wake() error {
 }
 
 // Close releases the epoll instance and both ends of the self-pipe, returning
-// the first error encountered
+// the first error encountered. Idempotent; after it runs Add/Mod/Del return
+// errPollerClosed and Wake is a no-op
 func (p *Poller) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
+	p.closed = true
 	err := syscall.Close(p.epfd)
 	if e := syscall.Close(p.pipeR); e != nil && err == nil {
 		err = e
@@ -170,7 +215,9 @@ func fromEpoll(ev uint32) Event {
 // DupConnFD duplicates c's underlying socket fd so the poller can watch it
 // independently of the net.Conn: the caller may close c (returning its fd to the
 // runtime) while the poller keeps using the copy. The fd is read via
-// RawConn.Control to avoid racing the runtime, and the dup is close-on-exec
+// RawConn.Control to avoid racing the runtime, and duplicated with
+// F_DUPFD_CLOEXEC so the copy is close-on-exec from creation with no window in
+// which a fork/exec could leak it
 func DupConnFD(c net.Conn) (int, error) {
 	sc, ok := c.(syscall.Conn)
 	if !ok {
@@ -183,13 +230,17 @@ func DupConnFD(c net.Conn) (int, error) {
 	var dup int
 	var dupErr error
 	if err := raw.Control(func(fd uintptr) {
-		dup, dupErr = syscall.Dup(int(fd))
+		r1, _, e := syscall.Syscall(syscall.SYS_FCNTL, fd, fDupFdCloexec, 0)
+		if e != 0 {
+			dupErr = e
+			return
+		}
+		dup = int(r1)
 	}); err != nil {
 		return 0, err
 	}
 	if dupErr != nil {
 		return 0, dupErr
 	}
-	syscall.CloseOnExec(dup)
 	return dup, nil
 }

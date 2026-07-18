@@ -2,6 +2,7 @@ package maws
 
 import (
 	"bufio"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -106,12 +107,17 @@ func (u *Upgrader) handshake(w http.ResponseWriter, r *http.Request) (net.Conn, 
 	if !httphead.TokenListContains(r.Header["Upgrade"], "websocket") {
 		return rejectErr(w, http.StatusBadRequest, "'Upgrade' header missing 'websocket' token")
 	}
-	if !httphead.TokenListContains(r.Header["Sec-Websocket-Version"], "13") {
-		// RFC 6455 §4.4: advertise the version we support so the client can retry
+	// RFC 6455 4.2.1 requires the value to be exactly "13", not a comma list
+	if versions := r.Header.Values("Sec-Websocket-Version"); len(versions) != 1 || strings.TrimSpace(versions[0]) != "13" {
+		// RFC 6455 4.4: advertise the version we support so the client can retry
 		w.Header().Set("Sec-WebSocket-Version", "13")
 		return rejectErr(w, http.StatusBadRequest, "unsupported Sec-WebSocket-Version (need 13)")
 	}
-	if !u.originAllowed(r) {
+	allowed, err := u.originAllowed(r)
+	if err != nil {
+		return rejectErr(w, http.StatusInternalServerError, err.Error())
+	}
+	if !allowed {
 		return rejectErr(w, http.StatusForbidden, "request origin not allowed")
 	}
 	challengeKey := r.Header.Get("Sec-Websocket-Key")
@@ -175,32 +181,40 @@ func (u *Upgrader) maxMessageSize() int64 {
 
 // originAllowed reports whether the request's Origin is permitted. A missing
 // Origin and same-origin requests are always allowed; otherwise the origin host
-// must match one of OriginPatterns
-func (u *Upgrader) originAllowed(r *http.Request) bool {
+// must match one of OriginPatterns. A malformed pattern does not stop the other
+// patterns from matching, and is surfaced as an error only when nothing matched
+// so a misconfiguration is reported rather than silently denying every origin
+func (u *Upgrader) originAllowed(r *http.Request) (bool, error) {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
-		return true
+		return true, nil
 	}
 	ou, err := url.Parse(origin)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	host := strings.ToLower(ou.Host)
 	if strings.EqualFold(host, r.Host) {
-		return true
+		return true, nil
 	}
-	if u.OriginPatterns == nil {
-		return false
-	}
+	var badPattern error
 	for _, pat := range u.OriginPatterns {
 		if pat == "*" {
-			return true
+			return true, nil
 		}
-		if ok, _ := path.Match(strings.ToLower(pat), host); ok {
-			return true
+		ok, err := path.Match(strings.ToLower(pat), host)
+		if err != nil {
+			badPattern = fmt.Errorf("ws: malformed origin pattern %q: %w", pat, err)
+			continue
+		}
+		if ok {
+			return true, nil
 		}
 	}
-	return false
+	if badPattern != nil {
+		return false, badPattern
+	}
+	return false, nil
 }
 
 // prefixConn serves a prerecorded byte prefix before reading from the underlying

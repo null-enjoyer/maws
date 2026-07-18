@@ -49,6 +49,10 @@ const engineReadyCap = 128
 // a single event-loop goroutine. Reads, parsing, handler dispatch and writes
 // for a given connection all run on that connection's shard loop, so a Handler
 // never needs its own locking for per-connection state
+//
+// The Engine drives the raw socket fd through epoll and cannot own a
+// *tls.Conn, so it serves plaintext (ws://) only. Handler rejects TLS requests
+// before the handshake; terminate TLS at a proxy ahead of the Engine
 type Engine struct {
 	handler      Handler      // required per-message callback
 	openHandler  OpenHandler  // optional open callback (nil if unimplemented)
@@ -127,10 +131,20 @@ func NewEngine(h Handler, opts EngineOptions) (*Engine, error) {
 // Handler returns an http.Handler that performs the WebSocket handshake and
 // hands the resulting socket to the engine. After upgrade the HTTP goroutine
 // returns immediately; the connection is thereafter driven by its shard loop
+//
+// The engine dups the raw socket fd and cannot drive a *tls.Conn, so it serves
+// plaintext connections only: a request arriving over TLS is rejected with HTTP
+// 400 before the handshake. Terminate TLS at a proxy in front of the Engine
 func (e *Engine) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if e.closed.Load() {
 			http.Error(w, "server shutting down", http.StatusServiceUnavailable)
+			return
+		}
+		if r.TLS != nil {
+			// The engine cannot epoll a *tls.Conn fd; reject before the
+			// handshake so the drop is observable rather than a silent failure
+			http.Error(w, "engine does not support TLS connections", http.StatusBadRequest)
 			return
 		}
 		netConn, br, subprotocol, compressed, err := e.upgrader.handshake(w, r)
@@ -184,16 +198,21 @@ func (e *Engine) register(netConn net.Conn, br *bufio.Reader, subprotocol string
 		deflate:     compressed,
 	}
 
-	// Re-check shutdown after building state: drop the fd rather than enqueue
-	// onto a dying loop
+	// The shutdown recheck and the enqueue are atomic under regMu against
+	// Engine.Close, which sets s.stopping under the same lock. Either we observe
+	// stopping and drop the fd, or we enqueue before Close sets it and the
+	// loop's final runTasks drains the task (registerConn then closes the fd
+	// itself, since it re-checks stopping). Neither path can strand a duped fd
+	s.regMu.Lock()
 	if e.closed.Load() || s.stopping.Load() {
+		s.regMu.Unlock()
 		_ = syscall.Close(fd)
 		return errEngineShutdown
 	}
-
 	// Registration (epoll Add, open callback, pipelined replay) must run on the
 	// shard goroutine
 	s.enqueue(func() { s.registerConn(ec, pipelined) })
+	s.regMu.Unlock()
 	return nil
 }
 
@@ -213,9 +232,14 @@ func (e *Engine) Count() int {
 func (e *Engine) Close() error {
 	e.closeOnce.Do(func() {
 		e.closed.Store(true)
-		// Signal stop and wake every loop first so they drain in parallel
+		// Signal stop and wake every loop first so they drain in parallel.
+		// stopping is set under regMu so it is ordered against a concurrent
+		// register: a register that already enqueued its task runs before the
+		// loop exits, one that has not enqueued yet observes stopping and drops
 		for _, s := range e.shards {
+			s.regMu.Lock()
 			s.stopping.Store(true)
+			s.regMu.Unlock()
 			_ = s.poller.Wake()
 		}
 		for _, s := range e.shards {
@@ -245,6 +269,10 @@ type shard struct {
 
 	taskMu sync.Mutex // guards tasks
 	tasks  []func()   // cross-goroutine work to run on the loop
+
+	// regMu orders register's shutdown recheck + enqueue against Engine.Close
+	// setting stopping. Lock order: regMu -> taskMu -> poller.mu
+	regMu sync.Mutex
 
 	count    int64         // atomic; summed by Count
 	stopping atomic.Bool   // set to request loop shutdown
@@ -350,6 +378,10 @@ func (s *shard) loop() {
 		}
 		s.runTasks()
 		if s.stopping.Load() {
+			// Final drain: a registerConn task enqueued just before stopping was
+			// set may still be queued. Run it so it closes its duped fd (it
+			// re-checks stopping and skips Add) rather than leaking it
+			s.runTasks()
 			s.shutdownConns()
 			return
 		}
@@ -420,10 +452,11 @@ func (s *shard) handleReady(r epoll.Ready) {
 	}
 }
 
-// onReadable drains the socket on an edge-triggered epoll, so it reads until
-// EAGAIN to avoid missing a future readiness edge. Coalescing is bounded by read
-// count, spin count and a wall-clock deadline so one connection cannot monopolize
-// the shard. Loop-only
+// onReadable drains the socket under level-triggered epoll: it coalesces the
+// available data in one pass, reading until EAGAIN, bounded by read count, spin
+// count and a wall-clock deadline so one connection cannot monopolize the shard
+// Stopping early is safe - level-triggered epoll re-signals on the next Wait
+// while the socket stays readable. Loop-only
 func (s *shard) onReadable(ec *engineConn) {
 	reads := 0
 	var deadline int64
@@ -432,9 +465,9 @@ func (s *shard) onReadable(ec *engineConn) {
 		if err != nil {
 			switch err {
 			case syscall.EAGAIN:
-				// Drained: stop even mid-frame. Edge-triggered epoll re-signals
-				// when more arrives; busy-waiting here only pins CPU and starves
-				// the peer still sending those bytes
+				// Drained: stop even mid-frame. Level-triggered epoll re-signals
+				// on the next Wait when more arrives; busy-waiting here only pins
+				// CPU and starves the peer still sending those bytes
 				return
 			case syscall.EINTR:
 				continue
@@ -451,22 +484,22 @@ func (s *shard) onReadable(ec *engineConn) {
 			s.teardown(ec, io.EOF)
 			return
 		}
-		if ec.lingering {
-			// Post-close: draining only to observe EOF; inbound data discarded
-			continue
+		if !ec.lingering {
+			s.feed(ec, s.readBuf[:n])
+			if ec.tornDown.Load() {
+				return
+			}
+			// Short read between messages means the socket is almost certainly
+			// drained; return without a speculative extra read. (feed always
+			// built the parser; the nil check guards future reordering.)
+			if n < len(s.readBuf) && (ec.parser == nil || !ec.parser.InMessage()) {
+				return
+			}
 		}
-		s.feed(ec, s.readBuf[:n])
-		if ec.tornDown.Load() {
-			return
-		}
-		// Short read between messages means the socket is almost certainly
-		// drained; return without a speculative extra read. (feed always built
-		// the parser; the nil check guards future reordering.)
-		if n < len(s.readBuf) && (ec.parser == nil || !ec.parser.InMessage()) {
-			return
-		}
-		// Full buffer or short read mid-message: more may be pending, keep
-		// reading within the bounds
+		// Post-close (lingering) we discard inbound data but still fall through
+		// to the fairness accounting, so a peer flooding after our close is
+		// bounded by the same read-budget and wall-clock deadline. Otherwise:
+		// full buffer or short read mid-message, more may be pending, keep reading
 		reads++
 		if reads >= coalesceReadBudget {
 			return
@@ -645,11 +678,12 @@ type engineConn struct {
 	tornDown   atomic.Bool // set once teardown has run; makes it idempotent
 	noDispatch atomic.Bool // set by Close; suppresses remaining coalesced dispatch
 
-	wmu           sync.Mutex // guards wq, woff, epolloutArmed, closed
+	wmu           sync.Mutex // guards wq, woff, epolloutArmed, closed, overLimit
 	wq            []byte     // outbound queue (unsent + sent prefix)
 	woff          int        // offset of first unsent byte in wq
 	epolloutArmed bool
 	closed        bool
+	overLimit     bool // slow-consumer teardown already scheduled
 }
 
 // ensureParser builds the frame parser on first inbound data, so a connection
@@ -727,7 +761,8 @@ func (ec *engineConn) Control(op proto.Opcode, data []byte) error {
 // Write attempts an immediate non-blocking send and queues whatever the kernel
 // rejects, arming EPOLLOUT so onWritable finishes the flush. A write that would
 // push the backlog past WriteQueueLimit is rejected with errEngineSlowConsumer
-// rather than queued. Safe off the shard loop; serialized by wmu
+// and schedules a slow-consumer teardown, rather than being queued or left
+// half-written on the wire. Safe off the shard loop; serialized by wmu
 func (ec *engineConn) Write(p []byte) (int, error) {
 	ec.wmu.Lock()
 	defer ec.wmu.Unlock()
@@ -736,9 +771,15 @@ func (ec *engineConn) Write(p []byte) (int, error) {
 	}
 	total := len(p)
 	tail := p
+	lim := ec.shard.e.wqLimit
 	// Direct write only when the queue is empty; otherwise append behind the
 	// pending bytes to preserve ordering
 	if len(ec.wq) == ec.woff {
+		// Reject before touching the wire so an over-limit write never leaves a
+		// partial frame the peer cannot resynchronize from
+		if lim > 0 && total > lim {
+			return 0, ec.overLimitLocked()
+		}
 		n, err := writeOnce(ec.fd, p)
 		if err != nil && err != syscall.EAGAIN && err != syscall.EWOULDBLOCK {
 			return 0, err
@@ -753,8 +794,8 @@ func (ec *engineConn) Write(p []byte) (int, error) {
 		ec.woff = 0
 		tail = p[n:]
 	}
-	if lim := ec.shard.e.wqLimit; lim > 0 && len(ec.wq)-ec.woff+len(tail) > lim {
-		return 0, errEngineSlowConsumer
+	if lim > 0 && len(ec.wq)-ec.woff+len(tail) > lim {
+		return 0, ec.overLimitLocked()
 	}
 	ec.wq = append(ec.wq, tail...)
 	ec.armEpolloutLocked()
@@ -773,7 +814,13 @@ func (ec *engineConn) writeFrame(header, payload []byte) (int, error) {
 	}
 	total := len(header) + len(payload)
 	hoff, poff := 0, 0
+	lim := ec.shard.e.wqLimit
 	if len(ec.wq) == ec.woff {
+		// Reject before the writev so an over-limit frame never lands partially
+		// on the wire
+		if lim > 0 && total > lim {
+			return 0, ec.overLimitLocked()
+		}
 		n, err := writevOnce(ec.fd, header, payload)
 		if err != nil && err != syscall.EAGAIN && err != syscall.EWOULDBLOCK {
 			return 0, err
@@ -795,13 +842,26 @@ func (ec *engineConn) writeFrame(header, payload []byte) (int, error) {
 			hoff = len(header)
 		}
 	}
-	if lim := ec.shard.e.wqLimit; lim > 0 && len(ec.wq)-ec.woff+(len(header)-hoff)+(len(payload)-poff) > lim {
-		return 0, errEngineSlowConsumer
+	if lim > 0 && len(ec.wq)-ec.woff+(len(header)-hoff)+(len(payload)-poff) > lim {
+		return 0, ec.overLimitLocked()
 	}
 	ec.wq = append(ec.wq, header[hoff:]...)
 	ec.wq = append(ec.wq, payload[poff:]...)
 	ec.armEpolloutLocked()
 	return total, nil
+}
+
+// overLimitLocked handles an outbound-queue overflow: it schedules a
+// slow-consumer teardown on the shard loop (which releases the fd and the shard
+// count) and returns the cause. Scheduling once per connection keeps repeated
+// over-limit writes from enqueuing duplicate teardowns. Must hold wmu
+func (ec *engineConn) overLimitLocked() error {
+	if !ec.overLimit {
+		ec.overLimit = true
+		s := ec.shard
+		s.enqueue(func() { s.teardown(ec, errEngineSlowConsumer) })
+	}
+	return errEngineSlowConsumer
 }
 
 // armEpolloutLocked registers writable interest so onWritable flushes the queue
@@ -877,6 +937,11 @@ func writeOnce(fd int, p []byte) (int, error) {
 // pins the backing arrays so the GC cannot move or collect them while the kernel
 // reads from the iovec pointers
 func writevOnce(fd int, h, p []byte) (int, error) {
+	// An empty header would make &h[0] an out-of-range index; fall back to a
+	// plain write of the payload
+	if len(h) == 0 {
+		return writeOnce(fd, p)
+	}
 	var iov [2]syscall.Iovec
 	iov[0].Base = &h[0]
 	iov[0].SetLen(len(h))

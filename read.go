@@ -129,7 +129,7 @@ func (c *Conn) advanceFrame() error {
 		}
 	}
 	// Read limit is enforced on the cumulative (still-compressed) size
-	if c.readLimit > 0 && c.readMsgCount > c.readLimit {
+	if limit := c.readLimit.Load(); limit > 0 && c.readMsgCount > limit {
 		_ = c.writeControl(frame.OpClose, formatClose(StatusMessageTooBig, ""))
 		return c.fatalReadError(errReadLimit)
 	}
@@ -288,6 +288,12 @@ func (c *Conn) drainValidate(n int64) error {
 // an io.Reader that streams that message's payload (unmasked, and decompressed
 // when permessage-deflate is in use). The reader is valid only until the next
 // call to NextReader or ReadMessage; a superseded reader returns io.EOF
+//
+// Any read error is terminal for the read side and is latched: a read that fails
+// mid-frame - including a read deadline firing - leaves framing at an arbitrary
+// offset that cannot be resumed, so the same error is returned by every later
+// read. Use a read deadline only to bound the wait for a whole message, not to
+// pause and retry a partial read
 func (c *Conn) NextReader() (MessageType, io.Reader, error) {
 	mt, err := c.beginMessage()
 	if err != nil {
@@ -381,6 +387,11 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 	if c.readCompressed {
 		return c.writeInflatedTo(w, r.gen)
 	}
+	// The direct-from-bufio path copies each chunk into this pooled scratch before
+	// Discard+Write, so a re-entrant w.Write that refills bufio cannot corrupt a
+	// slice still aliasing bufio's buffer. It is pooled, so drain stays 0-alloc
+	scratch := pool.Get(32 << 10)
+	defer pool.Put(scratch)
 	var total int64
 	for {
 		// w.Write is user code and may re-enter the connection (NextReader),
@@ -405,8 +416,8 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 		}
 		if c.br.Buffered() == 0 && c.readRemaining >= int64(c.br.Size()) {
 			// Large frame, empty buffer: bufio would bypass its buffer for a
-			// same-size Read, so stream through a pooled scratch instead
-			n, err := c.writeScratchTo(w, r.gen)
+			// same-size Read, so stream through the shared pooled scratch instead
+			n, err := c.writeScratchTo(w, r.gen, scratch)
 			total += n
 			if err != nil {
 				return total, err
@@ -424,8 +435,14 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 		if int64(n) > c.readRemaining {
 			n = int(c.readRemaining)
 		}
+		// Bound by the scratch; a larger buffered window is served in later passes
+		if n > len(*scratch) {
+			n = len(*scratch)
+		}
 		chunk, _ := c.br.Peek(n)
-		nw, err := c.writeChunkTo(w, chunk, n)
+		buf := (*scratch)[:n]
+		copy(buf, chunk)
+		nw, err := c.writeChunkTo(w, buf, n)
 		total += int64(nw)
 		if err != nil {
 			return total, err
@@ -433,13 +450,11 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 	}
 }
 
-// writeScratchTo streams the current frame's payload into w through a pooled
-// scratch buffer while the bufio buffer stays empty and at least a buffer's
-// worth of the frame remains. Each read is capped at readRemaining so it never
-// swallows the next header; the loop also stops once gen goes stale
-func (c *Conn) writeScratchTo(w io.Writer, gen uint64) (int64, error) {
-	scratch := pool.Get(32 << 10)
-	defer pool.Put(scratch)
+// writeScratchTo streams the current frame's payload into w through the caller's
+// pooled scratch buffer while the bufio buffer stays empty and at least a
+// buffer's worth of the frame remains. Each read is capped at readRemaining so it
+// never swallows the next header; the loop also stops once gen goes stale
+func (c *Conn) writeScratchTo(w io.Writer, gen uint64, scratch *[]byte) (int64, error) {
 	var total int64
 	for gen == c.readerGen && c.br.Buffered() == 0 && c.readRemaining >= int64(c.br.Size()) {
 		buf := *scratch
@@ -502,6 +517,8 @@ const maxReadAheadAlloc = 64 << 10
 
 // ReadMessage reads the next data message in full and returns its type and
 // payload in a newly allocated slice. It is a convenience wrapper over NextReader
+// and inherits its terminal-error semantics: a read timeout or any other read
+// error is latched and not resumable
 func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	mt, r, err := c.NextReader()
 	if err != nil {
@@ -517,10 +534,10 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	if ahead > maxReadAheadAlloc {
 		ahead = maxReadAheadAlloc
 	}
-	if c.readLimit > 0 && c.readPeakHint > 0 {
+	if limit := c.readLimit.Load(); limit > 0 && c.readPeakHint > 0 {
 		hint := int64(c.readPeakHint)
-		if hint > c.readLimit {
-			hint = c.readLimit
+		if hint > limit {
+			hint = limit
 		}
 		// +1 spare so the terminating EOF read is taken via r.Read instead of
 		// tripping the len==cap growth check and forcing a reallocation

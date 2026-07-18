@@ -323,6 +323,26 @@ func TestIsValidReceivedCloseCode(t *testing.T) {
 	}
 }
 
+func TestIsValidSentCloseCode(t *testing.T) {
+	// The sendable set must mirror the receivable set exactly, so 1012, 1013, and
+	// 1014 stay sendable and 1004/1005/1006/1015 stay rejected
+	for c := -1; c <= 5001; c++ {
+		if got, want := frame.IsValidSentCloseCode(c), frame.IsValidReceivedCloseCode(c); got != want {
+			t.Errorf("IsValidSentCloseCode(%d) = %v, want %v (must mirror received set)", c, got, want)
+		}
+	}
+	for _, c := range []int{1000, 1011, 1012, 1013, 1014, 3000, 4999} {
+		if !frame.IsValidSentCloseCode(c) {
+			t.Errorf("IsValidSentCloseCode(%d) = false, want true", c)
+		}
+	}
+	for _, c := range []int{999, 1004, 1005, 1006, 1015, 5000} {
+		if frame.IsValidSentCloseCode(c) {
+			t.Errorf("IsValidSentCloseCode(%d) = true, want false", c)
+		}
+	}
+}
+
 func TestParseClose(t *testing.T) {
 	t.Run("empty payload means no status", func(t *testing.T) {
 		code, reason, err := frame.ParseClose(nil)

@@ -81,8 +81,8 @@ func (c *Conn) shouldCompressData(op frame.Opcode, n int) bool {
 // decompressCap returns the maximum allowed decompressed message size: the
 // configured read limit, or 0 (unlimited) when the limit is disabled
 func (c *Conn) decompressCap() int {
-	if c.readLimit > 0 {
-		return int(c.readLimit)
+	if limit := c.readLimit.Load(); limit > 0 {
+		return int(limit)
 	}
 	return 0
 }
