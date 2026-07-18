@@ -307,10 +307,9 @@ func TestValidateRSV(t *testing.T) {
 
 func TestIsValidReceivedCloseCode(t *testing.T) {
 	valid := []int{1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011,
-		1012, 1013,
+		1012, 1013, 1014,
 		3000, 3500, 3999, 4000, 4500, 4999}
 	invalid := []int{-1, 0, 1, 999, 1004, 1005, 1006,
-		1014,
 		1015, 1016, 1017, 1999, 2000, 2999, 5000, 5001, 65535}
 	for _, c := range valid {
 		if !frame.IsValidReceivedCloseCode(c) {

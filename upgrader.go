@@ -121,7 +121,7 @@ func (u *Upgrader) handshake(w http.ResponseWriter, r *http.Request) (net.Conn, 
 
 	subprotocol := ""
 	if u.Subprotocols != nil {
-		offered := httphead.ParseTokenList([]string{r.Header.Get("Sec-Websocket-Protocol")})
+		offered := httphead.ParseTokenList(r.Header.Values("Sec-Websocket-Protocol"))
 		subprotocol = httphead.SelectSubprotocol(u.Subprotocols, offered)
 	}
 

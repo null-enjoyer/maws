@@ -58,6 +58,10 @@ type Dialer struct {
 	// Headers reserved for the WebSocket handshake (see mandatoryRequestHeaders)
 	// are ignored and cannot be overridden
 	Header http.Header
+
+	// Host, when non-empty, overrides the Host header sent with the upgrade
+	// request, replacing the value derived from the URL
+	Host string
 }
 
 // DefaultDialer is the zero-value Dialer used by the package-level Dial
@@ -108,7 +112,7 @@ func (d *Dialer) Dial(ctx context.Context, urlStr string) (*Conn, *http.Response
 		return nil, nil, err
 	}
 
-	return d.handshakeOver(transport, requestURI, hostHeader, deadline, hasDeadline)
+	return d.handshakeOver(ctx, transport, requestURI, hostHeader, deadline, hasDeadline, true)
 }
 
 // DialConn performs the WebSocket opening handshake over an already-established
@@ -126,7 +130,7 @@ func (d *Dialer) DialConn(ctx context.Context, nc net.Conn, urlStr string) (*Con
 		defer cancel()
 	}
 	deadline, hasDeadline := ctx.Deadline()
-	return d.handshakeOver(nc, requestURI, hostHeader, deadline, hasDeadline)
+	return d.handshakeOver(ctx, nc, requestURI, hostHeader, deadline, hasDeadline, false)
 }
 
 // parseDialURL splits a ws:// or wss:// URL into the dial address, hostname (TLS
@@ -152,10 +156,12 @@ func (d *Dialer) parseDialURL(urlStr string) (addr, hostname, hostHeader, reques
 		port = defaultPort
 	}
 	addr = net.JoinHostPort(hostname, port)
-	// Omit the port from the Host header when it is the scheme default
-	hostHeader = hostname
-	if port != defaultPort {
-		hostHeader = net.JoinHostPort(hostname, port)
+	// Keep IPv6 literals bracketed, and omit the port only when it is the default
+	hostHeader = net.JoinHostPort(hostname, port)
+	if port == defaultPort {
+		if i := strings.LastIndexByte(hostHeader, ':'); i != -1 {
+			hostHeader = hostHeader[:i]
+		}
 	}
 	requestURI = u.EscapedPath()
 	if requestURI == "" {
@@ -168,23 +174,71 @@ func (d *Dialer) parseDialURL(urlStr string) (addr, hostname, hostHeader, reques
 }
 
 // handshakeOver runs the opening handshake over an established transport,
-// returning the wrapped Conn on success and closing the transport on any failure
-// The bufio.Reader it creates is handed to the Conn so bytes already buffered
-// past the response headers are not lost
-func (d *Dialer) handshakeOver(transport net.Conn, requestURI, hostHeader string, deadline time.Time, hasDeadline bool) (*Conn, *http.Response, error) {
+// returning the wrapped Conn on success. ownsTransport reports whether this
+// dialer created the transport: when true it is closed on any failure, when
+// false (a caller-supplied transport) it is left open. The bufio.Reader it
+// creates is handed to the Conn so bytes already buffered past the response
+// headers are not lost
+func (d *Dialer) handshakeOver(ctx context.Context, transport net.Conn, requestURI, hostHeader string, deadline time.Time, hasDeadline, ownsTransport bool) (*Conn, *http.Response, error) {
+	if d.Host != "" {
+		hostHeader = d.Host
+	}
+
+	closeOwned := func() {
+		if ownsTransport {
+			_ = transport.Close()
+		}
+	}
+	ioErr := func(err error, msg string) error {
+		closeOwned()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return fmt.Errorf(msg, err)
+	}
+
+	// Interrupt the blocking handshake I/O when the context is done, closing a
+	// transport that rejects a past deadline
+	watched := ctx.Done() != nil
+	stop := make(chan struct{})
+	watcherDone := make(chan struct{})
+	if watched {
+		go func() {
+			defer close(watcherDone)
+			select {
+			case <-ctx.Done():
+				if err := transport.SetDeadline(time.Unix(1, 0)); err != nil {
+					_ = transport.Close()
+				}
+			case <-stop:
+			}
+		}()
+	} else {
+		close(watcherDone)
+	}
+	stopWatcher := func() {
+		close(stop)
+		<-watcherDone
+	}
+
 	if hasDeadline {
-		_ = transport.SetDeadline(deadline)
+		if err := transport.SetDeadline(deadline); err != nil && !watched {
+			stopWatcher()
+			closeOwned()
+			return nil, nil, fmt.Errorf("ws: set handshake deadline: %w", err)
+		}
 	}
 
 	key, err := httphead.GenerateKey()
 	if err != nil {
-		_ = transport.Close()
+		stopWatcher()
+		closeOwned()
 		return nil, nil, fmt.Errorf("ws: cannot generate Sec-WebSocket-Key: %w", err)
 	}
 
 	if _, err := transport.Write(d.buildRequest(requestURI, hostHeader, key)); err != nil {
-		_ = transport.Close()
-		return nil, nil, fmt.Errorf("ws: write handshake request: %w", err)
+		stopWatcher()
+		return nil, nil, ioErr(err, "ws: write handshake request: %w")
 	}
 
 	readBufSize := d.ReadBufferSize
@@ -194,18 +248,20 @@ func (d *Dialer) handshakeOver(transport net.Conn, requestURI, hostHeader string
 	br := bufio.NewReaderSize(transport, readBufSize)
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
 	if err != nil {
-		_ = transport.Close()
-		return nil, nil, fmt.Errorf("ws: read handshake response: %w", err)
+		stopWatcher()
+		return nil, nil, ioErr(err, "ws: read handshake response: %w")
 	}
 
 	c, err := d.finishHandshake(transport, br, resp, key)
 	if err != nil {
-		_ = transport.Close()
+		stopWatcher()
+		closeOwned()
 		return nil, resp, err
 	}
 
+	stopWatcher()
 	// Clear the handshake deadline; per-operation deadlines take over
-	if hasDeadline {
+	if hasDeadline || watched {
 		_ = transport.SetDeadline(time.Time{})
 	}
 	return c, resp, nil

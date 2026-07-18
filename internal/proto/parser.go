@@ -2,6 +2,7 @@ package proto
 
 import (
 	"encoding/binary"
+	"math"
 	"math/bits"
 	"slices"
 
@@ -244,6 +245,9 @@ func (p *Parser) beginFrame(hdr []byte) error {
 	// Continuation frames extend the in-flight message; a data frame starts a
 	// fresh one and resets all message-level state
 	if h.Opcode == frame.OpContinuation {
+		if h.Length > math.MaxInt64-p.msgCount {
+			return &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
+		}
 		p.msgCount += h.Length
 	} else {
 		p.msgCount = h.Length
@@ -507,7 +511,7 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 	// Bound buffered compressed input by the inflate cap: no point accumulating
 	// more than could ever inflate within budget
 	capLimit := p.decompressCap()
-	if len(p.compBuf) > capLimit {
+	if capLimit > 0 && len(p.compBuf) > capLimit {
 		if p.compRef != nil {
 			pool.PutMid(p.compRef)
 			p.compRef = nil
@@ -617,17 +621,18 @@ func (p *Parser) handleClose(payload []byte) error {
 }
 
 // decompressCap is the maximum allowed inflated message size: the configured
-// read limit, or a default cap when unlimited
+// read limit, or 0 (unlimited) when the limit is disabled
 func (p *Parser) decompressCap() int {
 	if p.cfg.ReadLimit > 0 {
 		return int(p.cfg.ReadLimit)
 	}
-	return defaultMaxMessageSize
+	return 0
 }
 
 // endFrame clears per-frame state and resets the header accumulator
 func (p *Parser) endFrame() {
 	p.inFrame = false
+	p.remaining = 0
 	p.hdrLen = 0
 	p.hdrNeed = 0
 }

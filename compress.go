@@ -79,12 +79,12 @@ func (c *Conn) shouldCompressData(op frame.Opcode, n int) bool {
 }
 
 // decompressCap returns the maximum allowed decompressed message size: the
-// configured read limit if set, otherwise the package default
+// configured read limit, or 0 (unlimited) when the limit is disabled
 func (c *Conn) decompressCap() int {
 	if c.readLimit > 0 {
 		return int(c.readLimit)
 	}
-	return defaultMaxMessageSize
+	return 0
 }
 
 // compress deflates src and returns the compressed bytes. It reuses the inline
@@ -122,12 +122,13 @@ func (c *Conn) compress(src []byte) ([]byte, error) {
 // previous inflated length, so steady same-size traffic inflates in place instead
 // of rebuilding the buffer by doubling from 512 bytes on every message
 func (c *Conn) decompress(comp []byte) ([]byte, error) {
+	capLimit := c.decompressCap()
 	dst := c.readInflated[:0]
-	if hint := c.readInflatedHint; hint >= pool.MinMid && hint <= pool.MaxMid && hint <= c.decompressCap() {
+	if hint := c.readInflatedHint; hint >= pool.MinMid && hint <= pool.MaxMid && (capLimit <= 0 || hint <= capLimit) {
 		c.readInflatedRef = pool.GetMid(hint)
 		dst = (*c.readInflatedRef)[:0]
 	}
-	out, err := pmd.PoolFor(c.flateFactory).Decompress(dst, comp, c.decompressCap())
+	out, err := pmd.PoolFor(c.flateFactory).Decompress(dst, comp, capLimit)
 	if err != nil {
 		c.releaseInflated()
 		return nil, err
@@ -171,7 +172,7 @@ func (c *Conn) startCompBuf(capLimit int) []byte {
 	if c.readFinal && c.readRemaining <= int64(pool.MaxMid) {
 		size = int(c.readRemaining)
 	}
-	if size >= pool.MinMid && size <= pool.MaxMid && size <= capLimit {
+	if size >= pool.MinMid && size <= pool.MaxMid && (capLimit <= 0 || size <= capLimit) {
 		c.readCompRef = pool.GetMid(size)
 		return (*c.readCompRef)[:0]
 	}
@@ -198,7 +199,7 @@ func (c *Conn) collectCompressed() ([]byte, error) {
 	for {
 		for c.readRemaining > 0 {
 			// Bound compressed input by the cap; reject oversized without reading all
-			if len(buf) > capLimit {
+			if capLimit > 0 && len(buf) > capLimit {
 				_ = c.writeControl(frame.OpClose, formatClose(StatusMessageTooBig, ""))
 				c.readCompBuf = buf
 				return nil, c.fatalReadError(errReadLimit)

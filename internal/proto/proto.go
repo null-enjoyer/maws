@@ -36,8 +36,6 @@ const (
 	StatusNoStatusReceived Status = 1005
 )
 
-const defaultMaxMessageSize = 32 << 20
-
 // Config configures a Parser
 type Config struct {
 	IsServer     bool
