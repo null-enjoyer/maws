@@ -4,6 +4,7 @@ import (
 	"compress/flate"
 	"fmt"
 	"io"
+	"reflect"
 	"sync"
 	"sync/atomic"
 )
@@ -115,10 +116,16 @@ var defaultPool = newPool(stdlibFactory{})
 var poolReg sync.Map
 
 // PoolFor returns the Pool bound to f, creating it on first use; a nil factory
-// maps to the stdlib-backed default pool
+// maps to the stdlib-backed default pool. A comparable factory is memoized in
+// poolReg so its codecs are reused across messages. A non-comparable factory (a
+// legal value type with a slice, map, or func field) would panic as a sync.Map
+// key, so it gets a fresh unshared pool - correctness over cross-message reuse.
 func PoolFor(f FlateFactory) *Pool {
 	if f == nil {
 		return defaultPool
+	}
+	if !reflect.TypeOf(f).Comparable() {
+		return newPool(f)
 	}
 	if v, ok := poolReg.Load(f); ok {
 		return v.(*Pool)
