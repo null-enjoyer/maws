@@ -226,6 +226,56 @@ func runProto(corpus []byte, deflate bool) diffResult {
 	}
 }
 
+// runProtoChunked feeds the corpus to the push parser in the slices produced by
+// chunk, exercising the split-header and coalesce/MaskCopy paths that a single
+// whole-corpus Parse never reaches. Parse consumes all input on success, so each
+// chunk is fresh bytes; feeding stops at the first fatal error
+func runProtoChunked(corpus []byte, deflate bool, chunk func([]byte) [][]byte) diffResult {
+	p := proto.NewParser(proto.Config{IsServer: true, Deflate: deflate, ReadLimit: diffReadLimit})
+	sink := &recSink{}
+	var err error
+	for _, part := range chunk(append([]byte(nil), corpus...)) {
+		if _, err = p.Parse(part, sink); err != nil {
+			break
+		}
+	}
+	return diffResult{
+		messages: sink.messages,
+		pongs:    sink.pings,
+		terminal: protoTerminal(err),
+	}
+}
+
+// byteChunks splits b into one-byte slices, the maximum-split boundary
+func byteChunks(b []byte) [][]byte {
+	out := make([][]byte, 0, len(b))
+	for i := range b {
+		out = append(out, b[i:i+1])
+	}
+	return out
+}
+
+// randChunks splits b into deterministic small chunks (1..7 bytes) driven by a
+// seeded xorshift, so header/frame boundaries land at varied offsets
+func randChunks(seed uint64) func([]byte) [][]byte {
+	return func(b []byte) [][]byte {
+		var out [][]byte
+		x := seed | 1
+		for i := 0; i < len(b); {
+			x ^= x << 13
+			x ^= x >> 7
+			x ^= x << 17
+			n := int(x%7) + 1
+			if i+n > len(b) {
+				n = len(b) - i
+			}
+			out = append(out, b[i:i+n])
+			i += n
+		}
+		return out
+	}
+}
+
 func protoTerminal(err error) diffTerminal {
 	if err == nil {
 		return diffTerminal{kind: "eof"}
@@ -365,6 +415,10 @@ func TestDifferentialPullVsPush(t *testing.T) {
 			push := runProto(v.frames, v.deflate)
 			compareDiff(t, pull, push)
 			compareDiff(t, runBlockingWriteTo(v.frames, v.deflate), push)
+			// Same corpus, split across Parse boundaries: the push parser must
+			// decode identically byte-at-a-time and under a random chunker
+			compareDiff(t, pull, runProtoChunked(v.frames, v.deflate, byteChunks))
+			compareDiff(t, pull, runProtoChunked(v.frames, v.deflate, randChunks(0x9e3779b97f4a7c15)))
 		})
 	}
 }

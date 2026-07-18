@@ -44,7 +44,10 @@ func classIndex(n int) (int, bool) {
 	return bits.Len(uint(n-1)) - minBits, true
 }
 
-// Get returns a buffer of length n, drawn from its pooled size class when n is within range and otherwise freshly allocated
+// Get returns a buffer of length n, drawn from its pooled size class when n is within range and otherwise freshly allocated.
+// The contents of the returned buffer's [0:n] are undefined - the free-list is
+// process-global and reused across connections, so callers must overwrite the
+// bytes before exposing them
 func Get(n int) *[]byte {
 	idx, ok := classIndex(n)
 	if !ok {

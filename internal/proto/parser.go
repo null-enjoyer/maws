@@ -43,6 +43,10 @@ const (
 type Parser struct {
 	cfg Config
 
+	// fatalErr latches the first protocol or close violation so a later Parse
+	// cannot resync, matching the stuck-fatal pull reader
+	fatalErr error
+
 	// hdrNeed is the total header size, learned once the first 2 bytes are in
 	hdr     [frame.MaxHeaderSize]byte
 	hdrLen  int
@@ -87,12 +91,24 @@ func NewParser(cfg Config) *Parser { return &Parser{cfg: cfg} }
 // fragmented) data message
 func (p *Parser) InMessage() bool { return p.remaining > 0 || p.msgType != 0 }
 
-// Parse consumes as many bytes from in as it can, invoking sink for each
-// completed message and control frame, and returns the count consumed. A short
-// return (consumed < len(in)) means more bytes are needed to finish a partial
-// header or frame; the caller re-presents the unconsumed tail on the next read
-// A non-nil error is fatal for the connection
-func (p *Parser) Parse(in []byte, sink Sink) (consumed int, err error) {
+// Parse consumes bytes from in, invoking sink for each completed message and
+// control frame, and returns the count consumed. On success it always consumes
+// all of in and retains any partial header or frame state internally, so the
+// caller feeds fresh bytes on the next read and never re-presents a tail. A
+// non-nil error is fatal for the connection and latches: every later Parse
+// returns that same error without consuming input
+func (p *Parser) Parse(in []byte, sink Sink) (int, error) {
+	if p.fatalErr != nil {
+		return 0, p.fatalErr
+	}
+	consumed, err := p.parse(in, sink)
+	if err != nil {
+		p.fatalErr = err
+	}
+	return consumed, err
+}
+
+func (p *Parser) parse(in []byte, sink Sink) (int, error) {
 	i := 0
 	for i < len(in) {
 		if !p.inFrame {
@@ -260,6 +276,16 @@ func (p *Parser) beginFrame(hdr []byte) error {
 		}
 		p.msgBuf = p.msgBuf[:0]
 		p.compBuf = p.compBuf[:0]
+		// A single unfragmented, uncompressed frame can alias the caller's buffer
+		// (see consumeData)
+		p.canAlias = h.FIN && !p.compressed
+	}
+	// Reject an over-limit message before presizing any reassembly buffer, so the
+	// push reader refuses without allocating like the pull reader
+	if p.cfg.ReadLimit > 0 && p.msgCount > p.cfg.ReadLimit {
+		return &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
+	}
+	if h.Opcode != frame.OpContinuation {
 		// compBuf size hint: exact frame length when unfragmented, else the
 		// previous message's compressed size (this total is not yet known)
 		var size int
@@ -275,16 +301,11 @@ func (p *Parser) beginFrame(hdr []byte) error {
 			p.compRef = pool.GetMid(size)
 			p.compBuf = (*p.compRef)[:0]
 		}
-		// A single unfragmented, uncompressed frame can alias the caller's buffer
-		// (see consumeData). Pre-grow msgBuf to the exact length as a fallback for
-		// when the frame instead arrives split across reads and disables aliasing
-		p.canAlias = h.FIN && !p.compressed
+		// Pre-grow msgBuf to the exact length as a fallback for when the frame
+		// arrives split across reads and disables aliasing
 		if p.canAlias && int64(cap(p.msgBuf)) < h.Length && h.Length <= presizeCap {
 			p.msgBuf = make([]byte, 0, h.Length)
 		}
-	}
-	if p.cfg.ReadLimit > 0 && p.msgCount > p.cfg.ReadLimit {
-		return &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
 	}
 	return nil
 }

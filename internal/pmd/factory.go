@@ -151,7 +151,6 @@ func (p *Pool) getReader() *Reader {
 
 func (p *Pool) putReader(r *Reader) {
 	r.tr.reset(nil)
-	r.br.Reset(nil)
 	p.readerPool.put(r)
 }
 

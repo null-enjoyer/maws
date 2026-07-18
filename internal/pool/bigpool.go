@@ -10,10 +10,13 @@ import (
 // sync.Pool between messages and re-fault the buffer, ruinous at these sizes
 // Idle memory is instead bounded by bigBudget (total) and bigPerClass (per class)
 const (
-	bigMinBits = 21 // smallest big class: 2 MiB
+	bigMinBits = 22 // smallest big class: 4 MiB
 	bigMaxBits = 28 // largest big class: 256 MiB
 
-	MinBig = 1 << bigMinBits // smallest length served by the big tier
+	// MinBig is MaxMid+1 so the mid and big tiers never share a size class: a
+	// 2 MiB buffer is owned solely by the mid tier. Lengths in (MaxMid, 4 MiB]
+	// round up to the 4 MiB class
+	MinBig = MaxMid + 1      // smallest length served by the big tier
 	MaxBig = 1 << bigMaxBits // largest length served by the big tier
 
 	bigPerClass = 4 // max buffers retained per size class
@@ -40,15 +43,15 @@ func bigClass(n int) (idx, size int, ok bool) {
 		return 0, 0, false
 	}
 	b := bits.Len(uint(n - 1))
-	if b < bigMinBits {
-		b = bigMinBits
-	}
 	return b - bigMinBits, 1 << b, true
 }
 
 // GetBig returns a buffer of length n. Within the big tier it reuses a pooled
 // buffer or allocates one at full class capacity so PutBig can later recycle it;
-// lengths outside the tier are allocated exactly and never pooled
+// lengths outside the tier are allocated exactly and never pooled.
+// The contents of the returned buffer's [0:n] are undefined - the free-list is
+// process-global and reused across connections, so callers must overwrite the
+// bytes before exposing them
 func GetBig(n int) *[]byte {
 	idx, size, ok := bigClass(n)
 	if !ok {

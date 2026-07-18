@@ -4,7 +4,6 @@
 package pmd
 
 import (
-	"bytes"
 	"compress/flate"
 	"errors"
 	"io"
@@ -13,6 +12,11 @@ import (
 // ErrTooLarge is returned when a decompressed message would exceed the caller's
 // maxSize limit; the bomb guard stops before allocating past it
 var ErrTooLarge = errors.New("pmd: decompressed message exceeds maximum size")
+
+// errNoProgress is returned when the flate engine yields a zero-length read with
+// a nil error on a non-empty buffer, which would otherwise spin forever and
+// defeat the maxSize ceiling
+var errNoProgress = errors.New("pmd: decompressor made no progress")
 
 // deflateTail is the empty-block terminator (BFINAL=0, BTYPE=00, len/nlen) that
 // RFC 7692 strips from each message on the wire; the receiver re-appends it
@@ -128,7 +132,6 @@ func (t *tailReader) ReadByte() (byte, error) {
 // Reader inflates one message per Decompress call with no context takeover
 type Reader struct {
 	fr      FlateReader
-	br      bytes.Reader
 	tr      tailReader
 	scratch [1]byte
 }
@@ -146,17 +149,10 @@ func NewReader() *Reader {
 // failing if the output would exceed maxSize
 func (r *Reader) Decompress(dst, src []byte, maxSize int) ([]byte, error) {
 	start := len(dst)
-	var err error
-	// If src has spare capacity, append the terminator in place and inflate from
-	// a bytes.Reader; otherwise stitch it on via tailReader without mutating src
-	if cap(src)-len(src) >= len(deflateTail) {
-		r.br.Reset(append(src, deflateTail[:]...))
-		err = r.fr.Reset(&r.br, nil)
-	} else {
-		r.tr.reset(src)
-		err = r.fr.Reset(&r.tr, nil)
-	}
-	if err != nil {
+	// Stitch the deflate terminator on via tailReader, which treats src as
+	// read-only and never writes past its length into caller memory
+	r.tr.reset(src)
+	if err := r.fr.Reset(&r.tr, nil); err != nil {
 		return dst[:start], err
 	}
 	return inflateLoop(r.fr, &r.scratch, dst, start, maxSize)
@@ -177,6 +173,9 @@ func inflateLoop(fr io.Reader, scratch *[1]byte, dst []byte, start, maxSize int)
 			pn, perr := fr.Read(scratch[:])
 			if pn == 0 && (perr == io.EOF || perr == io.ErrUnexpectedEOF) {
 				return dst, nil
+			}
+			if pn == 0 && perr == nil {
+				return dst[:start], errNoProgress
 			}
 			if maxSize > 0 && (len(dst)+pn)-start > maxSize {
 				return dst[:start], ErrTooLarge
@@ -205,6 +204,9 @@ func inflateLoop(fr io.Reader, scratch *[1]byte, dst []byte, start, maxSize int)
 		}
 		switch err {
 		case nil:
+			if n == 0 {
+				return dst[:start], errNoProgress
+			}
 		case io.EOF, io.ErrUnexpectedEOF:
 			return dst, nil
 		default:

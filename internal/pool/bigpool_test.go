@@ -20,11 +20,12 @@ func TestGetBigCapacityIsClass(t *testing.T) {
 		n       int
 		wantCap int
 	}{
-		{MinBig, MinBig},
-		{MinBig + 1, MinBig << 1},
+		{MinBig, 1 << bigMinBits},                      // MaxMid+1 rounds up to the smallest big class
+		{1 << bigMinBits, 1 << bigMinBits},             // exactly the smallest class
+		{(1 << bigMinBits) + 1, 1 << (bigMinBits + 1)}, // one over rounds up
 		{3 << 20, 4 << 20},
 		{MaxBig, MaxBig},
-		{MinBig - 1, MinBig - 1},
+		{MinBig - 1, MinBig - 1}, // MaxMid is below the big tier, allocated exactly
 		{MaxBig + 1, MaxBig + 1},
 	}
 	for _, c := range cases {
@@ -40,14 +41,15 @@ func TestGetBigCapacityIsClass(t *testing.T) {
 
 func TestPutGetReuse(t *testing.T) {
 	resetBigPool()
-	b := make([]byte, MinBig)
+	const cap0 = 1 << bigMinBits // smallest big class
+	b := make([]byte, cap0)
 	b[0] = 0xAB
 	p := &b
 	PutBig(p)
-	if bigRetained != int64(MinBig) {
-		t.Fatalf("after PutBig: retained=%d, want %d", bigRetained, MinBig)
+	if bigRetained != int64(cap0) {
+		t.Fatalf("after PutBig: retained=%d, want %d", bigRetained, cap0)
 	}
-	got := GetBig(MinBig)
+	got := GetBig(MinBig) // MinBig rounds up to the smallest class
 	if &(*got)[0] != &b[0] {
 		t.Errorf("GetBig did not return the pooled buffer (no reuse)")
 	}
@@ -73,11 +75,12 @@ func TestPutBigDropsNonClass(t *testing.T) {
 
 func TestPerClassCap(t *testing.T) {
 	resetBigPool()
+	const cap0 = 1 << bigMinBits
 	for i := 0; i < bigPerClass+3; i++ {
-		b := make([]byte, MinBig)
+		b := make([]byte, cap0)
 		PutBig(&b)
 	}
-	if want := int64(bigPerClass) * int64(MinBig); bigRetained != want {
+	if want := int64(bigPerClass) * int64(cap0); bigRetained != want {
 		t.Errorf("per-class cap not enforced: retained=%d, want %d", bigRetained, want)
 	}
 }
@@ -97,6 +100,36 @@ func TestBudgetCap(t *testing.T) {
 	if bigRetained > bigBudget {
 		t.Errorf("final retained=%d exceeds budget=%d", bigRetained, bigBudget)
 	}
+	resetBigPool()
+}
+
+func TestTierBoundaryUnambiguous(t *testing.T) {
+	resetMidPool()
+	resetBigPool()
+
+	// A 2 MiB buffer (cap == MaxMid) must belong to exactly one tier: accepted
+	// by the mid tier, rejected by the big tier.
+	const boundary = MaxMid
+	b := make([]byte, boundary)
+	p := &b
+	PutBig(p)
+	if bigRetained != 0 {
+		t.Fatalf("big tier accepted a boundary (%d) buffer: retained=%d, want 0", boundary, bigRetained)
+	}
+	PutMid(p)
+	if midRetained != int64(boundary) {
+		t.Fatalf("mid tier rejected a boundary (%d) buffer: retained=%d, want %d", boundary, midRetained, boundary)
+	}
+
+	// The class capacities of the two tiers are disjoint.
+	if _, _, ok := bigClass(boundary); ok {
+		t.Errorf("bigClass(%d) routed a mid-owned size into the big tier", boundary)
+	}
+	if _, _, ok := midClass(1 << bigMinBits); ok {
+		t.Errorf("midClass(%d) routed a big-owned size into the mid tier", 1<<bigMinBits)
+	}
+
+	resetMidPool()
 	resetBigPool()
 }
 
