@@ -645,8 +645,19 @@ func (s *shard) teardown(ec *engineConn, cause error) {
 		if ec.closeCause != nil {
 			cause = ec.closeCause
 		}
-		ch.HandleClose(ec.connOf(), cause)
+		// Contain a HandleClose panic here: teardown runs on paths with no outer
+		// recover (shutdownConns, the enqueued teardown task, the register/ready
+		// recover-defers after their recover already fired). This mirrors the
+		// containment Handle and HandleOpen already get in handleReady/registerConn
+		safeHandleClose(ch, ec.connOf(), cause)
 	}
+}
+
+// safeHandleClose invokes an app CloseHandler so a panic in it cannot escape and
+// kill the shard loop goroutine
+func safeHandleClose(ch CloseHandler, c *Conn, cause error) {
+	defer func() { _ = recover() }()
+	ch.HandleClose(c, cause)
 }
 
 // shutdownConns tears down every connection still registered, as the loop exits
