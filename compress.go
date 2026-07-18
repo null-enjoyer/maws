@@ -278,7 +278,10 @@ func (c *Conn) inflateMessage() ([]byte, error) {
 		c.readUTF8.Reset()
 		if !c.readUTF8.Feed(out) || !c.readUTF8.Done() {
 			_ = c.writeControl(frame.OpClose, formatClose(StatusInvalidPayload, "invalid UTF-8"))
-			return out, c.fatalReadError(errInvalidUTF8)
+			// out backs the pooled inflate buffer; hand it back before the read side
+			// latches the fatal error, which stops beginMessage from ever reclaiming it
+			c.releaseInflated()
+			return nil, c.fatalReadError(errInvalidUTF8)
 		}
 	}
 	return out, nil
