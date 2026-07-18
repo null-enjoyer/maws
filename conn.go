@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/null-enjoyer/maws/internal/frame"
@@ -25,6 +26,14 @@ var errCloseSent = errors.New("ws: close frame already sent")
 // ErrControlTooLong is returned when a control frame payload exceeds the 125-byte
 // limit imposed by RFC 6455
 var ErrControlTooLong = errors.New("ws: control frame payload exceeds 125 bytes")
+
+// ErrInvalidCloseCode is returned by Close when the status code is not one that
+// may be sent on the wire (see frame.IsValidSentCloseCode)
+var ErrInvalidCloseCode = errors.New("ws: invalid close status code")
+
+// maxCloseReason is the largest close-frame reason that fits alongside the 2-byte
+// status code within the 125-byte control-frame limit
+const maxCloseReason = frame.MaxControlPayload - 2
 
 // peakBufThreshold is the capacity above which a reusable plaintext buffer is
 // released to the GC instead of retained, so one oversized message does not pin a
@@ -138,7 +147,7 @@ type connRead struct {
 	readMaskPos   int             // rotating index into readMaskKey for unmasking
 	readMsgType   MessageType     // type (text/binary) of the message being read
 	readerGen     uint64          // generation stamp invalidating stale streaming Readers
-	readLimit     int64           // per-message size limit enforced while reading
+	readLimit     atomic.Int64    // per-message read size limit, stored atomically since SetReadLimit may run on another goroutine
 	readMsgCount  int64           // bytes accumulated for the current message, checked against readLimit
 	readPeakHint  int             // largest data-message payload actually delivered on this conn; presizes ReadMessage (bounded by readLimit)
 	readUTF8      utf8x.Validator // incremental UTF-8 validator for text messages
@@ -172,10 +181,8 @@ func newConn(nc net.Conn, br *bufio.Reader, isServer bool, opts connOpts) *Conn 
 		flateFactory:    opts.flateFactory,
 	}
 	if br != nil {
-		c.connRead = &connRead{
-			br:        br,
-			readLimit: opts.maxMessageSize,
-		}
+		c.connRead = &connRead{br: br}
+		c.readLimit.Store(opts.maxMessageSize)
 	}
 	if !isServer {
 		var seed [32]byte
@@ -212,13 +219,19 @@ func (c *Conn) SetReadLimit(limit int64) {
 	if c.connRead == nil {
 		return
 	}
-	c.readLimit = limit
+	c.readLimit.Store(limit)
 }
 
 // Close sends a close frame with the given status code and reason and returns
 // once it has been written. It is idempotent: a redundant close after one has
-// already been sent reports no error
+// already been sent reports no error. An invalid status code is rejected with
+// ErrInvalidCloseCode before anything reaches the wire. A reason longer than 123
+// bytes is truncated on a UTF-8 rune boundary so it plus the 2-byte code fits the
+// 125-byte control-frame limit
 func (c *Conn) Close(code StatusCode, reason string) error {
+	if code != statusNoStatusReceived && !frame.IsValidSentCloseCode(int(code)) {
+		return ErrInvalidCloseCode
+	}
 	err := c.writeControl(frame.OpClose, formatClose(code, reason))
 	if err == errCloseSent {
 		return nil
@@ -300,13 +313,31 @@ func (c *Conn) writeControl(op frame.Opcode, data []byte) error {
 }
 
 // formatClose builds a close-frame payload: big-endian status code plus optional
-// reason. The 1005 pseudo-code is never sent, so it produces an empty payload
+// reason. The 1005 pseudo-code is never sent, so it produces an empty payload. A
+// reason that would push the payload past the control-frame limit is truncated on
+// a UTF-8 rune boundary
 func formatClose(code StatusCode, reason string) []byte {
 	if code == statusNoStatusReceived {
 		return nil
 	}
+	reason = truncateCloseReason(reason)
 	buf := make([]byte, 2+len(reason))
 	binary.BigEndian.PutUint16(buf, uint16(code))
 	copy(buf[2:], reason)
 	return buf
+}
+
+// truncateCloseReason caps reason at maxCloseReason bytes, backing off to a UTF-8
+// rune boundary so a valid-UTF-8 reason is never split mid-rune
+func truncateCloseReason(reason string) string {
+	if len(reason) <= maxCloseReason {
+		return reason
+	}
+	end := maxCloseReason
+	// reason[end] is the first excluded byte, and while it is a continuation byte
+	// (0x80-0xBF) the cut lands inside a multi-byte rune, so step back
+	for end > 0 && reason[end]&0xC0 == 0x80 {
+		end--
+	}
+	return reason[:end]
 }

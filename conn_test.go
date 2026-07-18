@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/null-enjoyer/maws/internal/frame"
 )
@@ -358,6 +359,80 @@ func TestCloseInvalidCodeRejected(t *testing.T) {
 		t.Fatalf("err = %v, want protocolError", err)
 	}
 	assertCloseCode(t, cr, StatusProtocolError)
+}
+
+func TestCloseSendInvalidCodeRejected(t *testing.T) {
+	for _, code := range []StatusCode{999, 1004, 1006, 1015, 1016, 2000, 5000} {
+		server, _ := rawPair(t)
+		if err := server.Close(code, "x"); !errors.Is(err, ErrInvalidCloseCode) {
+			t.Fatalf("Close(%d) = %v, want ErrInvalidCloseCode", code, err)
+		}
+		// A rejected code never touched the wire, so a valid Close still succeeds
+		if err := server.Close(StatusNormalClosure, "bye"); err != nil {
+			t.Fatalf("Close(1000) after rejected code = %v, want nil", err)
+		}
+	}
+}
+
+func TestCloseSendMirrorsReceivableSet(t *testing.T) {
+	// 1012, 1013, and 1014 must stay sendable (not capped at 1013)
+	for _, code := range []StatusCode{1000, 1011, 1012, 1013, 1014, 3000, 4999} {
+		server, client := rawPair(t)
+		cr := bufio.NewReader(client)
+		if err := server.Close(code, ""); err != nil {
+			t.Fatalf("Close(%d) = %v, want nil", code, err)
+		}
+		h, payload := readFrame(t, cr)
+		if h.Opcode != frame.OpClose {
+			t.Fatalf("opcode %#x, want close", h.Opcode)
+		}
+		if got := StatusCode(binary.BigEndian.Uint16(payload[:2])); got != code {
+			t.Fatalf("sent code = %d, want %d", got, code)
+		}
+	}
+}
+
+func TestCloseLongReasonTruncated(t *testing.T) {
+	server, client := rawPair(t)
+	cr := bufio.NewReader(client)
+
+	// 122 ASCII bytes then a 3-byte rune: the 123-byte ceiling lands on the rune's
+	// second byte, so truncation must back off to byte 122 to stay valid UTF-8
+	reason := ""
+	for i := 0; i < 122; i++ {
+		reason += "a"
+	}
+	reason += "世" // 3 bytes -> 125 total, boundary at 123 is mid-rune
+	if len(reason) <= maxCloseReason {
+		t.Fatalf("test reason %d bytes, want > %d", len(reason), maxCloseReason)
+	}
+
+	if err := server.Close(StatusNormalClosure, reason); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	h, payload := readFrame(t, cr)
+	if h.Opcode != frame.OpClose {
+		t.Fatalf("opcode %#x, want close", h.Opcode)
+	}
+	if len(payload) > frame.MaxControlPayload {
+		t.Fatalf("close payload %d bytes, want <= %d", len(payload), frame.MaxControlPayload)
+	}
+	if code := StatusCode(binary.BigEndian.Uint16(payload[:2])); code != StatusNormalClosure {
+		t.Fatalf("code = %d, want 1000", code)
+	}
+	got := payload[2:]
+	if !utf8.Valid(got) {
+		t.Fatalf("truncated reason is not valid UTF-8: %x", got)
+	}
+	if len(got) > maxCloseReason {
+		t.Fatalf("truncated reason %d bytes, want <= %d", len(got), maxCloseReason)
+	}
+	if !bytes.HasPrefix([]byte(reason), got) {
+		t.Fatal("truncated reason is not a prefix of the original")
+	}
+	if len(got) != 122 {
+		t.Fatalf("truncated reason = %d bytes, want 122 (backed off from mid-rune)", len(got))
+	}
 }
 
 func TestCloseStatusNonClose(t *testing.T) {

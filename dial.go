@@ -15,6 +15,10 @@ import (
 	"github.com/null-enjoyer/maws/internal/httphead"
 )
 
+// defaultReadBufferSize is the client read-buffer size used when
+// Dialer.ReadBufferSize is unset
+const defaultReadBufferSize = 4096
+
 // Dialer establishes client-side WebSocket connections. The zero value is a
 // usable dialer; fields left at their zero value fall back to package defaults
 // A Dialer is safe for concurrent use once configured
@@ -184,13 +188,18 @@ func (d *Dialer) handshakeOver(ctx context.Context, transport net.Conn, requestU
 		hostHeader = d.Host
 	}
 
-	closeOwned := func() {
+	// failCleanup runs on any handshake-failure exit. An owned transport is
+	// closed; a caller-owned transport is left open but has the handshake
+	// deadline cleared so a later reuse is not tripped by a stale deadline
+	failCleanup := func() {
 		if ownsTransport {
 			_ = transport.Close()
+		} else {
+			_ = transport.SetDeadline(time.Time{})
 		}
 	}
 	ioErr := func(err error, msg string) error {
-		closeOwned()
+		failCleanup()
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
@@ -224,7 +233,7 @@ func (d *Dialer) handshakeOver(ctx context.Context, transport net.Conn, requestU
 	if hasDeadline {
 		if err := transport.SetDeadline(deadline); err != nil && !watched {
 			stopWatcher()
-			closeOwned()
+			failCleanup()
 			return nil, nil, fmt.Errorf("ws: set handshake deadline: %w", err)
 		}
 	}
@@ -232,18 +241,24 @@ func (d *Dialer) handshakeOver(ctx context.Context, transport net.Conn, requestU
 	key, err := httphead.GenerateKey()
 	if err != nil {
 		stopWatcher()
-		closeOwned()
+		failCleanup()
 		return nil, nil, fmt.Errorf("ws: cannot generate Sec-WebSocket-Key: %w", err)
 	}
 
-	if _, err := transport.Write(d.buildRequest(requestURI, hostHeader, key)); err != nil {
+	req, err := d.buildRequest(requestURI, hostHeader, key)
+	if err != nil {
+		stopWatcher()
+		failCleanup()
+		return nil, nil, err
+	}
+	if _, err := transport.Write(req); err != nil {
 		stopWatcher()
 		return nil, nil, ioErr(err, "ws: write handshake request: %w")
 	}
 
 	readBufSize := d.ReadBufferSize
 	if readBufSize <= 0 {
-		readBufSize = defaultWriteBufferSize
+		readBufSize = defaultReadBufferSize
 	}
 	br := bufio.NewReaderSize(transport, readBufSize)
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
@@ -255,7 +270,7 @@ func (d *Dialer) handshakeOver(ctx context.Context, transport net.Conn, requestU
 	c, err := d.finishHandshake(transport, br, resp, key)
 	if err != nil {
 		stopWatcher()
-		closeOwned()
+		failCleanup()
 		return nil, resp, err
 	}
 
@@ -308,8 +323,32 @@ func (d *Dialer) dialTransport(ctx context.Context, addr, hostname string, secur
 
 // buildRequest serializes the HTTP/1.1 GET upgrade request: request line,
 // mandatory WebSocket headers (with key), optional subprotocol and deflate
-// offers, and any non-reserved caller headers
-func (d *Dialer) buildRequest(requestURI, hostHeader, key string) []byte {
+// offers, and any non-reserved caller headers. Every value that reaches the
+// byte stream is validated first so a header carrying CR, LF, NUL, or other
+// control characters cannot split or inject the request
+func (d *Dialer) buildRequest(requestURI, hostHeader, key string) ([]byte, error) {
+	if !validHeaderValue(hostHeader) {
+		return nil, fmt.Errorf("ws: invalid Host header value %q", hostHeader)
+	}
+	for _, sp := range d.Subprotocols {
+		if !validToken(sp) {
+			return nil, fmt.Errorf("ws: invalid subprotocol token %q", sp)
+		}
+	}
+	for k, vs := range d.Header {
+		if _, mandatory := mandatoryRequestHeaders[http.CanonicalHeaderKey(k)]; mandatory {
+			continue
+		}
+		if !validToken(k) {
+			return nil, fmt.Errorf("ws: invalid header name %q", k)
+		}
+		for _, v := range vs {
+			if !validHeaderValue(v) {
+				return nil, fmt.Errorf("ws: invalid value for header %q", k)
+			}
+		}
+	}
+
 	var b strings.Builder
 	b.WriteString("GET ")
 	b.WriteString(requestURI)
@@ -341,7 +380,46 @@ func (d *Dialer) buildRequest(requestURI, hostHeader, key string) []byte {
 		}
 	}
 	b.WriteString("\r\n")
-	return []byte(b.String())
+	return []byte(b.String()), nil
+}
+
+// validToken reports whether s is a non-empty RFC 7230 token (tchar only),
+// the charset permitted for a header field-name or a subprotocol name
+func validToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !isTokenChar(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// isTokenChar reports whether b is an RFC 7230 tchar
+func isTokenChar(b byte) bool {
+	switch b {
+	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	}
+	return (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+// validHeaderValue reports whether s is safe to serialize as an HTTP field
+// value. It rejects CR, LF, NUL, and other control characters (HTAB aside) that
+// could split the request or inject additional headers
+func validHeaderValue(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 0x20 && b != '\t' {
+			return false
+		}
+		if b == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // finishHandshake validates the server's upgrade response (101 status,

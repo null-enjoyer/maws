@@ -30,6 +30,10 @@ type CloseHandler interface {
 // EngineOptions configures a NewEngine. The embedded Upgrader supplies the
 // HTTP handshake settings (subprotocols, compression, buffer and message
 // size limits) shared by every connection the engine accepts
+//
+// The engine owns the raw socket fd through epoll and cannot drive a
+// *tls.Conn, so it serves plaintext (ws://) connections only; TLS requests are
+// rejected at the handshake. Terminate TLS at a proxy in front of the engine
 type EngineOptions struct {
 	// Upgrader performs the HTTP-to-WebSocket handshake and provides the
 	// per-connection limits used by the engine

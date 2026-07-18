@@ -269,6 +269,13 @@ func IsValidReceivedCloseCode(code int) bool {
 		(code >= 3000 && code <= 4999)
 }
 
+// IsValidSentCloseCode reports whether code may be placed on the wire in a close
+// frame. The sendable set mirrors the receivable set, so 1004, 1005, 1006, 1015,
+// codes below 1000, and the reserved gaps are rejected
+func IsValidSentCloseCode(code int) bool {
+	return IsValidReceivedCloseCode(code)
+}
+
 // ParseClose splits a close-frame payload into its status code and UTF-8 reason
 func ParseClose(p []byte) (code int, reason []byte, err error) {
 	switch len(p) {
