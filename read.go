@@ -548,8 +548,9 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	buf := make([]byte, 0, ahead)
 	for {
 		if len(buf) == cap(buf) {
-			// Exact remaining size is knowable only for a single uncompressed
-			// final frame; otherwise grow speculatively
+			// The declared remaining is a meaningful final-size bound only on a
+			// single uncompressed final frame; pass it there so growReadBuf clamps
+			// the doubling down to the true size (it never grows toward it)
 			var knownRemaining int64
 			if c.readFinal && !c.readCompressed {
 				knownRemaining = c.readRemaining
@@ -572,23 +573,28 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	}
 }
 
-// growReadBuf returns a copy of buf with larger capacity: to the known final size
-// plus one spare EOF byte when knownRemaining > 0, otherwise doubling (floored at
-// 512 to avoid tiny early reallocations)
+// growReadBuf returns a copy of buf with larger capacity. Capacity doubles
+// (floored at 512 to avoid tiny early reallocations); knownRemaining, when > 0,
+// only clamps that doubling DOWN to the exact final size (len(buf) plus the
+// declared remainder plus one spare EOF byte). knownRemaining is the peer's
+// declared, unverified byte count, so it must never raise the target: growth
+// tracks bytes actually delivered, which stops a peer that announces an enormous
+// frame but sends little from forcing a matching allocation, while the clamp
+// still keeps a genuinely large final frame from over-allocating past its true
+// size
 func growReadBuf(buf []byte, knownRemaining int64) []byte {
-	var n int
+	n := cap(buf) * 2
+	if n < 512 {
+		n = 512
+	}
 	if knownRemaining > 0 {
-		// knownRemaining is already bounded by the read limit during parsing
 		// Compute in int64 and clamp to platform int max for 32-bit builds
-		total := int64(len(buf)) + knownRemaining + 1
-		if total > maxReadBufCap {
-			total = maxReadBufCap
+		exact := int64(len(buf)) + knownRemaining + 1
+		if exact > maxReadBufCap {
+			exact = maxReadBufCap
 		}
-		n = int(total)
-	} else {
-		n = cap(buf) * 2
-		if n < 512 {
-			n = 512
+		if exact < int64(n) {
+			n = int(exact)
 		}
 	}
 	grown := make([]byte, len(buf), n)
