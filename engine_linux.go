@@ -267,9 +267,10 @@ type shard struct {
 	readBuf []byte
 	ready   []epoll.Ready
 
-	// pongBuf encodes an auto-pong on the loop when c.mu is contended (see
-	// engineConn.Control). Loop-owned, so one scratch is reused across the shard
-	pongBuf [frame.MaxHeaderSize + frame.MaxControlPayload]byte
+	// ctrlBuf encodes a bypassed control frame (auto-pong or close) on the loop
+	// when c.mu is contended (see engineConn.Control / handleParseErr). Loop-owned,
+	// so one scratch is reused across the shard
+	ctrlBuf [frame.MaxHeaderSize + frame.MaxControlPayload]byte
 
 	taskMu sync.Mutex // guards tasks
 	tasks  []func()   // cross-goroutine work to run on the loop
@@ -538,14 +539,14 @@ func (s *shard) handleParseErr(ec *engineConn, err error) {
 		// Peer Close frame: echo the same code, then linger. errCloseSent (we
 		// already sent one) is fine
 		ec.closeCause = &closeError{code: StatusCode(ce.Code), reason: ce.Reason}
-		if werr := ec.connOf().Close(StatusCode(ce.Code), ""); werr != nil && werr != errCloseSent {
+		if werr := ec.engineClose(StatusCode(ce.Code), ""); werr != nil && werr != errCloseSent {
 			s.teardown(ec, ec.closeCause)
 			return
 		}
 		s.linger(ec)
 	case errors.As(err, &pe):
 		ec.closeCause = &protocolError{msg: pe.Reason}
-		if werr := ec.connOf().Close(StatusCode(pe.Status), ""); werr != nil && werr != errCloseSent {
+		if werr := ec.engineClose(StatusCode(pe.Status), ""); werr != nil && werr != errCloseSent {
 			s.teardown(ec, ec.closeCause)
 			return
 		}
@@ -784,27 +785,81 @@ func (ec *engineConn) Control(op proto.Opcode, data []byte) error {
 		c.mu.Unlock()
 		return err
 	}
-	return ec.queuePong(data)
+	return ec.queuePong(c, data)
 }
 
 // queuePong encodes an unmasked pong into the shard's loop-owned scratch and
 // enqueues it through the wmu-serialized outbound queue, bypassing c.mu. Every
 // data frame is enqueued as one whole Write under wmu, so the pong lands at a
-// frame boundary and can never split a data frame's header from its payload.
-// Used only when c.mu is held off-loop. Loop-only
-func (ec *engineConn) queuePong(data []byte) error {
+// frame boundary and can never split a data frame's header from its payload. The
+// closeSent check shares the enqueue's wmu critical section, so a pong is never
+// queued behind a close the peer has already been sent. Used only when c.mu is
+// held off-loop. Loop-only
+func (ec *engineConn) queuePong(c *Conn, data []byte) error {
 	if len(data) > frame.MaxControlPayload {
 		return ErrControlTooLong
 	}
-	buf := ec.shard.pongBuf[:]
+	buf := ec.shard.ctrlBuf[:]
 	h := frame.Header{FIN: true, Opcode: frame.OpPong, Length: int64(len(data))}
 	start, err := encodeHeaderInto(buf, h)
 	if err != nil {
 		return err
 	}
 	copy(buf[frame.MaxHeaderSize:], data)
-	_, err = ec.Write(buf[start : frame.MaxHeaderSize+len(data)])
+	p := buf[start : frame.MaxHeaderSize+len(data)]
+	ec.wmu.Lock()
+	defer ec.wmu.Unlock()
+	if c.closeSent.Load() {
+		// A close has been (or is being) sent; a pong must never follow it
+		return nil
+	}
+	_, err = ec.writeLocked(p)
 	return err
+}
+
+// engineClose sends a close frame from the shard loop without blocking on c.mu:
+// on TryLock it uses the mutex-guarded path (identical gating to Conn.Close,
+// including closeSent/writeErr), and on contention it encodes the close on the
+// loop and enqueues it through wmu. The close is emitted unless one was already
+// sent. Loop-only
+func (ec *engineConn) engineClose(code StatusCode, reason string) error {
+	if code != statusNoStatusReceived && !frame.IsValidSentCloseCode(int(code)) {
+		return ErrInvalidCloseCode
+	}
+	payload := formatClose(code, reason)
+	c := ec.connOf()
+	if c.mu.TryLock() {
+		err := c.writeControlLocked(frame.OpClose, payload)
+		c.mu.Unlock()
+		return err
+	}
+	return ec.queueClose(c, payload)
+}
+
+// queueClose encodes a close frame into the shard scratch and enqueues it through
+// wmu without taking c.mu, used when the loop finds c.mu contended. It sets
+// closeSent under wmu so a later pong bypass is suppressed, and returns
+// errCloseSent if a close was already sent (idempotent, matching the mutex path)
+// Loop-only
+func (ec *engineConn) queueClose(c *Conn, payload []byte) error {
+	buf := ec.shard.ctrlBuf[:]
+	h := frame.Header{FIN: true, Opcode: frame.OpClose, Length: int64(len(payload))}
+	start, err := encodeHeaderInto(buf, h)
+	if err != nil {
+		return err
+	}
+	copy(buf[frame.MaxHeaderSize:], payload)
+	p := buf[start : frame.MaxHeaderSize+len(payload)]
+	ec.wmu.Lock()
+	defer ec.wmu.Unlock()
+	if c.closeSent.Load() {
+		return errCloseSent
+	}
+	if _, err := ec.writeLocked(p); err != nil {
+		return err
+	}
+	c.closeSent.Store(true)
+	return nil
 }
 
 // The methods below (Write, writeFrame, Read, Close, addr and deadline
@@ -819,6 +874,13 @@ func (ec *engineConn) queuePong(data []byte) error {
 func (ec *engineConn) Write(p []byte) (int, error) {
 	ec.wmu.Lock()
 	defer ec.wmu.Unlock()
+	return ec.writeLocked(p)
+}
+
+// writeLocked is Write's body once wmu is held. The bypass control paths
+// (queuePong, queueClose) reuse it so their closeSent check and the enqueue
+// share one wmu critical section. Must hold wmu
+func (ec *engineConn) writeLocked(p []byte) (int, error) {
 	if ec.closed {
 		return 0, errEngineConnClosed
 	}
