@@ -60,6 +60,60 @@ func TestPoolForNonComparableFactoryNoPanic(t *testing.T) {
 	}
 }
 
+// dynNonComparableFactory is statically comparable - an interface field is a
+// comparable type at compile time, so reflect.TypeOf(f).Comparable() reports
+// true - yet a value carrying a non-hashable dynamic type (a []byte here)
+// panics when the runtime hashes it as a sync.Map key. It exercises the
+// recover fallback that the static reflect.Comparable check cannot cover.
+type dynNonComparableFactory struct {
+	stdlibFactory
+	tag any
+}
+
+func TestPoolForDynamicNonComparableFactoryNoPanic(t *testing.T) {
+	f := dynNonComparableFactory{tag: []byte("engine")}
+	if !reflect.TypeOf(f).Comparable() {
+		t.Fatal("test factory is statically non-comparable; it must be statically comparable to exercise the dynamic-hash fallback")
+	}
+	// sanity: proves the value really does panic when hashed as a map key,
+	// which is exactly what PoolFor must survive
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("test factory did not panic as a map key; it no longer exercises the dynamic case")
+			}
+		}()
+		m := map[any]struct{}{}
+		m[f] = struct{}{}
+	}()
+
+	var p *Pool
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("PoolFor(dynamically non-comparable factory) panicked: %v", r)
+			}
+		}()
+		p = PoolFor(f)
+	}()
+	if p == nil {
+		t.Fatal("PoolFor(dynamically non-comparable factory) returned nil")
+	}
+
+	payload := bytes.Repeat([]byte("dynamic non-comparable seam "), 256)
+	comp, err := p.Compress(nil, payload, flate.DefaultCompression)
+	if err != nil {
+		t.Fatalf("Compress via dynamically non-comparable factory: %v", err)
+	}
+	got, err := p.Decompress(nil, comp, len(payload)+1024)
+	if err != nil {
+		t.Fatalf("Decompress via dynamically non-comparable factory: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("dynamically non-comparable factory round-trip mismatch: %d vs %d bytes", len(got), len(payload))
+	}
+}
+
 func TestPoolForComparableFactoryMemoized(t *testing.T) {
 	p1 := PoolFor(fakeFactory{})
 	p2 := PoolFor(fakeFactory{})
