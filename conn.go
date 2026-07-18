@@ -7,9 +7,11 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/null-enjoyer/maws/internal/frame"
 	"github.com/null-enjoyer/maws/internal/pmd"
@@ -326,6 +328,12 @@ func (c *Conn) writeControl(op frame.Opcode, data []byte) error {
 func formatClose(code StatusCode, reason string) []byte {
 	if code == statusNoStatusReceived {
 		return nil
+	}
+	// RFC 6455 5.5.1 requires the reason be valid UTF-8. Coerce a caller reason
+	// that is not, dropping invalid byte sequences, before truncation, which
+	// assumes valid UTF-8
+	if !utf8.ValidString(reason) {
+		reason = strings.ToValidUTF8(reason, "")
 	}
 	reason = truncateCloseReason(reason)
 	buf := make([]byte, 2+len(reason))
