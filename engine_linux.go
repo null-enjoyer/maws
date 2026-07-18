@@ -593,13 +593,19 @@ func (s *shard) onWritable(ec *engineConn) {
 			}
 			ec.woff += n
 		}
-		if failed == nil && ec.woff >= len(ec.wq) {
-			ec.wq = ec.wq[:0]
-			ec.woff = 0
-			drained = true
-			if ec.epolloutArmed {
-				ec.epolloutArmed = false
-				_ = s.poller.Mod(ec.fd, epoll.Readable)
+		if failed == nil {
+			// Reclaim the sent prefix on every writable event, not only a full
+			// drain: a persistently backpressured queue never reaches
+			// woff==len(wq), so compacting only then lets the backing array grow
+			// with every byte ever sent. Sliding the unsent tail down keeps it
+			// bounded by the unsent bytes, and thus by WriteQueueLimit
+			ec.compactLocked()
+			if len(ec.wq) == 0 {
+				drained = true
+				if ec.epolloutArmed {
+					ec.epolloutArmed = false
+					_ = s.poller.Mod(ec.fd, epoll.Readable)
+				}
 			}
 		}
 	}
@@ -862,6 +868,22 @@ func (ec *engineConn) overLimitLocked() error {
 		s.enqueue(func() { s.teardown(ec, errEngineSlowConsumer) })
 	}
 	return errEngineSlowConsumer
+}
+
+// compactLocked drops the already-sent prefix [0:woff] from the outbound queue,
+// sliding any unsent tail to the front so the backing array tracks only the
+// unsent bytes rather than every byte ever queued. Must hold wmu
+func (ec *engineConn) compactLocked() {
+	if ec.woff == 0 {
+		return
+	}
+	if ec.woff >= len(ec.wq) {
+		ec.wq = ec.wq[:0]
+	} else {
+		n := copy(ec.wq, ec.wq[ec.woff:])
+		ec.wq = ec.wq[:n]
+	}
+	ec.woff = 0
 }
 
 // armEpolloutLocked registers writable interest so onWritable flushes the queue
