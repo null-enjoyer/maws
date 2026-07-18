@@ -104,6 +104,14 @@ func (p *Parser) Parse(in []byte, sink Sink) (int, error) {
 	consumed, err := p.parse(in, sink)
 	if err != nil {
 		p.fatalErr = err
+		// A fatal error ends the connection: no in-flight message will ever
+		// complete, so return any pooled reassembly buffer it still holds instead
+		// of leaking it. This is the single release point for every fatal path
+		// (header validation, UTF-8 rejects, a close mid-fragment); releaseMsgRefs
+		// and releaseCompRef nil their fields, so a path that already released
+		// (consumeCompressed, the sink-error tail) is a safe no-op here
+		p.releaseMsgRefs()
+		p.releaseCompRef()
 	}
 	return consumed, err
 }
@@ -262,10 +270,8 @@ func (p *Parser) beginFrame(hdr []byte) error {
 	// fresh one and resets all message-level state
 	if h.Opcode == frame.OpContinuation {
 		if h.Length > math.MaxInt64-p.msgCount {
-			// Earlier frames of this message still hold pooled buffers; release
-			// them before the fatal return so they are not leaked from their pool
-			p.releaseMsgRefs()
-			p.releaseCompRef()
+			// Pooled buffers held by earlier frames of this message are released
+			// centrally when Parse latches the fatal error
 			return &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
 		}
 		p.msgCount += h.Length
@@ -285,13 +291,21 @@ func (p *Parser) beginFrame(hdr []byte) error {
 		p.canAlias = h.FIN && !p.compressed
 	}
 	// Reject an over-limit message before presizing any reassembly buffer, so the
-	// push reader refuses without allocating like the pull reader. A continuation
-	// frame trips this with earlier frames' pooled buffers still held, so release
-	// them first (a leading data frame holds none, making these calls a no-op)
-	if p.cfg.ReadLimit > 0 && p.msgCount > p.cfg.ReadLimit {
-		p.releaseMsgRefs()
-		p.releaseCompRef()
-		return &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
+	// push reader refuses without allocating like the pull reader. The limit bounds
+	// the decompressed message: an uncompressed message is rejected at exactly the
+	// limit, while a compressed message's msgCount is the still-compressed wire size
+	// and is bounded by deflateWireBound (incompressible stored-block expansion), so
+	// an at-limit incompressible message is not rejected on wire size alone. Pooled
+	// buffers held by a fragmented message are released centrally when Parse latches
+	// the fatal error
+	if p.cfg.ReadLimit > 0 {
+		bound := p.cfg.ReadLimit
+		if p.compressed {
+			bound = deflateWireBound(p.cfg.ReadLimit)
+		}
+		if p.msgCount > bound {
+			return &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
+		}
 	}
 	if h.Opcode != frame.OpContinuation {
 		// compBuf size hint: exact frame length when unfragmented, else the
@@ -547,10 +561,11 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 	if take > p.remaining {
 		take = p.remaining
 	}
-	// Bound buffered compressed input by the inflate cap: no point accumulating
-	// more than could ever inflate within budget
+	// Bound buffered compressed input by the deflate wire bound, not the raw cap:
+	// incompressible data (deflate stored blocks) runs just above the decompressed
+	// cap. The decompressed size stays capped by capLimit at the Decompress call
 	capLimit := p.decompressCap()
-	if capLimit > 0 && len(p.compBuf) > capLimit {
+	if capLimit > 0 && int64(len(p.compBuf)) > deflateWireBound(int64(capLimit)) {
 		if p.compRef != nil {
 			pool.PutMid(p.compRef)
 			p.compRef = nil
@@ -666,6 +681,22 @@ func (p *Parser) decompressCap() int {
 		return int(p.cfg.ReadLimit)
 	}
 	return 0
+}
+
+// deflateWireBound returns an upper bound on the compressed wire size of a
+// permessage-deflate message whose decompressed size is at most limit. deflate
+// falls back to stored blocks on incompressible input, adding at most 5 bytes of
+// framing per 65535-byte block (~limit/13107); limit/8192 + 64 covers that
+// expansion conservatively, so an at-limit incompressible message passes the
+// compressed-size DoS guard while a genuinely oversized compressed input is still
+// rejected. The decompressed size is separately capped by decompressCap. It
+// mirrors the pull reader's deflateWireBound so both runtimes reject identically
+func deflateWireBound(limit int64) int64 {
+	over := limit/8192 + 64
+	if over > math.MaxInt64-limit {
+		return math.MaxInt64
+	}
+	return limit + over
 }
 
 // endFrame clears per-frame state and resets the header accumulator

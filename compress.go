@@ -198,8 +198,11 @@ func (c *Conn) collectCompressed() ([]byte, error) {
 	buf := c.startCompBuf(capLimit)
 	for {
 		for c.readRemaining > 0 {
-			// Bound compressed input by the cap; reject oversized without reading all
-			if capLimit > 0 && len(buf) > capLimit {
+			// Bound buffered compressed input; incompressible data (deflate stored
+			// blocks) runs just above the decompressed cap, so allow the worst-case
+			// wire expansion while still refusing a genuinely oversized compressed
+			// input. The decompressed size stays capped by decompress/pmd
+			if capLimit > 0 && int64(len(buf)) > deflateWireBound(int64(capLimit)) {
 				_ = c.writeControl(frame.OpClose, formatClose(StatusMessageTooBig, ""))
 				c.readCompBuf = buf
 				return nil, c.fatalReadError(errReadLimit)
