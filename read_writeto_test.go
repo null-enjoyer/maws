@@ -256,6 +256,79 @@ func TestWriteToCompressedReentrantDestination(t *testing.T) {
 	}
 }
 
+// reentrantReadingWriter re-enters the connection during its first Write: it
+// opens the next message with NextReader and partially reads it, forcing that
+// message to inflate and advance its own read offset before the outer write
+// returns. It records the bytes it drained from the superseding reader so the
+// test can reassemble the full message
+type reentrantReadingWriter struct {
+	c     *Conn
+	calls int
+	buf   bytes.Buffer
+	r2    io.Reader
+	head  []byte
+	err   error
+}
+
+func (w *reentrantReadingWriter) Write(p []byte) (int, error) {
+	w.calls++
+	w.buf.Write(p)
+	if w.calls == 1 {
+		_, r, err := w.c.NextReader()
+		if err != nil {
+			w.err = err
+			return len(p), nil
+		}
+		w.r2 = r
+		head := make([]byte, 10)
+		m, err := io.ReadFull(r, head)
+		w.head = append([]byte(nil), head[:m]...)
+		if err != nil {
+			w.err = err
+		}
+	}
+	return len(p), nil
+}
+
+// TestWriteToCompressedReentrantPartialRead exercises the clobber that the
+// reenterAt-only test misses: the re-entrant sink both opens the next compressed
+// message and reads part of it inside Write, so that message has already inflated
+// and advanced readInflatedPos when the outer writeInflatedTo returns. The outer
+// call must not add its own write length onto the superseding message's offset
+func TestWriteToCompressedReentrantPartialRead(t *testing.T) {
+	orig := bytes.Repeat([]byte("compressible payload "), 3000)
+	comp := deflateBody(t, orig)
+	stream := df{fin: true, rsv1: true, opcode: byte(frame.OpBinary), masked: true, payload: comp}.bytes()
+	lr := &loopReader{data: stream}
+	c := newConn(nopConn{}, bufio.NewReaderSize(lr, benchReadBufSize), true, connOpts{
+		maxMessageSize: defaultMaxMessageSize,
+		compression:    true,
+	})
+	_, r, err := c.NextReader()
+	if err != nil {
+		t.Fatalf("NextReader: %v", err)
+	}
+	rw := &reentrantReadingWriter{c: c}
+	n, err := r.(io.WriterTo).WriteTo(rw)
+	if err != nil {
+		t.Fatalf("WriteTo err = %v", err)
+	}
+	if rw.err != nil {
+		t.Fatalf("re-entrant read: %v", rw.err)
+	}
+	if n != int64(len(orig)) || !bytes.Equal(rw.buf.Bytes(), orig) {
+		t.Fatalf("WriteTo drained %d bytes, want %d", n, len(orig))
+	}
+	rest, err := io.ReadAll(rw.r2)
+	if err != nil {
+		t.Fatalf("draining superseding reader: %v", err)
+	}
+	got := append(append([]byte(nil), rw.head...), rest...)
+	if !bytes.Equal(got, orig) {
+		t.Fatalf("superseding message corrupted: got %d bytes, want %d", len(got), len(orig))
+	}
+}
+
 // panicWriter records the size it was offered, then panics
 type panicWriter struct{ offered int }
 
