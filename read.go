@@ -128,10 +128,22 @@ func (c *Conn) advanceFrame() error {
 			c.readMsgType = Binary
 		}
 	}
-	// Read limit is enforced on the cumulative (still-compressed) size
-	if limit := c.readLimit.Load(); limit > 0 && c.readMsgCount > limit {
-		_ = c.writeControl(frame.OpClose, formatClose(StatusMessageTooBig, ""))
-		return c.fatalReadError(errReadLimit)
+	// The read limit bounds the decompressed message the caller receives. An
+	// uncompressed message is already that size, so reject at exactly the limit. A
+	// compressed message's readMsgCount is the still-compressed wire size, which for
+	// incompressible data (deflate stored blocks) sits just above the decompressed
+	// size, so bound it by deflateWireBound; an at-limit incompressible message is
+	// then not rejected on wire size alone. The decompressed size stays capped by
+	// decompressCap/pmd.Decompress
+	if limit := c.readLimit.Load(); limit > 0 {
+		bound := limit
+		if c.readCompressed {
+			bound = deflateWireBound(limit)
+		}
+		if c.readMsgCount > bound {
+			_ = c.writeControl(frame.OpClose, formatClose(StatusMessageTooBig, ""))
+			return c.fatalReadError(errReadLimit)
+		}
 	}
 	c.readFinal = h.FIN
 	c.readRemaining = h.Length
@@ -605,3 +617,18 @@ func growReadBuf(buf []byte, knownRemaining int64) []byte {
 // maxReadBufCap is the largest capacity growReadBuf can request (platform int
 // max), bounding the int64 size arithmetic before conversion back to int
 const maxReadBufCap = int64(^uint(0) >> 1)
+
+// deflateWireBound returns an upper bound on the compressed wire size of a
+// permessage-deflate message whose decompressed size is at most limit. deflate
+// falls back to stored blocks on incompressible input, adding at most 5 bytes of
+// framing per 65535-byte block (~limit/13107); limit/8192 + 64 covers that
+// expansion conservatively, so an at-limit incompressible message passes the
+// compressed-size DoS guard while a genuinely oversized compressed input is still
+// rejected. The decompressed size is separately capped by decompressCap
+func deflateWireBound(limit int64) int64 {
+	over := limit/8192 + 64
+	if over > math.MaxInt64-limit {
+		return math.MaxInt64
+	}
+	return limit + over
+}
