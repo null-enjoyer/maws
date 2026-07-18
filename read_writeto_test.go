@@ -220,9 +220,11 @@ func TestWriteToReentrantDestination(t *testing.T) {
 	}
 }
 
-// TestWriteToCompressedReentrantDestination is the compressed-path analogue: the
-// end-of-message resets in writeInflatedTo must not clobber the message the
-// re-entrant NextReader just opened
+// TestWriteToCompressedReentrantDestination is the compressed-path analogue of
+// TestWriteToReentrantDestination: when the sink re-enters mid-drain, WriteTo must
+// stop at the staleness boundary and deliver a prefix rather than clobber the
+// message the re-entrant NextReader just opened, and the sink's reader must see its
+// own message intact
 func TestWriteToCompressedReentrantDestination(t *testing.T) {
 	orig := bytes.Repeat([]byte("compressible payload "), 3000)
 	comp := deflateBody(t, orig)
@@ -244,8 +246,11 @@ func TestWriteToCompressedReentrantDestination(t *testing.T) {
 	if rw.err != nil {
 		t.Fatalf("re-entrant NextReader: %v", rw.err)
 	}
-	if n != int64(len(orig)) || !bytes.Equal(rw.buf.Bytes(), orig) {
-		t.Fatalf("WriteTo drained %d bytes, want %d", n, len(orig))
+	if n != int64(rw.buf.Len()) {
+		t.Fatalf("WriteTo n = %d, sink got %d", n, rw.buf.Len())
+	}
+	if !bytes.Equal(rw.buf.Bytes(), orig[:n]) {
+		t.Fatalf("sink bytes are not a payload prefix")
 	}
 	got, err := io.ReadAll(rw.r2)
 	if err != nil {
@@ -294,7 +299,8 @@ func (w *reentrantReadingWriter) Write(p []byte) (int, error) {
 // reenterAt-only test misses: the re-entrant sink both opens the next compressed
 // message and reads part of it inside Write, so that message has already inflated
 // and advanced readInflatedPos when the outer writeInflatedTo returns. The outer
-// call must not add its own write length onto the superseding message's offset
+// call delivers a prefix and must not add its own write length onto the
+// superseding message's offset, so head plus rest reassemble that message intact
 func TestWriteToCompressedReentrantPartialRead(t *testing.T) {
 	orig := bytes.Repeat([]byte("compressible payload "), 3000)
 	comp := deflateBody(t, orig)
@@ -316,8 +322,11 @@ func TestWriteToCompressedReentrantPartialRead(t *testing.T) {
 	if rw.err != nil {
 		t.Fatalf("re-entrant read: %v", rw.err)
 	}
-	if n != int64(len(orig)) || !bytes.Equal(rw.buf.Bytes(), orig) {
-		t.Fatalf("WriteTo drained %d bytes, want %d", n, len(orig))
+	if n != int64(rw.buf.Len()) {
+		t.Fatalf("WriteTo n = %d, sink got %d", n, rw.buf.Len())
+	}
+	if !bytes.Equal(rw.buf.Bytes(), orig[:n]) {
+		t.Fatalf("sink bytes are not a payload prefix")
 	}
 	rest, err := io.ReadAll(rw.r2)
 	if err != nil {
