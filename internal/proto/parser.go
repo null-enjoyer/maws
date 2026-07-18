@@ -262,6 +262,10 @@ func (p *Parser) beginFrame(hdr []byte) error {
 	// fresh one and resets all message-level state
 	if h.Opcode == frame.OpContinuation {
 		if h.Length > math.MaxInt64-p.msgCount {
+			// Earlier frames of this message still hold pooled buffers; release
+			// them before the fatal return so they are not leaked from their pool
+			p.releaseMsgRefs()
+			p.releaseCompRef()
 			return &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
 		}
 		p.msgCount += h.Length
@@ -281,8 +285,12 @@ func (p *Parser) beginFrame(hdr []byte) error {
 		p.canAlias = h.FIN && !p.compressed
 	}
 	// Reject an over-limit message before presizing any reassembly buffer, so the
-	// push reader refuses without allocating like the pull reader
+	// push reader refuses without allocating like the pull reader. A continuation
+	// frame trips this with earlier frames' pooled buffers still held, so release
+	// them first (a leading data frame holds none, making these calls a no-op)
 	if p.cfg.ReadLimit > 0 && p.msgCount > p.cfg.ReadLimit {
+		p.releaseMsgRefs()
+		p.releaseCompRef()
 		return &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
 	}
 	if h.Opcode != frame.OpContinuation {
@@ -518,6 +526,16 @@ func (p *Parser) releaseMsgRefs() {
 	if p.bigRef != nil {
 		pool.PutBig(p.bigRef)
 		p.bigRef = nil
+	}
+}
+
+// releaseCompRef returns the pooled buffer backing compBuf, if any, to the mid
+// pool and clears the fields, matching the inline release in consumeCompressed
+func (p *Parser) releaseCompRef() {
+	if p.compRef != nil {
+		pool.PutMid(p.compRef)
+		p.compRef = nil
+		p.compBuf = nil
 	}
 }
 
