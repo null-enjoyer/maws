@@ -210,6 +210,12 @@ func (c *Conn) beginMessage() (MessageType, error) {
 	// An abandoned uncompressed text message is still UTF-8 validated as it drains,
 	// matching messageReader.Read
 	validate := c.readMsgType == Text && !c.readCompressed
+	// An abandoned compressed text message never touched by a read still has its
+	// payload on the wire, and the raw-discard drain below cannot see the
+	// decompressed bytes. Inflate and UTF-8 validate it here exactly as a read would.
+	// readInflateDone is set only after a read already inflated and validated the
+	// whole message, so that case falls through to the plain drain
+	inflateValidate := c.readMsgType == Text && c.readCompressed && !c.readInflateDone
 	c.readInflateDone = false
 	// Recycle rather than drop: a message abandoned mid-drain still holds its
 	// buffers, and clearing them here would restart the inflate growth ladder on
@@ -217,6 +223,18 @@ func (c *Conn) beginMessage() (MessageType, error) {
 	c.releaseInflated()
 	c.readInflated = shrinkPeak(c.readInflated)
 	c.readInflatedPos = 0
+	if inflateValidate {
+		// inflateMessage collects every frame, decompresses, and fails the connection
+		// on invalid UTF-8 just as the read path does. On success the inflated bytes
+		// are discarded through the same recycle a completed read uses
+		out, err := c.inflateMessage()
+		if err != nil {
+			return 0, err
+		}
+		c.readInflated = out
+		c.endInflated()
+		c.readMsgType = 0
+	}
 	// Drain whatever remains of the previous, possibly fragmented, message
 	for c.readMsgType != 0 {
 		if c.readRemaining > 0 {
