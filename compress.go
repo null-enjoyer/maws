@@ -328,13 +328,23 @@ func (c *Conn) writeInflatedTo(w io.Writer, gen uint64) (int64, error) {
 	}
 	var total int64
 	if c.readInflatedPos < len(c.readInflated) {
-		n, err := w.Write(c.readInflated[c.readInflatedPos:])
-		c.readInflatedPos += n
+		// Capture the buffer and offset before the write. w.Write may re-enter the
+		// Conn (NextReader plus a partial Read of the following message), which
+		// replaces c.readInflated and resets c.readInflatedPos. Decide the
+		// short-write from these locals, and advance c.readInflatedPos only while
+		// this reader is still current, so a re-entrant write cannot clobber the
+		// next message's inflate offset
+		start := c.readInflatedPos
+		buf := c.readInflated
+		n, err := w.Write(buf[start:])
 		total = int64(n)
+		if gen == c.readerGen {
+			c.readInflatedPos = start + n
+		}
 		if err != nil {
 			return total, err
 		}
-		if c.readInflatedPos < len(c.readInflated) {
+		if start+n < len(buf) {
 			return total, io.ErrShortWrite
 		}
 	}
