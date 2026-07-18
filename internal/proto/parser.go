@@ -677,10 +677,23 @@ func (p *Parser) handleClose(payload []byte) error {
 // decompressCap is the maximum allowed inflated message size: the configured
 // read limit, or 0 (unlimited) when the limit is disabled
 func (p *Parser) decompressCap() int {
-	if p.cfg.ReadLimit > 0 {
-		return int(p.cfg.ReadLimit)
+	return satReadLimit(p.cfg.ReadLimit)
+}
+
+// satReadLimit narrows an int64 read limit to int, saturating at the platform
+// int max instead of truncating. On a 32-bit build int(limit) wraps a limit
+// above the int max to a negative or zero value, which reads as "unlimited" to
+// the > 0 guards and disables the decompressed-size ceiling; saturating keeps
+// the ceiling enabled so a deflate bomb is still caught. A non-positive limit
+// maps to 0 (unlimited), matching the callers that treat 0 as no cap
+func satReadLimit(limit int64) int {
+	if limit <= 0 {
+		return 0
 	}
-	return 0
+	if limit > math.MaxInt {
+		return math.MaxInt
+	}
+	return int(limit)
 }
 
 // deflateWireBound returns an upper bound on the compressed wire size of a
