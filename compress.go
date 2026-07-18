@@ -3,6 +3,7 @@ package maws
 import (
 	"errors"
 	"io"
+	"math"
 
 	"github.com/null-enjoyer/maws/internal/frame"
 	"github.com/null-enjoyer/maws/internal/httphead"
@@ -81,10 +82,23 @@ func (c *Conn) shouldCompressData(op frame.Opcode, n int) bool {
 // decompressCap returns the maximum allowed decompressed message size: the
 // configured read limit, or 0 (unlimited) when the limit is disabled
 func (c *Conn) decompressCap() int {
-	if limit := c.readLimit.Load(); limit > 0 {
-		return int(limit)
+	return satReadLimit(c.readLimit.Load())
+}
+
+// satReadLimit narrows an int64 read limit to int, saturating at the platform
+// int max instead of truncating. On a 32-bit build int(limit) wraps a limit
+// above the int max to a negative or zero value, which reads as "unlimited" to
+// the > 0 guards and disables the decompressed-size ceiling; saturating keeps
+// the ceiling enabled so a deflate bomb is still caught. A non-positive limit
+// maps to 0 (unlimited), matching the callers that treat 0 as no cap
+func satReadLimit(limit int64) int {
+	if limit <= 0 {
+		return 0
 	}
-	return 0
+	if limit > math.MaxInt {
+		return math.MaxInt
+	}
+	return int(limit)
 }
 
 // compress deflates src and returns the compressed bytes. It reuses the inline
