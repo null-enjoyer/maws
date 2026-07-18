@@ -204,7 +204,14 @@ func (c *Conn) Subprotocol() string { return c.subprotocol }
 // NetConn returns the underlying network connection. Reading from or writing to
 // it directly bypasses framing and corrupts the WebSocket stream; it is intended
 // for deadline control and inspection only
-func (c *Conn) NetConn() net.Conn { return c.conn }
+func (c *Conn) NetConn() net.Conn {
+	// c.conn may be a prefixConn wrapping buffered post-handshake bytes for the
+	// framing reader. Unwrap it so callers see the real transport
+	if pc, ok := c.conn.(*prefixConn); ok {
+		return pc.Conn
+	}
+	return c.conn
+}
 
 // SetReadDeadline sets the read deadline on the underlying connection
 func (c *Conn) SetReadDeadline(t time.Time) error { return c.conn.SetReadDeadline(t) }
