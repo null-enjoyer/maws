@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"runtime"
@@ -82,10 +83,20 @@ func NewEngine(h Handler, opts EngineOptions) (*Engine, error) {
 	}
 	wq := opts.WriteQueueLimit
 	if wq <= 0 {
-		// Floor the cap, but never below the largest single message we may queue
+		// Floor the cap, but never below the largest whole FRAME we may queue: a
+		// max-size message is framed as up to a frame.MaxHeaderSize header plus a
+		// maxMessageSize payload, and the write gate rejects on that framed length,
+		// so the derived floor must cover header + payload, not the payload alone
 		wq = defaultWriteQueueLimitFloor
-		if lim := opts.maxMessageSize(); lim > int64(wq) {
-			wq = int(lim)
+		lim := opts.maxMessageSize()
+		// header-adjust without overflowing int64 (lim may be near its own max)
+		if lim > int64(wq)-frame.MaxHeaderSize {
+			// clamp so int(lim)+header cannot overflow int on a 32-bit build
+			if lim > int64(math.MaxInt)-frame.MaxHeaderSize {
+				wq = math.MaxInt
+			} else {
+				wq = int(lim) + frame.MaxHeaderSize
+			}
 		}
 	}
 	spin := opts.SpinBudget
