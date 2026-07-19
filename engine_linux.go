@@ -711,12 +711,13 @@ type engineConn struct {
 	tornDown   atomic.Bool // set once teardown has run; makes it idempotent
 	noDispatch atomic.Bool // set by Close; suppresses remaining coalesced dispatch
 
-	wmu           sync.Mutex // guards wq, woff, epolloutArmed, closed, overLimit
+	wmu           sync.Mutex // guards wq, woff, epolloutArmed, closed, overLimit, closeWritten
 	wq            []byte     // outbound queue (unsent + sent prefix)
 	woff          int        // offset of first unsent byte in wq
 	epolloutArmed bool
 	closed        bool
 	overLimit     bool // slow-consumer teardown already scheduled
+	closeWritten  bool // a close frame has been appended; a second is rejected
 }
 
 // ensureParser builds the frame parser on first inbound data, so a connection
@@ -895,21 +896,29 @@ func (ec *engineConn) Write(p []byte) (int, error) {
 // encodes, so a close committed on the loop (queueClose) between that check and
 // this append would otherwise let a data frame land after the CLOSE frame, which
 // RFC 6455 5.5.1 forbids. Reject any non-close frame once closeSent is set, and
-// commit closeSent here for a close so the check and the append share one wmu
-// section. Must hold wmu
+// reject a second close once one was appended (closeWritten), so nothing of any
+// kind can follow a close and no double close reaches the wire. Must hold wmu
 func (ec *engineConn) writeLocked(p []byte) (int, error) {
 	if ec.closed {
 		return 0, errEngineConnClosed
 	}
 	c := ec.connOf()
 	isClose := len(p) > 0 && frame.Opcode(p[0]&0x0f) == frame.OpClose
-	if !isClose && c.closeSent.Load() {
-		return 0, errCloseSent
-	}
 	if isClose {
+		// The close itself is idempotent: only the first CLOSE may be appended. A
+		// second (app Conn.Close racing the loop's queueClose, where isClose bypasses
+		// the closeSent gate) is rejected here so two CLOSE frames never land, which
+		// RFC 6455 5.5.1 forbids. closeWritten is wmu-owned, distinct from closeSent
+		// (writeControlLocked pre-sets closeSent for the legitimate first close)
+		if ec.closeWritten {
+			return 0, errCloseSent
+		}
 		// Mirror writeControlLocked: set before the write so no later append can
 		// observe closeSent false while a close is on its way to the wire
 		c.closeSent.Store(true)
+		ec.closeWritten = true
+	} else if c.closeSent.Load() {
+		return 0, errCloseSent
 	}
 	total := len(p)
 	tail := p
@@ -956,14 +965,18 @@ func (ec *engineConn) writeFrame(header, payload []byte) (int, error) {
 	}
 	// Same no-frame-after-close gate as writeLocked (see there). A close never
 	// reaches this vectored path, but a data frame appended after a close would,
-	// so gate it on closeSent
+	// so gate it on closeSent; and if a close ever did arrive, dedup it on
+	// closeWritten so a second CLOSE cannot follow the first
 	c := ec.connOf()
 	isClose := len(header) > 0 && frame.Opcode(header[0]&0x0f) == frame.OpClose
-	if !isClose && c.closeSent.Load() {
-		return 0, errCloseSent
-	}
 	if isClose {
+		if ec.closeWritten {
+			return 0, errCloseSent
+		}
 		c.closeSent.Store(true)
+		ec.closeWritten = true
+	} else if c.closeSent.Load() {
+		return 0, errCloseSent
 	}
 	total := len(header) + len(payload)
 	hoff, poff := 0, 0
