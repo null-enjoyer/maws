@@ -114,7 +114,7 @@ func ValidateRSV(h Header, allowed byte) error {
 
 // HeaderSize returns the full header length in bytes given the first two bytes
 func HeaderSize(b0, b1 byte) int {
-	_ = b0 // only byte 1 determines size; b0 accepted for a symmetric call site
+	_ = b0 // only byte 1 determines size, b0 accepted for a symmetric call site
 	n := MinHeaderSize
 	switch b1 & len7Bits {
 	case len16Marker:
@@ -270,8 +270,7 @@ func IsValidReceivedCloseCode(code int) bool {
 }
 
 // IsValidSentCloseCode reports whether code may be placed on the wire in a close
-// frame. The sendable set mirrors the receivable set, so 1004, 1005, 1006, 1015,
-// codes below 1000, and the reserved gaps are rejected
+// frame. The sendable set mirrors the receivable set.
 func IsValidSentCloseCode(code int) bool {
 	return IsValidReceivedCloseCode(code)
 }

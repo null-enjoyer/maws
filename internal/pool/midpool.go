@@ -27,7 +27,7 @@ type midBucket struct {
 var (
 	midMu       sync.Mutex
 	midBuckets  [midMaxBits - midMinBits + 1]midBucket
-	midRetained int64 // total bytes currently pooled, kept <= midBudget; guarded by midMu
+	midRetained int64 // total bytes currently pooled, kept <= midBudget, guarded by midMu
 )
 
 func midClass(n int) (idx, size int, ok bool) {
@@ -38,10 +38,9 @@ func midClass(n int) (idx, size int, ok bool) {
 	return b - midMinBits, 1 << b, true
 }
 
-// GetMid returns a buffer of length n from the mid tier, reusing a recycled buffer when available; see GetBig for the size-class semantics.
-// The contents of the returned buffer's [0:n] are undefined - the free-list is
-// process-global and reused across connections, so callers must overwrite the
-// bytes before exposing them
+// GetMid returns a buffer of length n from the mid tier, reusing a recycled buffer when available. See GetBig for the size-class semantics.
+// Contents of [0:n] are undefined - the free-list is process-global and reused
+// across connections, so callers must overwrite before exposing the bytes.
 func GetMid(n int) *[]byte {
 	idx, size, ok := midClass(n)
 	if !ok {
@@ -64,7 +63,7 @@ func GetMid(n int) *[]byte {
 	return &b
 }
 
-// PutMid returns a buffer to the mid tier, subject to the per-class cap and retained budget; see PutBig for the acceptance rules
+// PutMid returns a buffer to the mid tier, subject to the per-class cap and retained budget. See PutBig for the acceptance rules
 func PutMid(p *[]byte) {
 	if p == nil {
 		return

@@ -20,7 +20,7 @@ type StatusCode int
 
 // StatusNormalClosure and the codes below are the RFC 6455 §7.4.1 close codes
 const (
-	StatusNormalClosure   StatusCode = 1000 // normal closure; purpose fulfilled
+	StatusNormalClosure   StatusCode = 1000 // normal closure, purpose fulfilled
 	StatusGoingAway       StatusCode = 1001 // endpoint is going away (e.g. server shutdown)
 	StatusProtocolError   StatusCode = 1002 // protocol error detected
 	StatusUnsupportedData StatusCode = 1003 // received data of a type it cannot accept
@@ -31,7 +31,7 @@ const (
 )
 
 // statusNoStatusReceived is the reserved code (RFC 6455 §7.4.1) meaning the peer
-// sent a Close with no status code. It never appears on the wire; a Close with
+// sent a Close with no status code. It never appears on the wire, and a Close with
 // this code is sent as an empty payload
 const statusNoStatusReceived StatusCode = 1005
 
@@ -57,7 +57,7 @@ func (e *closeError) Error() string {
 
 // CloseStatus extracts the WebSocket close status code from err. If err (or any
 // error it wraps) originated from the peer sending a Close frame, the received
-// status code is returned; otherwise it returns StatusNoClose
+// status code is returned, otherwise StatusNoClose
 func CloseStatus(err error) StatusCode {
 	var ce *closeError
 	if errors.As(err, &ce) {

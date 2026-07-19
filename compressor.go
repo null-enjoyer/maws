@@ -4,8 +4,8 @@ import "github.com/null-enjoyer/maws/internal/pmd"
 
 // FlateFactory constructs the per-connection DEFLATE compressor and decompressor
 // for permessage-deflate. Assign a custom implementation to Upgrader.FlateFactory
-// or Dialer.FlateFactory to replace the standard library codec; nil uses the
-// standard library. It is an alias for pmd.FlateFactory
+// or Dialer.FlateFactory to replace the standard library codec. A nil factory uses
+// the standard library. It is an alias for pmd.FlateFactory
 type FlateFactory = pmd.FlateFactory
 
 // FlateWriter is the DEFLATE compressor produced by a FlateFactory (Reset, Write,

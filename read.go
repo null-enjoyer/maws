@@ -27,8 +27,8 @@ type protocolError struct{ msg string }
 
 func (e *protocolError) Error() string { return "ws: protocol error: " + e.msg }
 
-// mapReadErr reports io.EOF and io.ErrUnexpectedEOF (stream ended mid-frame) as
-// errUnexpectedEOF; any other error is returned unchanged
+// mapReadErr reports a mid-frame io.EOF or io.ErrUnexpectedEOF as errUnexpectedEOF,
+// leaving any other error unchanged
 func mapReadErr(err error) error {
 	if err == io.EOF || err == io.ErrUnexpectedEOF {
 		return errUnexpectedEOF
@@ -36,8 +36,7 @@ func mapReadErr(err error) error {
 	return err
 }
 
-// fatalReadError records err as the connection's permanent read error if none is
-// set yet and returns the stored error, preserving the first failure
+// fatalReadError latches the first read error and returns the stored error
 func (c *Conn) fatalReadError(err error) error {
 	if c.readErr == nil {
 		c.readErr = err
@@ -45,16 +44,16 @@ func (c *Conn) fatalReadError(err error) error {
 	return c.readErr
 }
 
-// failProtocol sends a Close (StatusProtocolError) and records a protocolError as
-// fatal. The Close write error is ignored: the connection is already failing
+// failProtocol sends a Close (StatusProtocolError) and latches a protocolError. The
+// Close write error is ignored since the connection is already failing
 func (c *Conn) failProtocol(reason string) error {
 	_ = c.writeControl(frame.OpClose, formatClose(StatusProtocolError, reason))
 	return c.fatalReadError(&protocolError{msg: reason})
 }
 
-// advanceFrame reads and validates the next frame header and points the read
-// state at that frame's payload. Control frames are handled inline and do not
-// disturb the in-progress data message
+// advanceFrame reads and validates the next frame header and points read state at
+// its payload. Control frames are handled inline without disturbing an in-progress
+// data message
 func (c *Conn) advanceFrame() error {
 	if _, err := io.ReadFull(c.br, c.readHeaderBuf[:2]); err != nil {
 		return c.fatalReadError(mapReadErr(err))
@@ -62,7 +61,7 @@ func (c *Conn) advanceFrame() error {
 	b0, b1 := c.readHeaderBuf[0], c.readHeaderBuf[1]
 
 	op := frame.Opcode(b0 & 0x0f)
-	// RSV1 = deflate "compressed" flag, valid only on a message's first data frame; RSV2/RSV3 never valid
+	// RSV1 is the deflate compressed flag, valid only on a message's first data frame. RSV2/RSV3 never valid
 	rsv1OK := c.readDeflate && c.readMsgType == 0 && (op == frame.OpText || op == frame.OpBinary)
 	if b0&(frame.RSV2Bit|frame.RSV3Bit) != 0 || (b0&frame.RSV1Bit != 0 && !rsv1OK) {
 		return c.failProtocol("RSV bit set without negotiated extension")
@@ -88,7 +87,7 @@ func (c *Conn) advanceFrame() error {
 			return c.failProtocol("expected continuation frame")
 		}
 	}
-	// Clients must mask every frame; servers must never mask
+	// Clients mask every frame, servers never do
 	if masked != c.isServer {
 		if c.isServer {
 			return c.failProtocol("unmasked frame from client")
@@ -128,13 +127,11 @@ func (c *Conn) advanceFrame() error {
 			c.readMsgType = Binary
 		}
 	}
-	// The read limit bounds the decompressed message the caller receives. An
-	// uncompressed message is already that size, so reject at exactly the limit. A
-	// compressed message's readMsgCount is the still-compressed wire size, which for
-	// incompressible data (deflate stored blocks) sits just above the decompressed
-	// size, so bound it by deflateWireBound; an at-limit incompressible message is
-	// then not rejected on wire size alone. The decompressed size stays capped by
-	// decompressCap/pmd.Decompress
+	// The read limit bounds the decompressed size. An uncompressed message already is
+	// that size, so reject at exactly the limit. A compressed message's readMsgCount
+	// is the wire size, which for incompressible stored blocks sits just above the
+	// decompressed size, so bound it by deflateWireBound. The decompressed size stays
+	// capped by decompressCap/pmd.Decompress
 	if limit := c.readLimit.Load(); limit > 0 {
 		bound := limit
 		if c.readCompressed {
@@ -175,9 +172,8 @@ func (c *Conn) handleControl(h frame.Header) error {
 }
 
 // handleClose validates a received Close frame, completes the closing handshake,
-// and records a closeError as fatal. A malformed length, invalid close code, or
-// non-UTF-8 reason is a protocol violation; otherwise it echoes a Close (unless
-// one was already sent)
+// and latches a closeError. A bad length, close code, or non-UTF-8 reason is a
+// protocol violation, otherwise it echoes a Close
 func (c *Conn) handleClose(payload []byte) error {
 	code, reason, perr := frame.ParseClose(payload)
 	if perr == frame.ErrClosePayloadLength {
@@ -195,10 +191,10 @@ func (c *Conn) handleClose(payload []byte) error {
 	return c.fatalReadError(&closeError{code: StatusCode(code), reason: string(reason)})
 }
 
-// beginMessage positions the reader at the start of the next data message and
-// returns its type, draining any unread bytes of the current message first. It
-// bumps the reader generation (invalidating a prior NextReader reader) and clears
-// decompression state. Fails with errEngineRead on Engine-managed connections
+// beginMessage positions the reader at the next data message and returns its type,
+// draining any unread bytes of the current message first. It bumps the reader
+// generation and clears decompression state. Fails with errEngineRead on an Engine
+// connection
 func (c *Conn) beginMessage() (MessageType, error) {
 	if c.connRead == nil {
 		return 0, errEngineRead
@@ -210,23 +206,21 @@ func (c *Conn) beginMessage() (MessageType, error) {
 	// An abandoned uncompressed text message is still UTF-8 validated as it drains,
 	// matching messageReader.Read
 	validate := c.readMsgType == Text && !c.readCompressed
-	// An abandoned compressed text message never touched by a read still has its
-	// payload on the wire, and the raw-discard drain below cannot see the
-	// decompressed bytes. Inflate and UTF-8 validate it here exactly as a read would.
-	// readInflateDone is set only after a read already inflated and validated the
-	// whole message, so that case falls through to the plain drain
+	// An abandoned compressed text message not yet touched by a read still has its
+	// payload on the wire, and the raw-discard drain cannot see the decompressed
+	// bytes, so inflate and UTF-8 validate it here as a read would. readInflateDone
+	// means a read already validated the whole message, so that case falls through
+	// to the plain drain
 	inflateValidate := c.readMsgType == Text && c.readCompressed && !c.readInflateDone
 	c.readInflateDone = false
-	// Recycle rather than drop: a message abandoned mid-drain still holds its
-	// buffers, and clearing them here would restart the inflate growth ladder on
-	// every message. shrinkPeak still refuses to pin an oversized one
+	// Recycle rather than drop: clearing the buffers here would restart the inflate
+	// growth ladder on every message. shrinkPeak still refuses to pin an oversized one
 	c.releaseInflated()
 	c.readInflated = shrinkPeak(c.readInflated)
 	c.readInflatedPos = 0
 	if inflateValidate {
-		// inflateMessage collects every frame, decompresses, and fails the connection
-		// on invalid UTF-8 just as the read path does. On success the inflated bytes
-		// are discarded through the same recycle a completed read uses
+		// inflateMessage collects, decompresses, and fails on invalid UTF-8 as the read
+		// path does. On success the inflated bytes are discarded through the same recycle
 		out, err := c.inflateMessage()
 		if err != nil {
 			return 0, err
@@ -259,10 +253,9 @@ func (c *Conn) beginMessage() (MessageType, error) {
 			return 0, err
 		}
 	}
-	// Clear only after the drain. The abandoned message's continuation frames are
-	// bounded by advanceFrame off its own readCompressed, so a near-limit compressed
-	// message drains under deflateWireBound rather than the tighter uncompressed
-	// limit. The next message's leading data frame re-latches this flag
+	// Clear only after the drain: the abandoned frames stay bounded off their own
+	// readCompressed, so a near-limit compressed message drains under deflateWireBound
+	// rather than the uncompressed limit. The next leading data frame re-latches it
 	c.readCompressed = false
 	for c.readMsgType == 0 {
 		if err := c.advanceFrame(); err != nil {
@@ -290,7 +283,7 @@ func (c *Conn) discard(n int64) error {
 
 // drainValidate reads and unmasks n payload bytes of an abandoned text message,
 // feeding them through the UTF-8 validator so invalid input still fails the
-// connection instead of being silently discarded
+// connection
 func (c *Conn) drainValidate(n int64) error {
 	scratch := pool.Get(32 << 10)
 	defer pool.Put(scratch)
@@ -318,10 +311,10 @@ func (c *Conn) drainValidate(n int64) error {
 	return nil
 }
 
-// NextReader advances to the next data message and returns its type along with
-// an io.Reader that streams that message's payload (unmasked, and decompressed
-// when permessage-deflate is in use). The reader is valid only until the next
-// call to NextReader or ReadMessage; a superseded reader returns io.EOF
+// NextReader advances to the next data message and returns its type along with an
+// io.Reader that streams that message's payload (unmasked, and decompressed when
+// permessage-deflate is in use). The reader is valid only until the next call to
+// NextReader or ReadMessage. A superseded reader returns io.EOF
 //
 // Any read error is terminal for the read side and is latched: a read that fails
 // mid-frame - including a read deadline firing - leaves framing at an arbitrary
@@ -337,11 +330,11 @@ func (c *Conn) NextReader() (MessageType, io.Reader, error) {
 }
 
 // messageReader streams the payload of a single inbound data message. Reads pull
-// directly from the owning connection and are gated by gen so a reader left over
-// from an earlier message goes inert
+// from the owning connection, gated by gen so a reader left over from an earlier
+// message goes inert
 type messageReader struct {
 	c   *Conn
-	gen uint64 // must equal c.readerGen for reads to proceed
+	gen uint64 // equals c.readerGen while reads may proceed
 }
 
 // Read implements io.Reader for one message, returning io.EOF at the message
@@ -403,10 +396,9 @@ func (r *messageReader) Read(p []byte) (int, error) {
 }
 
 // WriteTo implements io.WriterTo for one message, draining the remaining payload
-// into w without an intermediate copy buffer so io.Copy dispatches here instead
-// of allocating its own 32 KiB scratch. A stale or finished reader reports
-// (0, nil); buffered bytes are served from bufio's buffer, large frames stream
-// through a pooled scratch
+// into w without an intermediate copy so io.Copy dispatches here instead of
+// allocating its own 32 KiB scratch. A stale or finished reader reports (0, nil).
+// Buffered bytes are served from bufio, large frames stream through a pooled scratch
 func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 	c := r.c
 	if r.gen != c.readerGen {
@@ -421,15 +413,15 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 	if c.readCompressed {
 		return c.writeInflatedTo(w, r.gen)
 	}
-	// The direct-from-bufio path copies each chunk into this pooled scratch before
-	// Discard+Write, so a re-entrant w.Write that refills bufio cannot corrupt a
-	// slice still aliasing bufio's buffer. It is pooled, so drain stays 0-alloc
+	// Copy each chunk into this pooled scratch before Discard+Write, so a re-entrant
+	// w.Write that refills bufio cannot corrupt a slice still aliasing bufio's buffer.
+	// Pooled, so drain stays 0-alloc
 	scratch := pool.Get(32 << 10)
 	defer pool.Put(scratch)
 	var total int64
 	for {
-		// w.Write is user code and may re-enter the connection (NextReader),
-		// superseding this reader mid-drain; re-check staleness every iteration
+		// w.Write is user code and may re-enter via NextReader, superseding this reader
+		// mid-drain, so re-check staleness every iteration
 		if r.gen != c.readerGen {
 			return total, nil
 		}
@@ -469,7 +461,7 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 		if int64(n) > c.readRemaining {
 			n = int(c.readRemaining)
 		}
-		// Bound by the scratch; a larger buffered window is served in later passes
+		// Bound by the scratch, a larger buffered window is served in later passes
 		if n > len(*scratch) {
 			n = len(*scratch)
 		}
@@ -485,9 +477,9 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 }
 
 // writeScratchTo streams the current frame's payload into w through the caller's
-// pooled scratch buffer while the bufio buffer stays empty and at least a
-// buffer's worth of the frame remains. Each read is capped at readRemaining so it
-// never swallows the next header; the loop also stops once gen goes stale
+// pooled scratch while the bufio buffer stays empty and at least a buffer's worth
+// of the frame remains. Each read is capped at readRemaining so it never swallows
+// the next header, and the loop stops once gen goes stale
 func (c *Conn) writeScratchTo(w io.Writer, gen uint64, scratch *[]byte) (int64, error) {
 	var total int64
 	for gen == c.readerGen && c.br.Buffered() == 0 && c.readRemaining >= int64(c.br.Size()) {
@@ -513,13 +505,12 @@ func (c *Conn) writeScratchTo(w io.Writer, gen uint64, scratch *[]byte) (int64, 
 	return total, nil
 }
 
-// writeChunkTo unmasks, validates, and forwards one frame-payload chunk to w
-// The chunk is counted as consumed everywhere (counters advanced, bytes
-// discarded from bufio) before the write, since w.Write may fail, panic, or
-// re-enter: a resumed Read must not re-unmask it and a re-entrant NextReader must
-// not drain the wrong window. An invalid text chunk is still written before the
-// error, but poisons the connection first; a destination write error wins the
-// return, matching io.Copy
+// writeChunkTo unmasks, validates, and forwards one frame-payload chunk to w. The
+// chunk is counted as consumed (counters advanced, bytes discarded from bufio)
+// before the write, since w.Write may fail, panic, or re-enter: a resumed Read then
+// will not re-unmask it and a re-entrant NextReader drains the right window. An
+// invalid text chunk is still written but poisons the connection first, and a
+// destination write error wins the return, matching io.Copy
 func (c *Conn) writeChunkTo(w io.Writer, chunk []byte, discard int) (int, error) {
 	if c.readMasked {
 		// readMaskPos carries the rolling key offset across chunks in the frame
@@ -559,11 +550,10 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 		return 0, nil, err
 	}
 	// Presize from two lower bounds: readRemaining (the opening frame's announced
-	// length, unproven, so capped at maxReadAheadAlloc) and readPeakHint (the
-	// largest payload this conn actually delivered, proven, so it collapses steady
-	// same-size traffic to one exact-size allocation instead of the growReadBuf
-	// ladder). The hint is DoS-gated: used only when readLimit > 0 and clamped to
-	// readLimit, so the presize never exceeds the configured ceiling
+	// length, unproven, capped at maxReadAheadAlloc) and readPeakHint (the largest
+	// payload actually delivered, proven, collapsing steady same-size traffic to one
+	// exact-size allocation). The hint is DoS-gated: used only when readLimit > 0 and
+	// clamped to readLimit, so the presize never exceeds the ceiling
 	ahead := c.readRemaining
 	if ahead > maxReadAheadAlloc {
 		ahead = maxReadAheadAlloc
@@ -573,8 +563,8 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 		if hint > limit {
 			hint = limit
 		}
-		// +1 spare so the terminating EOF read is taken via r.Read instead of
-		// tripping the len==cap growth check and forcing a reallocation
+		// +1 spare so the terminating EOF read goes via r.Read instead of tripping the
+		// len==cap growth check and forcing a reallocation
 		if hint+1 > ahead {
 			ahead = hint + 1
 		}
@@ -582,9 +572,9 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	buf := make([]byte, 0, ahead)
 	for {
 		if len(buf) == cap(buf) {
-			// The declared remaining is a meaningful final-size bound only on a
-			// single uncompressed final frame; pass it there so growReadBuf clamps
-			// the doubling down to the true size (it never grows toward it)
+			// The declared remaining is a meaningful final-size bound only on a single
+			// uncompressed final frame, so pass it there for growReadBuf to clamp the
+			// doubling down to the true size (it never grows toward it)
 			var knownRemaining int64
 			if c.readFinal && !c.readCompressed {
 				knownRemaining = c.readRemaining
@@ -595,7 +585,7 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 		buf = buf[:len(buf)+n]
 		if rerr == io.EOF {
 			// Learn the proven peak so the next same-size message presizes in one
-			// allocation; len(buf) is bytes the peer actually delivered
+			// allocation. len(buf) is bytes the peer actually delivered
 			if len(buf) > c.readPeakHint {
 				c.readPeakHint = len(buf)
 			}
@@ -607,15 +597,13 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	}
 }
 
-// growReadBuf returns a copy of buf with larger capacity. Capacity doubles
-// (floored at 512 to avoid tiny early reallocations); knownRemaining, when > 0,
-// only clamps that doubling DOWN to the exact final size (len(buf) plus the
-// declared remainder plus one spare EOF byte). knownRemaining is the peer's
-// declared, unverified byte count, so it must never raise the target: growth
-// tracks bytes actually delivered, which stops a peer that announces an enormous
-// frame but sends little from forcing a matching allocation, while the clamp
-// still keeps a genuinely large final frame from over-allocating past its true
-// size
+// growReadBuf returns a copy of buf with larger capacity. Capacity doubles (floored
+// at 512). knownRemaining, when > 0, only clamps that doubling down to the exact
+// final size (len(buf) plus the declared remainder plus one spare EOF byte).
+// knownRemaining is the peer's unverified byte count, so it never raises the target:
+// growth tracks bytes actually delivered, stopping a peer that announces an enormous
+// frame but sends little from forcing a matching allocation, while the clamp keeps a
+// genuinely large final frame from over-allocating past its true size
 func growReadBuf(buf []byte, knownRemaining int64) []byte {
 	n := cap(buf) * 2
 	if n < 512 {
@@ -643,10 +631,10 @@ const maxReadBufCap = int64(^uint(0) >> 1)
 // deflateWireBound returns an upper bound on the compressed wire size of a
 // permessage-deflate message whose decompressed size is at most limit. deflate
 // falls back to stored blocks on incompressible input, adding at most 5 bytes of
-// framing per 65535-byte block (~limit/13107); limit/8192 + 64 covers that
-// expansion conservatively, so an at-limit incompressible message passes the
-// compressed-size DoS guard while a genuinely oversized compressed input is still
-// rejected. The decompressed size is separately capped by decompressCap
+// framing per 65535-byte block (~limit/13107), and limit/8192 + 64 covers that
+// conservatively, so an at-limit incompressible message passes the DoS guard while
+// a genuinely oversized compressed input is still rejected. Decompressed size is
+// separately capped by decompressCap
 func deflateWireBound(limit int64) int64 {
 	over := limit/8192 + 64
 	if over > math.MaxInt64-limit {

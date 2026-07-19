@@ -20,7 +20,7 @@ var errInvalidDeflate = errors.New("ws: invalid compressed message")
 // negotiateCompression is the server side of the permessage-deflate handshake: it
 // parses the client's offered extensions and, on a compatible offer, returns the
 // response header value to echo and ok=true. Both directions use
-// no_context_takeover; a reduced server window is declined
+// no_context_takeover, and a reduced server window is declined
 func negotiateCompression(extHeaders []string) (responseValue string, ok bool) {
 	offers, err := httphead.ParseExtensions(extHeaders)
 	if err != nil {
@@ -85,12 +85,12 @@ func (c *Conn) decompressCap() int {
 	return satReadLimit(c.readLimit.Load())
 }
 
-// satReadLimit narrows an int64 read limit to int, saturating at the platform
-// int max instead of truncating. On a 32-bit build int(limit) wraps a limit
-// above the int max to a negative or zero value, which reads as "unlimited" to
-// the > 0 guards and disables the decompressed-size ceiling; saturating keeps
-// the ceiling enabled so a deflate bomb is still caught. A non-positive limit
-// maps to 0 (unlimited), matching the callers that treat 0 as no cap
+// satReadLimit narrows an int64 read limit to int, saturating at the platform int
+// max instead of truncating. On a 32-bit build int(limit) would wrap a limit above
+// int max to a negative or zero value, reading as "unlimited" to the > 0 guards and
+// disabling the decompressed-size ceiling, so saturating keeps a deflate bomb
+// caught. A non-positive limit maps to 0 (unlimited), matching callers that treat 0
+// as no cap
 func satReadLimit(limit int64) int {
 	if limit <= 0 {
 		return 0
@@ -212,7 +212,7 @@ func (c *Conn) collectCompressed() ([]byte, error) {
 	buf := c.startCompBuf(capLimit)
 	for {
 		for c.readRemaining > 0 {
-			// Bound buffered compressed input; incompressible data (deflate stored
+			// Bound buffered compressed input: incompressible data (deflate stored
 			// blocks) runs just above the decompressed cap, so allow the worst-case
 			// wire expansion while still refusing a genuinely oversized compressed
 			// input. The decompressed size stays capped by decompress/pmd
@@ -272,8 +272,8 @@ func growCompCap(need int) int {
 
 // inflateMessage collects and decompresses the current compressed message. On a
 // too-large result it sends Close (MessageTooBig), on any other inflate failure
-// Close (ProtocolError); text is UTF-8-validated, sending Close (InvalidPayload)
-// on failure. Each failure path returns a fatal read error
+// Close (ProtocolError). Text is UTF-8-validated, sending Close (InvalidPayload) on
+// failure. Each failure path returns a fatal read error
 func (c *Conn) inflateMessage() ([]byte, error) {
 	comp, err := c.collectCompressed()
 	if err != nil {
@@ -295,8 +295,8 @@ func (c *Conn) inflateMessage() ([]byte, error) {
 		c.readUTF8.Reset()
 		if !c.readUTF8.Feed(out) || !c.readUTF8.Done() {
 			_ = c.writeControl(frame.OpClose, formatClose(StatusInvalidPayload, "invalid UTF-8"))
-			// out backs the pooled inflate buffer; hand it back before the read side
-			// latches the fatal error, which stops beginMessage from ever reclaiming it
+			// out backs the pooled inflate buffer, so hand it back before the read side
+			// latches the fatal error that stops beginMessage from ever reclaiming it
 			c.releaseInflated()
 			return nil, c.fatalReadError(errInvalidUTF8)
 		}
@@ -356,7 +356,7 @@ func (c *Conn) writeInflatedTo(w io.Writer, gen uint64) (int64, error) {
 	var total int64
 	for {
 		// A re-entrant NextReader supersedes this reader, and c.readInflated then
-		// belongs to the new message; re-check staleness every iteration and stop
+		// belongs to the new message, so re-check staleness every iteration and stop
 		// with the prefix delivered so far
 		if gen != c.readerGen {
 			return total, nil

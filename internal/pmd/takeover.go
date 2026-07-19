@@ -47,7 +47,7 @@ func (w *TakeoverWriter) Reset() {
 // from prior messages so back-references resolve across the stream
 func (w *TakeoverWriter) Compress(dst, src []byte) []byte {
 	w.aw.buf = dst
-	// Reset only for the first message; later messages keep the takeover history
+	// Reset only for the first message so later messages keep the takeover history
 	if !w.started {
 		w.fw.Reset(&w.aw)
 		w.started = true

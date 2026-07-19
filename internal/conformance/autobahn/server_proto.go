@@ -130,7 +130,7 @@ func (s *protoSink) Message(typ proto.MessageType, data []byte) error {
 	return s.writeFrame(frame.Header{FIN: true, Opcode: op, RSV1: rsv1, Length: int64(len(payload))}, payload)
 }
 
-// Control replies to a ping with a pong; close is handled via handleParseErr
+// Control replies to a ping with a pong. Close is handled via handleParseErr
 func (s *protoSink) Control(op proto.Opcode, data []byte) error {
 	if op == proto.Ping {
 		return s.writeControl(frame.OpPong, data)

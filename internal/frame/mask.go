@@ -46,10 +46,10 @@ func Mask(key [4]byte, pos int, b []byte) int {
 	return (pos + len(b)) & 3
 }
 
-// MaskCopy XORs src with the 4-byte masking key while copying it into dst, a
+// MaskCopy XORs src with the 4-byte masking key while copying it into dst in a
 // single fused pass instead of copy then Mask. pos is the key index (mod 4)
-// aligned with src[0]; it returns the key position for the next contiguous
-// chunk, as Mask does. dst must be at least len(src) bytes and must not overlap src
+// aligned with src[0], and it returns the key position for the next chunk as
+// Mask does. dst must be at least len(src) bytes and must not overlap src
 func MaskCopy(key [4]byte, pos int, dst, src []byte) int {
 	pos &= 3
 	total := len(src)

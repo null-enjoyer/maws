@@ -39,7 +39,7 @@ func (stdlibFactory) NewFlateWriter(level int) (FlateWriter, error) {
 
 func (stdlibFactory) NewFlateReader() FlateReader {
 	// flate.NewReader's concrete type has the dictionary-aware Reset needed for
-	// context takeover; assert it rather than the narrower flate.Resetter
+	// context takeover, unlike the narrower flate.Resetter
 	fr := flate.NewReader(nil)
 	r, ok := fr.(FlateReader)
 	if !ok {
@@ -60,8 +60,7 @@ type codecCell[T any] struct {
 }
 
 // codecPool is a lock-striped free list: a rotating counter spreads get/put
-// across shards to limit contention, and each probe falls through to the next
-// shard rather than blocking on an empty/full one
+// across shards, and each probe falls through rather than block on a full one
 type codecPool[T any] struct {
 	next  atomic.Uint32
 	cells [codecShards]codecCell[T]
@@ -115,15 +114,13 @@ var defaultPool = newPool(stdlibFactory{})
 // poolReg memoizes one Pool per distinct FlateFactory
 var poolReg sync.Map
 
-// PoolFor returns the Pool bound to f, creating it on first use; a nil factory
+// PoolFor returns the Pool bound to f, creating it on first use. A nil factory
 // maps to the stdlib-backed default pool. A hashable factory is memoized in
-// poolReg so its codecs are reused across messages. A factory that cannot be a
-// sync.Map key gets a fresh unshared pool - correctness over cross-message
-// reuse. Unhashability comes in two flavors: a statically non-comparable type
-// (a slice, map, or func field) is rejected up front by reflect.Comparable,
-// while a type that is statically comparable but transitively holds a
-// non-hashable value (an interface field carrying a slice, say) only panics
-// when the runtime hashes it - loadPool catches that panic.
+// poolReg so its codecs are reused across messages, while a factory that cannot
+// be a sync.Map key gets a fresh unshared pool. Unhashability has two forms: a
+// statically non-comparable type is rejected up front by reflect.Comparable,
+// while a statically comparable type that transitively holds a non-hashable
+// value only panics when the runtime hashes it, which loadPool catches.
 func PoolFor(f FlateFactory) *Pool {
 	if f == nil {
 		return defaultPool
@@ -135,19 +132,17 @@ func PoolFor(f FlateFactory) *Pool {
 		if p != nil {
 			return p
 		}
-		// f is hashable but not yet registered. A successful probe already ran
-		// the hash without panicking, so the store below cannot panic either
+		// A successful probe already hashed f without panicking, so the store
+		// below cannot panic either
 		actual, _ := poolReg.LoadOrStore(f, newPool(f))
 		return actual.(*Pool)
 	}
 	return newPool(f)
 }
 
-// loadPool probes poolReg for f. reflect.Comparable reports only static
-// comparability, so a statically comparable factory that transitively holds a
-// non-hashable value still panics when the runtime hashes it as a map key. The
-// recover is scoped to just the map access and reports hashable=false on that
-// panic, letting PoolFor fall back to an unshared pool. A hit returns the
+// loadPool probes poolReg for f. A statically comparable factory can still panic
+// when the runtime hashes it as a map key, so the recover reports hashable=false
+// on that panic and PoolFor falls back to an unshared pool. A hit returns the
 // memoized pool, a miss returns (nil, true).
 func loadPool(f FlateFactory) (p *Pool, hashable bool) {
 	hashable = true

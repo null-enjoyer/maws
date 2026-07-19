@@ -13,9 +13,9 @@ import (
 )
 
 // Upgrader promotes an HTTP request into a server-side WebSocket Conn by
-// performing the RFC 6455 opening handshake. The zero value is usable; all
-// fields are optional and tune subprotocol selection, origin checking,
-// compression, and buffer sizing
+// performing the RFC 6455 opening handshake. The zero value is usable, and all
+// fields are optional, tuning subprotocol selection, origin checking,
+// compression, and buffer sizing.
 type Upgrader struct {
 	// Subprotocols lists the application subprotocols this server supports, in
 	// order of preference. The first offered protocol that matches is selected
@@ -23,9 +23,9 @@ type Upgrader struct {
 	Subprotocols []string
 
 	// OriginPatterns lists allowed Origin host patterns (path.Match syntax, "*"
-	// matches any). A same-origin request is always allowed; cross-origin
-	// requests are rejected unless they match a pattern. If nil, only
-	// same-origin requests are permitted
+	// matches any). A same-origin request is always allowed. Cross-origin
+	// requests are rejected unless they match a pattern, and if nil only
+	// same-origin requests are permitted.
 	OriginPatterns []string
 
 	// Compression enables negotiation of the permessage-deflate extension when
@@ -180,10 +180,10 @@ func (u *Upgrader) maxMessageSize() int64 {
 }
 
 // originAllowed reports whether the request's Origin is permitted. A missing
-// Origin and same-origin requests are always allowed; otherwise the origin host
+// Origin and same-origin requests are always allowed, otherwise the origin host
 // must match one of OriginPatterns. A malformed pattern does not stop the other
 // patterns from matching, and is surfaced as an error only when nothing matched
-// so a misconfiguration is reported rather than silently denying every origin
+// so a misconfiguration is reported rather than silently denying every origin.
 func (u *Upgrader) originAllowed(r *http.Request) (bool, error) {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
@@ -221,7 +221,7 @@ func (u *Upgrader) originAllowed(r *http.Request) (bool, error) {
 // connection, preserving bytes buffered past the handshake when swapping readers
 type prefixConn struct {
 	net.Conn
-	prefix []byte // returned before reading from net.Conn
+	prefix []byte
 }
 
 func (c *prefixConn) Read(p []byte) (int, error) {

@@ -4,9 +4,9 @@ package utf8x
 
 import "encoding/binary"
 
-// DFA states. accept: no sequence in progress; tailN: N continuation bytes
-// expected; leadXX: byte after a lead byte with a restricted valid range
-// (rejecting overlong encodings and surrogates); invalid: terminal error state
+// DFA states. accept: no sequence in progress. tailN: N continuation bytes
+// expected. leadXX: byte after a lead byte with a restricted range, rejecting
+// overlong encodings and surrogates. invalid: terminal error state
 const (
 	accept uint8 = iota
 	tail1
@@ -19,7 +19,7 @@ const (
 	invalid
 )
 
-// asciiHighBits has the high bit set in every byte; a little-endian 64-bit word
+// asciiHighBits has the high bit set in every byte. A little-endian 64-bit word
 // ANDed with it is zero iff all 8 bytes are ASCII (< 0x80)
 const asciiHighBits = 0x8080808080808080
 
@@ -32,7 +32,7 @@ type Validator struct {
 // Feed consumes the next chunk, advancing the DFA. It returns false as soon as
 // an invalid byte is seen, after which the Validator remains in the invalid
 // state. A true result means the bytes seen so far are valid but may end
-// mid-sequence; call Done to confirm the stream ended on a character boundary
+// mid-sequence. Call Done to confirm the stream ended on a character boundary
 func (v *Validator) Feed(p []byte) bool {
 	st := v.state
 	if st == invalid {
@@ -112,8 +112,8 @@ func (v *Validator) Feed(p []byte) bool {
 			st = tail1
 			i++
 		case leadED:
-			// After 0xED only 0x80..0x9F is allowed; 0xA0..0xBF would encode a
-			// UTF-16 surrogate (U+D800..U+DFFF)
+			// After 0xED only 0x80..0x9F is allowed, since 0xA0..0xBF would encode
+			// a UTF-16 surrogate (U+D800..U+DFFF)
 			if c&0xE0 != 0x80 {
 				v.state = invalid
 				return false
@@ -129,7 +129,7 @@ func (v *Validator) Feed(p []byte) bool {
 			st = tail2
 			i++
 		case leadF4:
-			// After 0xF4 only 0x80..0x8F is allowed; anything higher exceeds U+10FFFF
+			// After 0xF4 only 0x80..0x8F is allowed, anything higher exceeds U+10FFFF
 			if c&0xF0 != 0x80 {
 				v.state = invalid
 				return false

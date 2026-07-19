@@ -10,16 +10,15 @@ import (
 )
 
 // ErrTooLarge is returned when a decompressed message would exceed the caller's
-// maxSize limit; the bomb guard stops before allocating past it
+// maxSize limit
 var ErrTooLarge = errors.New("pmd: decompressed message exceeds maximum size")
 
-// errNoProgress is returned when the flate engine yields a zero-length read with
-// a nil error on a non-empty buffer, which would otherwise spin forever and
-// defeat the maxSize ceiling
+// errNoProgress guards a zero-length read with a nil error on a non-empty
+// buffer, which would otherwise spin forever and defeat the maxSize ceiling
 var errNoProgress = errors.New("pmd: decompressor made no progress")
 
 // deflateTail is the empty-block terminator (BFINAL=0, BTYPE=00, len/nlen) that
-// RFC 7692 strips from each message on the wire; the receiver re-appends it
+// RFC 7692 strips from each message on the wire, and the receiver re-appends
 var deflateTail = [4]byte{0x00, 0x00, 0xff, 0xff}
 
 const (
@@ -81,7 +80,7 @@ func (w *Writer) Compress(dst, src []byte) []byte {
 }
 
 // tailReader feeds a compressed payload followed by the 4-byte deflate
-// terminator without copying src, for when src lacks capacity to append in place
+// terminator without copying src
 type tailReader struct {
 	src  []byte
 	pos  int
@@ -150,7 +149,7 @@ func NewReader() *Reader {
 func (r *Reader) Decompress(dst, src []byte, maxSize int) ([]byte, error) {
 	start := len(dst)
 	// Stitch the deflate terminator on via tailReader, which treats src as
-	// read-only and never writes past its length into caller memory
+	// read-only and never writes into caller memory
 	r.tr.reset(src)
 	if err := r.fr.Reset(&r.tr, nil); err != nil {
 		return dst[:start], err
@@ -215,7 +214,7 @@ func inflateLoop(fr io.Reader, scratch *[1]byte, dst []byte, start, maxSize int)
 	}
 }
 
-// ensureRoom doubles dst's capacity when full, clamped to ceiling; ok is false
+// ensureRoom doubles dst's capacity when full, clamped to ceiling. ok is false
 // when no further room is permitted
 func ensureRoom(dst []byte, ceiling int) (out []byte, ok bool) {
 	if len(dst) < cap(dst) {
