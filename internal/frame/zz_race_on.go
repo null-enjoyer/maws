@@ -5,8 +5,8 @@ package frame
 import "unsafe"
 
 // checkNoOverlap panics if dst and src share any bytes. MaskCopy requires
-// disjoint buffers - an aliased call would silently corrupt its output, so the
-// race build turns that latent precondition into a loud failure
+// disjoint buffers - an aliased call would silently corrupt output, so the race
+// build makes the precondition a loud failure
 func checkNoOverlap(dst, src []byte) {
 	if len(dst) == 0 || len(src) == 0 {
 		return

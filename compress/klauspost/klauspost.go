@@ -19,20 +19,20 @@ import (
 )
 
 // Factory is a maws.FlateFactory implementation that creates deflate readers and
-// writers from github.com/klauspost/compress/flate. It is stateless; the zero
+// writers from github.com/klauspost/compress/flate. It is stateless, and the zero
 // value is ready to use and safe to share across goroutines
 type Factory struct{}
 
 var _ maws.FlateFactory = Factory{}
 
 // NewFlateWriter returns a deflate writer at the given level (same constants as
-// compress/flate); an invalid level yields an error. The writer targets io.Discard
+// compress/flate). An invalid level yields an error. The writer targets io.Discard
 // until the caller Resets it onto the real destination
 func (Factory) NewFlateWriter(level int) (maws.FlateWriter, error) {
 	return kpflate.NewWriter(io.Discard, level)
 }
 
-// NewFlateReader returns a deflate reader with a nil source; callers must Reset it
+// NewFlateReader returns a deflate reader with a nil source. Callers must Reset it
 // onto a reader (and optional dictionary) before use. It panics if the underlying
 // reader lacks the dictionary-aware Reset that context takeover depends on
 func (Factory) NewFlateReader() maws.FlateReader {

@@ -54,7 +54,7 @@ func echoHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Drain bytes still in flight (e.g. the peer's Close echo) so teardown is
-	// graceful rather than an RST mid-handshake
+	// graceful, not an RST mid-handshake
 	nc := c.NetConn()
 	_ = nc.SetReadDeadline(time.Now().Add(2 * time.Second))
 	_, _ = io.Copy(io.Discard, nc)

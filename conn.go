@@ -25,21 +25,21 @@ const defaultMaxMessageSize = 32 << 20
 
 var errCloseSent = errors.New("ws: close frame already sent")
 
-// ErrControlTooLong is returned when a control frame payload exceeds the 125-byte
-// limit imposed by RFC 6455
+// ErrControlTooLong is returned when a control frame payload exceeds the RFC 6455
+// 125-byte limit
 var ErrControlTooLong = errors.New("ws: control frame payload exceeds 125 bytes")
 
-// ErrInvalidCloseCode is returned by Close when the status code is not one that
-// may be sent on the wire (see frame.IsValidSentCloseCode)
+// ErrInvalidCloseCode is returned by Close when the status code may not be sent on
+// the wire (see frame.IsValidSentCloseCode)
 var ErrInvalidCloseCode = errors.New("ws: invalid close status code")
 
-// maxCloseReason is the largest close-frame reason that fits alongside the 2-byte
-// status code within the 125-byte control-frame limit
+// maxCloseReason is the largest close reason that fits with the 2-byte status code
+// inside the 125-byte control-frame limit
 const maxCloseReason = frame.MaxControlPayload - 2
 
 // peakBufThreshold is the capacity above which a reusable plaintext buffer is
-// released to the GC instead of retained, so one oversized message does not pin a
-// large allocation for the connection's life
+// released to the GC, so one oversized message does not pin a large allocation for
+// the connection's life
 const peakBufThreshold = 64 << 10
 
 const compressedPeakBufThreshold = 128 << 10
@@ -61,7 +61,7 @@ func shrinkPeakComp(b []byte) []byte {
 // connOpts carries the parameters used to construct a Conn after a handshake
 type connOpts struct {
 	subprotocol     string           // negotiated subprotocol, or "" if none
-	writeBufferSize int              // size of the outgoing frame buffer; <=0 means default
+	writeBufferSize int              // outgoing frame buffer size, <=0 means default
 	maxMessageSize  int64            // per-message read limit in bytes
 	compression     bool             // whether permessage-deflate was negotiated
 	flateFactory    pmd.FlateFactory // factory for flate readers/writers (pooled)
@@ -74,15 +74,15 @@ type connOpts struct {
 // single-goroutine: do not read from more than one goroutine at a time
 type Conn struct {
 	conn        net.Conn // underlying transport
-	isServer    bool     // true on the server side; clients must mask outgoing frames
+	isServer    bool     // true on the server side, so clients mask outgoing frames
 	subprotocol string   // negotiated subprotocol, or "" if none
 
 	mu sync.Mutex // serializes all writes to conn
 
-	writeErr error // sticky write error; once set, all further writes fail
+	writeErr error // sticky write error, once set all further writes fail
 	// closeSent is set once a close frame has been written. Atomic so the engine's
-	// off-loop bypass (queuePong / queueClose) can observe it lock-free without
-	// taking c.mu; every other access is still under c.mu
+	// off-loop bypass (queuePong / queueClose) observes it lock-free without c.mu.
+	// Every other access stays under c.mu
 	closeSent atomic.Bool
 
 	writeBuf        []byte // staging buffer for outgoing data-message frames
@@ -92,8 +92,8 @@ type Conn struct {
 
 	wscratch [wscratchSize]byte // small scratch buffer reused by the write path
 
-	writerGen  uint64       // generation stamp invalidating stale streaming Writers
-	writerOpen bool         // true while a streaming message writer is open
+	writerGen  uint64 // generation stamp invalidating stale streaming Writers
+	writerOpen bool
 	writerOp   frame.Opcode // opcode of the in-progress streamed message
 	writerPos  int          // number of buffered payload bytes pending flush in writeBuf
 
@@ -117,7 +117,7 @@ type Conn struct {
 	*connRead
 }
 
-// wscratchSize covers a max-size frame header plus a small payload; larger
+// wscratchSize covers a max-size frame header plus a small payload. Larger
 // payloads are framed through the pool
 const wscratchSize = 64
 
@@ -135,16 +135,15 @@ type connRead struct {
 	readInflatedPos int    // consumer read offset into readInflated
 	readInflateDone bool   // inflation for the current message has completed
 
-	// Pooled backing for the two per-message deflate buffers, plus the size hints
-	// that presize them. Without a hint both buffers would restart the growth
-	// ladder on every message, which costs about twice the message size in fresh
-	// allocations per message and scales with how poorly the payload compresses
+	// Pooled backing for the two per-message deflate buffers, plus size hints that
+	// presize them. Without a hint both restart the growth ladder every message,
+	// costing about twice the message size in fresh allocations
 	readCompRef      *[]byte // pooled buffer borrowed for readCompBuf, returned after inflation
 	readCompHint     int     // previous message's compressed size, presizes readCompBuf when fragmented
 	readInflatedRef  *[]byte // pooled buffer borrowed for readInflated, returned at end of message
 	readInflatedHint int     // previous message's inflated size, presizes the inflate destination
 
-	readErr       error           // sticky read error; once set, all further reads fail
+	readErr       error           // sticky read error, once set all further reads fail
 	readFinal     bool            // current frame has the FIN bit set
 	readRemaining int64           // unread payload bytes left in the current frame
 	readMasked    bool            // current frame is masked (always true for frames from a client)
@@ -154,17 +153,17 @@ type connRead struct {
 	readerGen     uint64          // generation stamp invalidating stale streaming Readers
 	readLimit     atomic.Int64    // per-message read size limit, stored atomically since SetReadLimit may run on another goroutine
 	readMsgCount  int64           // bytes accumulated for the current message, checked against readLimit
-	readPeakHint  int             // largest data-message payload actually delivered on this conn; presizes ReadMessage (bounded by readLimit)
+	readPeakHint  int             // largest data-message payload delivered on this conn, presizes ReadMessage (bounded by readLimit)
 	readUTF8      utf8x.Validator // incremental UTF-8 validator for text messages
 
 	readHeaderBuf  [frame.MaxHeaderSize]byte     // scratch for reading a frame header
 	readControlBuf [frame.MaxControlPayload]byte // scratch for reading a control frame payload
 
 	// wvec/wbufs back the server's vectored write fallback. net.Buffers.WriteTo
-	// consumes its slice, so wbufs is rebuilt over the fixed wvec array each call
-	// to stay 0-alloc; wbufs lives in this heap struct because WriteTo leaks its
-	// receiver address into an interface method, which would otherwise force a
-	// stack temporary to escape and cost one alloc per call
+	// consumes its slice, so wbufs is rebuilt over the fixed wvec array each call to
+	// stay 0-alloc. wbufs lives in this heap struct because WriteTo leaks its
+	// receiver address into an interface method, which would otherwise force a stack
+	// temporary to escape and cost one alloc per call
 	wvec  [2][]byte
 	wbufs net.Buffers
 }
@@ -207,7 +206,7 @@ func newConn(nc net.Conn, br *bufio.Reader, isServer bool, opts connOpts) *Conn 
 func (c *Conn) Subprotocol() string { return c.subprotocol }
 
 // NetConn returns the underlying network connection. Reading from or writing to
-// it directly bypasses framing and corrupts the WebSocket stream; it is intended
+// it directly bypasses framing and corrupts the WebSocket stream. It is intended
 // for deadline control and inspection only
 func (c *Conn) NetConn() net.Conn {
 	// c.conn may be a prefixConn wrapping buffered post-handshake bytes for the

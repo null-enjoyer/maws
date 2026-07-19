@@ -283,8 +283,8 @@ func NegotiateDeflate(offers []Extension, cfg DeflateConfig) (DeflateParams, str
 }
 
 // acceptDeflate merges offer and config: no-context-takeover if either side
-// asks; each window-bits value the min of offered and configured (default 15
-// encoded as 0); a reduced client window only when the client signaled it accepts one
+// asks, each window-bits value the min of offered and configured (default 15
+// encoded as 0), and a reduced client window only when the client signaled it accepts one
 func acceptDeflate(offer DeflateOffer, cfg DeflateConfig) DeflateParams {
 	var p DeflateParams
 

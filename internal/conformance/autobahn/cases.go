@@ -34,7 +34,7 @@ func sectionOf(id string) int {
 // vss is the UTF-8 encoding of the canonical "κόσμε" sample (Autobahn case 6.2.4)
 var vss = mustHex("cebae1bdb9cf83cebcceb5")
 
-// allCases returns the full catalog in section order (8 and 11 are empty; 12/13
+// allCases returns the full catalog in section order (8 and 11 are empty, 12/13
 // are the permessage-deflate families in pmd.go)
 func allCases() []acase {
 	cs := make([]acase, 0, 517)
@@ -53,7 +53,7 @@ func allCases() []acase {
 }
 
 // section1 covers text (1.1.*) and binary (1.2.*) echoes across payload sizes
-// straddling the 7/16/64-bit length-encoding boundaries
+// straddling the 7/16/64-bit length boundaries
 func section1() []acase {
 	sizes := []int{0, 125, 126, 127, 128, 65535, 65536}
 	var cs []acase

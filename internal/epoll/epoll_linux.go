@@ -152,7 +152,7 @@ func (p *Poller) Wake() error {
 }
 
 // Close releases the epoll instance and both ends of the self-pipe, returning
-// the first error encountered. Idempotent; after it runs Add/Mod/Del return
+// the first error encountered. Idempotent. After it runs Add/Mod/Del return
 // errPollerClosed and Wake is a no-op
 func (p *Poller) Close() error {
 	p.mu.Lock()
@@ -193,7 +193,7 @@ func toEpoll(e Event) uint32 {
 	return ev
 }
 
-// fromEpoll maps epoll event bits to Event flags; EPOLLRDHUP and EPOLLHUP both
+// fromEpoll maps epoll event bits to Event flags. EPOLLRDHUP and EPOLLHUP both
 // collapse into PeerClosed
 func fromEpoll(ev uint32) Event {
 	var e Event

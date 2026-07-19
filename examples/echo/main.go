@@ -36,7 +36,7 @@ func main() {
 	}()
 
 	log.Printf("maws echo server listening on %s", addr)
-	// ListenAndServe returns ErrServerClosed after a graceful Shutdown; not fatal
+	// ListenAndServe returns ErrServerClosed after a graceful Shutdown, not fatal
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("ListenAndServe: %v", err)
 	}
@@ -47,16 +47,16 @@ func main() {
 // message back to the peer until the connection closes or errors
 func echo(w http.ResponseWriter, r *http.Request) {
 	u := &maws.Upgrader{
-		OriginPatterns: []string{"*"}, // accept any Origin; tighten for production
+		OriginPatterns: []string{"*"}, // accept any Origin, tighten for production
 		Compression:    true,          // negotiate permessage-deflate when offered
 	}
-	// Upgrade runs the handshake and hijacks the connection; on failure it has
+	// Upgrade runs the handshake and hijacks the connection. On failure it has
 	// already written an HTTP error response
 	c, err := u.Upgrade(w, r)
 	if err != nil {
 		return
 	}
-	// CloseNow drops the transport when the handler returns; safe even after a
+	// CloseNow drops the transport when the handler returns, safe even after a
 	// close handshake
 	defer func() { _ = c.CloseNow() }()
 

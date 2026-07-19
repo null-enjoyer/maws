@@ -42,7 +42,7 @@ func deflate(src []byte) []byte {
 }
 
 // inflate reverses deflate by re-appending the 00 00 FF FF tail before
-// decompressing; the resulting ErrUnexpectedEOF is expected and treated as success
+// decompressing. The resulting ErrUnexpectedEOF is expected and treated as success
 func inflate(comp []byte) ([]byte, error) {
 	r := flate.NewReader(io.MultiReader(bytes.NewReader(comp), bytes.NewReader([]byte{0x00, 0x00, 0xff, 0xff})))
 	defer func() { _ = r.Close() }()

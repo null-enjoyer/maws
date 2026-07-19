@@ -36,7 +36,7 @@ func main() {
 	}
 	log.Printf("echo: %s", msg)
 
-	// Close sends a Close frame with a status code and reason; CloseNow just drops
+	// Close sends a Close frame with a status code and reason. CloseNow just drops
 	// the socket
 	_ = c.Close(maws.StatusNormalClosure, "bye")
 

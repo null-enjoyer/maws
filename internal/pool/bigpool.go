@@ -33,7 +33,7 @@ type bigBucket struct {
 var (
 	bigMu       sync.Mutex
 	bigBuckets  [bigMaxBits - bigMinBits + 1]bigBucket
-	bigRetained int64 // total bytes currently pooled, kept <= bigBudget; guarded by bigMu
+	bigRetained int64 // total bytes currently pooled, kept <= bigBudget, guarded by bigMu
 )
 
 // bigClass maps a length to its big-tier size class: bucket index, the
@@ -47,11 +47,10 @@ func bigClass(n int) (idx, size int, ok bool) {
 }
 
 // GetBig returns a buffer of length n. Within the big tier it reuses a pooled
-// buffer or allocates one at full class capacity so PutBig can later recycle it;
-// lengths outside the tier are allocated exactly and never pooled.
-// The contents of the returned buffer's [0:n] are undefined - the free-list is
-// process-global and reused across connections, so callers must overwrite the
-// bytes before exposing them
+// buffer or allocates one at full class capacity so PutBig can recycle it.
+// Lengths outside the tier are allocated exactly and never pooled. Contents of
+// [0:n] are undefined - the free-list is process-global and reused across
+// connections, so callers must overwrite before exposing the bytes.
 func GetBig(n int) *[]byte {
 	idx, size, ok := bigClass(n)
 	if !ok {

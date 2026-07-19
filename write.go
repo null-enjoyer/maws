@@ -118,10 +118,10 @@ func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool, raw
 			}
 			return nil
 		}
-		// Non-frameWriter transport (hijacked *net.TCPConn, *tls.Conn, or
-		// *prefixConn): vectored write via net.Buffers - one writev on *net.TCPConn,
-		// sequential Writes elsewhere, either way no payload concat. connRead is
-		// non-nil here (Engine conns took the frameWriter path); guard defensively
+		// Non-frameWriter transport (hijacked *net.TCPConn, *tls.Conn, or *prefixConn):
+		// vectored write via net.Buffers - one writev on *net.TCPConn, sequential Writes
+		// elsewhere, either way no payload concat. connRead is non-nil here (Engine conns
+		// took the frameWriter path), guarded defensively
 		if c.connRead != nil {
 			hn, err := frame.EncodeHeader(c.wscratch[:frame.MaxHeaderSize], h)
 			if err != nil {
@@ -163,9 +163,9 @@ func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool, raw
 }
 
 // NextWriter begins a streaming message of the given type and returns an
-// io.WriteCloser whose writes are appended to it; any previously open writer is
-// finalized first. The message completes only when the writer is closed. Only one
-// writer may be open at a time; opening another invalidates the previous handle
+// io.WriteCloser whose writes are appended to it. Any previously open writer is
+// finalized first. The message completes only when the writer is closed. One writer
+// may be open at a time, and opening another invalidates the previous handle
 func (c *Conn) NextWriter(typ MessageType) (io.WriteCloser, error) {
 	op, err := dataOpcode(typ)
 	if err != nil {

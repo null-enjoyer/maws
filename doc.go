@@ -28,7 +28,7 @@
 // # Compression
 //
 // permessage-deflate (RFC 7692) is negotiated during the handshake when enabled
-// via the Compression option on Upgrader or Dialer; it is off by default and
+// via the Compression option on Upgrader or Dialer. It is off by default and
 // uses no context takeover in either direction. The DEFLATE codec is pluggable
 // through a FlateFactory: a nil factory selects the standard library
 // compress/flate (keeping the core dependency-free), while the separate

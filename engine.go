@@ -2,12 +2,12 @@
 
 package maws
 
-// Handler receives a complete WebSocket message for a connection. It is the
-// only required handler; implementations may additionally satisfy OpenHandler
-// and/or CloseHandler. Returning a non-nil error tears the connection down
+// Handler receives a complete WebSocket message for a connection. It is the only
+// required handler. Implementations may additionally satisfy OpenHandler and/or
+// CloseHandler. Returning a non-nil error tears the connection down
 type Handler interface {
 	// Handle is invoked once per reassembled message. data is engine-owned and
-	// valid only for the call; copy it to outlive the callback
+	// valid only for the call. Copy it to outlive the callback
 	Handle(c *Conn, typ MessageType, data []byte) error
 }
 
@@ -32,7 +32,7 @@ type CloseHandler interface {
 // size limits) shared by every connection the engine accepts
 //
 // The engine owns the raw socket fd through epoll and cannot drive a
-// *tls.Conn, so it serves plaintext (ws://) connections only; TLS requests are
+// *tls.Conn, so it serves plaintext (ws://) connections only. TLS requests are
 // rejected at the handshake. Terminate TLS at a proxy in front of the engine
 type EngineOptions struct {
 	// Upgrader performs the HTTP-to-WebSocket handshake and provides the
@@ -43,13 +43,13 @@ type EngineOptions struct {
 	// goroutines). When <= 0 it defaults to runtime.NumCPU()
 	Workers int
 
-	// WriteQueueLimit caps the per-connection outbound backlog in bytes; a
+	// WriteQueueLimit caps the per-connection outbound backlog in bytes. A
 	// connection whose queue exceeds it is torn down as a slow consumer
 	// When <= 0 a default floor (raised to the max message size) is used
 	WriteQueueLimit int
 
 	// SpinBudget is the number of zero-timeout poll cycles to keep spinning
 	// after activity before parking the event loop. Zero selects the
-	// default; a negative value disables spinning entirely
+	// default, a negative value disables spinning entirely
 	SpinBudget int
 }

@@ -47,7 +47,6 @@ func (echoHandler) HandleClose(c *maws.Conn, err error) {
 
 func main() {
 	// NewEngine builds the shard pool (epoll instances plus event-loop goroutines)
-	// The embedded Upgrader supplies the handshake settings for every connection
 	eng, err := maws.NewEngine(echoHandler{}, maws.EngineOptions{
 		Upgrader: maws.Upgrader{
 			OriginPatterns: []string{"*"},
@@ -63,7 +62,7 @@ func main() {
 
 	addr := ":9002"
 	// Engine.Handler returns an http.Handler that performs the upgrade and hands
-	// the socket to the engine; the shard loop drives the connection from then on
+	// the socket to the engine. The shard loop drives the connection from then on
 	srv := &http.Server{Addr: addr, Handler: eng.Handler()}
 
 	go func() {

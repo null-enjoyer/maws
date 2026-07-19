@@ -1,5 +1,5 @@
 // Package proto implements the push-mode (event-driven) WebSocket frame parser
-// used by the Engine; a differential test pins it identical to the pull-mode
+// used by the Engine. A differential test pins it identical to the pull-mode
 // reader in the parent package
 package proto
 
@@ -27,7 +27,7 @@ const (
 // Status is a WebSocket close status code
 type Status int
 
-// Close status codes; 1005 is a synthetic local code that never appears on the wire
+// Close status codes. 1005 is a synthetic local code that never appears on the wire
 const (
 	StatusNormalClosure    Status = 1000
 	StatusProtocolError    Status = 1002

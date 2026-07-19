@@ -40,7 +40,7 @@ func (r *chatRoom) HandleOpen(c *maws.Conn) {
 
 // Handle broadcasts an incoming message to every connected client
 func (r *chatRoom) Handle(c *maws.Conn, typ maws.MessageType, data []byte) error {
-	// data is owned by the engine and valid only during this call; copy it before
+	// data is owned by the engine and valid only during this call, so copy it before
 	// handing it to goroutines that outlive the callback
 	msg := make([]byte, len(data))
 	copy(msg, data)
@@ -69,7 +69,7 @@ func (r *chatRoom) HandleClose(c *maws.Conn, err error) {
 	delete(r.conns, c)
 	r.mu.Unlock()
 
-	// A peer-initiated close carries a status code; anything else is a transport error
+	// A peer-initiated close carries a status code, anything else is a transport error
 	if code := maws.CloseStatus(err); code != maws.StatusNoClose {
 		log.Printf("[-] %s  close %d  (total: %d)", c.NetConn().RemoteAddr(), code, r.count())
 		return

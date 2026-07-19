@@ -25,11 +25,11 @@ const (
 )
 
 // rsvAcceptGUID is the RFC 6455 magic GUID appended to the client key to compute
-// the Sec-WebSocket-Accept response value
+// the Sec-WebSocket-Accept value
 const rsvAcceptGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 // rawFrame is a hand-built frame that can deliberately violate RFC 6455 (bad RSV
-// bits, reserved opcodes, non-minimal lengths, fixed mask keys) to send malformed input
+// bits, reserved opcodes, non-minimal lengths, fixed mask keys)
 type rawFrame struct {
 	fin     bool
 	rsv1    bool
@@ -39,10 +39,10 @@ type rawFrame struct {
 	payload []byte
 
 	masked  bool    // emit with the mask bit set and the payload masked
-	maskKey [4]byte // mask key to use; a random one is generated unless keySet is set
+	maskKey [4]byte // mask key, a random one is generated unless keySet is set
 	keySet  bool    // maskKey was chosen explicitly (permits an all-zero key)
 
-	lenForm int // force a length form (7, 16, or 64 bits); 0 selects the minimal form
+	lenForm int // force a length form (7, 16, or 64 bits), 0 selects the minimal form
 }
 
 func (f *rawFrame) rsvFromBits(bits byte) {
@@ -132,7 +132,7 @@ type client struct {
 	conn net.Conn
 	br   *bufio.Reader
 
-	maskSends bool // mask outgoing frames (clients must per RFC 6455; cleared for the server role)
+	maskSends bool // mask outgoing frames (clients must per RFC 6455), cleared for the server role
 
 	compressed  bool   // permessage-deflate was negotiated on the handshake
 	acceptedExt string // raw Sec-WebSocket-Extensions value the peer returned
@@ -206,7 +206,7 @@ func computeAccept(key string) string {
 func (c *client) Close() error { return c.conn.Close() }
 
 // setDeadline sets the read/write deadline d from now. Every caller passes
-// caseDeadline today; d stays a parameter so a case can pin a shorter window.
+// caseDeadline today, d stays a parameter so a case can pin a shorter window.
 //
 //nolint:unparam // d is intentionally a knob even though every caller uses caseDeadline
 func (c *client) setDeadline(d time.Duration) {
@@ -214,7 +214,7 @@ func (c *client) setDeadline(d time.Duration) {
 }
 
 // writeBytes writes b in chopsize-byte chunks (one syscall each) to exercise the
-// peer's reader across TCP segment boundaries; a non-positive or oversized chopsize writes b whole
+// peer's reader across TCP segment boundaries. A non-positive or oversized chopsize writes b whole
 func (c *client) writeBytes(b []byte, chopsize int) error {
 	if chopsize <= 0 || chopsize >= len(b) {
 		_, err := c.conn.Write(b)
@@ -304,8 +304,7 @@ type result struct {
 	timedOut  bool // the read deadline fired first
 }
 
-// collect reads frames until a Close, a drop, or the deadline, accumulating any
-// non-close frames seen along the way
+// collect reads frames until a Close, a drop, or the deadline, accumulating non-close frames
 func (c *client) collect() result {
 	var res result
 	for {

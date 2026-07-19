@@ -15,13 +15,12 @@ import (
 	"github.com/null-enjoyer/maws/internal/httphead"
 )
 
-// defaultReadBufferSize is the client read-buffer size used when
-// Dialer.ReadBufferSize is unset
+// defaultReadBufferSize applies when Dialer.ReadBufferSize is unset
 const defaultReadBufferSize = 4096
 
 // Dialer establishes client-side WebSocket connections. The zero value is a
-// usable dialer; fields left at their zero value fall back to package defaults
-// A Dialer is safe for concurrent use once configured
+// usable dialer, and fields left at their zero value fall back to package
+// defaults. A Dialer is safe for concurrent use once configured.
 type Dialer struct {
 	// Subprotocols is the ordered list of subprotocols offered to the server
 	// in the Sec-WebSocket-Protocol request header, most preferred first
@@ -46,8 +45,8 @@ type Dialer struct {
 	// Values <= 0 select the default
 	WriteBufferSize int
 
-	// TLSConfig is used for wss connections. It is cloned before use, so the
-	// caller's value is never mutated; a nil config uses a fresh default
+	// TLSConfig is used for wss connections. It is cloned before use so the
+	// caller's value is never mutated, and a nil config uses a fresh default.
 	TLSConfig *tls.Config
 
 	// NetDial, when non-nil, establishes the underlying TCP connection
@@ -75,8 +74,8 @@ var DefaultDialer = &Dialer{}
 // not a valid WebSocket handshake. Callers may test for it with errors.Is
 var ErrBadHandshake = errors.New("ws: bad handshake")
 
-// mandatoryRequestHeaders are the canonicalized header names the handshake
-// controls itself; entries supplied via Dialer.Header are skipped
+// mandatoryRequestHeaders are the canonical header names the handshake controls
+// itself, skipped when supplied via Dialer.Header
 var mandatoryRequestHeaders = map[string]struct{}{
 	"Host":                     {},
 	"Upgrade":                  {},
@@ -120,9 +119,9 @@ func (d *Dialer) Dial(ctx context.Context, urlStr string) (*Conn, *http.Response
 }
 
 // DialConn performs the WebSocket opening handshake over an already-established
-// connection nc, using urlStr only to derive the request target and Host header
-// No dialing or TLS setup is done; the caller owns the transport. This is useful
-// for custom transports, proxies, or pre-negotiated TLS connections
+// connection nc, using urlStr only to derive the request target and Host header.
+// No dialing or TLS setup is done and the caller owns the transport. This is
+// useful for custom transports, proxies, or pre-negotiated TLS connections.
 func (d *Dialer) DialConn(ctx context.Context, nc net.Conn, urlStr string) (*Conn, *http.Response, error) {
 	_, _, hostHeader, requestURI, _, err := d.parseDialURL(urlStr)
 	if err != nil {
@@ -189,8 +188,8 @@ func (d *Dialer) handshakeOver(ctx context.Context, transport net.Conn, requestU
 	}
 
 	// failCleanup runs on any handshake-failure exit. An owned transport is
-	// closed; a caller-owned transport is left open but has the handshake
-	// deadline cleared so a later reuse is not tripped by a stale deadline
+	// closed. A caller-owned transport is left open but has the handshake
+	// deadline cleared so a later reuse is not tripped by a stale deadline.
 	failCleanup := func() {
 		if ownsTransport {
 			_ = transport.Close()
@@ -275,7 +274,7 @@ func (d *Dialer) handshakeOver(ctx context.Context, transport net.Conn, requestU
 	}
 
 	stopWatcher()
-	// Clear the handshake deadline; per-operation deadlines take over
+	// Clear the handshake deadline so per-operation deadlines take over
 	if hasDeadline || watched {
 		_ = transport.SetDeadline(time.Time{})
 	}
@@ -480,7 +479,6 @@ func (d *Dialer) maxMessageSize() int64 {
 	return defaultMaxMessageSize
 }
 
-// containsString reports whether list contains s
 func containsString(list []string, s string) bool {
 	for _, v := range list {
 		if v == s {

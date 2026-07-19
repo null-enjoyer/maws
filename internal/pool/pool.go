@@ -33,7 +33,7 @@ func init() {
 }
 
 // classIndex maps a length to its size-class index, clamping anything at or
-// below MinSize to the smallest class; lengths above MaxSize are unpooled
+// below MinSize to the smallest class. Lengths above MaxSize are unpooled
 func classIndex(n int) (int, bool) {
 	if n > MaxSize {
 		return 0, false
@@ -45,9 +45,8 @@ func classIndex(n int) (int, bool) {
 }
 
 // Get returns a buffer of length n, drawn from its pooled size class when n is within range and otherwise freshly allocated.
-// The contents of the returned buffer's [0:n] are undefined - the free-list is
-// process-global and reused across connections, so callers must overwrite the
-// bytes before exposing them
+// Contents of [0:n] are undefined - the free-list is process-global and reused
+// across connections, so callers must overwrite before exposing the bytes.
 func Get(n int) *[]byte {
 	idx, ok := classIndex(n)
 	if !ok {
@@ -59,7 +58,7 @@ func Get(n int) *[]byte {
 	return p
 }
 
-// Put returns a buffer to its size class; buffers whose capacity is not an in-range power of two are dropped
+// Put returns a buffer to its size class. Buffers whose capacity is not an in-range power of two are dropped
 func Put(p *[]byte) {
 	if p == nil {
 		return
