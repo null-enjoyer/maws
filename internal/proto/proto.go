@@ -1,6 +1,5 @@
-// Package proto implements the push-mode (event-driven) WebSocket frame parser
-// used by the Engine. A differential test pins it identical to the pull-mode
-// reader in the parent package
+// Package proto implements the push-mode WebSocket frame parser used by the
+// Engine, pinned identical to the pull-mode reader by a differential test
 package proto
 
 import "github.com/null-enjoyer/maws/internal/pmd"
@@ -66,9 +65,8 @@ type CloseError struct {
 
 func (e *CloseError) Error() string { return "proto: peer close " + itoa(int(e.Code)) }
 
-// EchoPayload returns the 2-byte close code to send back in the closing
-// handshake, or nil when there is none. 1005 (no status received) is a synthetic
-// local code that must never appear on the wire, so it echoes empty
+// EchoPayload returns the 2-byte close code to echo in the closing handshake,
+// or nil for 1005 (synthetic local code that must never appear on the wire)
 func (e *CloseError) EchoPayload() []byte {
 	if e.Code == StatusNoStatusReceived {
 		return nil

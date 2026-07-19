@@ -17,16 +17,14 @@ func main() {
 
 	ctx := context.Background()
 
-	// Dial is the one-liner client: connect, run the handshake, return a Conn. The
-	// middle return value is the server's *http.Response
+	// Dial is the one-liner client: connect, handshake, return a Conn; the middle return is the server's *http.Response
 	c, _, err := maws.Dial(ctx, "ws://localhost:9001")
 	if err != nil {
 		log.Fatalf("dial: %v", err)
 	}
 	defer func() { _ = c.CloseNow() }()
 
-	// WriteMessage/ReadMessage are the whole-message API, versus the streaming
-	// NextWriter/NextReader used by the echo server
+	// WriteMessage/ReadMessage are the whole-message API, versus the streaming NextWriter/NextReader
 	if err := c.WriteMessage(maws.Text, []byte("hello from maws.Dial")); err != nil {
 		log.Fatalf("write: %v", err)
 	}
@@ -36,8 +34,7 @@ func main() {
 	}
 	log.Printf("echo: %s", msg)
 
-	// Close sends a Close frame with a status code and reason. CloseNow just drops
-	// the socket
+	// Close sends a Close frame with a status code and reason; CloseNow just drops the socket
 	_ = c.Close(maws.StatusNormalClosure, "bye")
 
 	// A Dialer exposes the knobs the Dial helper hides

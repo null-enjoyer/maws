@@ -20,10 +20,9 @@ type openCaptureHandler struct {
 func (h *openCaptureHandler) Handle(c *Conn, mt MessageType, data []byte) error { return nil }
 func (h *openCaptureHandler) HandleOpen(c *Conn)                                { h.open <- c }
 
-// TestEngineAutoPongBypassesHeldConnMutex holds a connection's c.mu (as a slow
-// off-loop writer would) and then pings it. The shard loop must still answer the
-// ping instead of blocking on the held mutex, proving the auto-pong takes the
-// wmu-serialized bypass rather than stalling the whole shard behind one writer
+// TestEngineAutoPongBypassesHeldConnMutex holds a conn's c.mu (a slow off-loop
+// writer) then pings it. The shard loop must still answer the ping via the
+// wmu-serialized bypass instead of stalling the whole shard behind one writer
 func TestEngineAutoPongBypassesHeldConnMutex(t *testing.T) {
 	h := &openCaptureHandler{open: make(chan *Conn, 1)}
 	eng, err := NewEngine(h, EngineOptions{Workers: 1, SpinBudget: -1})

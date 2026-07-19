@@ -20,9 +20,7 @@ import (
 	"github.com/null-enjoyer/maws"
 )
 
-// echo upgrades the request and echoes messages back. With compression
-// negotiated the reader inflates inbound payloads and the writer deflates
-// outbound ones, so the loop is unaware compression is happening
+// echo upgrades the request and echoes messages back; with compression negotiated the reader inflates and writer deflates transparently
 func echo(w http.ResponseWriter, r *http.Request) {
 	u := &maws.Upgrader{
 		OriginPatterns: []string{"*"},

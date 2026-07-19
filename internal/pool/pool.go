@@ -17,9 +17,8 @@ const (
 	MaxSize = 1 << maxBits
 )
 
-// pools is the base (small) tier: one sync.Pool per power-of-two size class
-// sync.Pool is fine here (unlike the mid/big tiers) because refilling a small
-// buffer after the GC drops it is cheap
+// pools is the base (small) tier, one sync.Pool per power-of-two size class - a
+// small buffer dropped by the GC is cheap to refill, unlike the mid/big tiers
 var pools [maxBits - minBits + 1]sync.Pool
 
 func init() {
@@ -32,8 +31,7 @@ func init() {
 	}
 }
 
-// classIndex maps a length to its size-class index, clamping anything at or
-// below MinSize to the smallest class. Lengths above MaxSize are unpooled
+// classIndex maps a length to its size-class index - <= MinSize clamps to the smallest class, > MaxSize is unpooled
 func classIndex(n int) (int, bool) {
 	if n > MaxSize {
 		return 0, false

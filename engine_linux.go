@@ -32,8 +32,7 @@ var (
 	errEngineSlowConsumer = errors.New("ws: engine outbound queue exceeded WriteQueueLimit (slow consumer)")
 )
 
-// defaultWriteQueueLimitFloor is the minimum per-connection outbound backlog
-// when WriteQueueLimit is unset
+// defaultWriteQueueLimitFloor is the min outbound backlog when WriteQueueLimit is unset
 const defaultWriteQueueLimitFloor = 4 << 20
 
 // engineReadBufSize sizes each shard's reusable read scratch. At 2 MiB a whole
@@ -43,15 +42,11 @@ const engineReadBufSize = 2 << 20
 // engineReadyCap is the max number of ready FDs reaped per epoll Wait
 const engineReadyCap = 128
 
-// Engine is the Linux epoll-based reactor. It multiplexes all WebSocket
-// connections across a fixed set of shards, each owning one epoll instance and a
-// single event-loop goroutine. Reads, parsing, handler dispatch and writes for a
-// connection all run on that connection's shard loop, so a Handler needs no
-// locking for per-connection state.
-//
-// The Engine drives the raw socket fd through epoll and cannot own a *tls.Conn,
-// so it serves plaintext (ws://) only. Handler rejects TLS before the handshake.
-// Terminate TLS at a proxy ahead of the Engine.
+// Engine is the Linux epoll-based reactor. It shards WebSocket connections across
+// fixed epoll instances, each with one event-loop goroutine. All I/O, parsing and
+// dispatch for a connection run on its shard loop, so a Handler needs no locking
+// for per-connection state. It epolls the raw fd and cannot own a *tls.Conn, so it
+// serves plaintext (ws://) only - Handler rejects TLS before the handshake.
 type Engine struct {
 	handler      Handler      // required per-message callback
 	openHandler  OpenHandler  // optional, nil if unimplemented
@@ -68,8 +63,7 @@ type Engine struct {
 	closeOnce sync.Once   // guards the shutdown sequence
 }
 
-// NewEngine starts opts.Workers epoll shards (one epoll instance and loop
-// goroutine each) and returns an Engine ready to serve connections via Handler
+// NewEngine starts opts.Workers epoll shards and returns an Engine ready to serve.
 // On failure it tears down any shards already created
 func NewEngine(h Handler, opts EngineOptions) (*Engine, error) {
 	n := opts.Workers
@@ -135,13 +129,9 @@ func NewEngine(h Handler, opts EngineOptions) (*Engine, error) {
 	return e, nil
 }
 
-// Handler returns an http.Handler that performs the WebSocket handshake and
-// hands the resulting socket to the engine. After upgrade the HTTP goroutine
-// returns immediately and the connection is driven by its shard loop.
-//
-// The engine dups the raw socket fd and cannot drive a *tls.Conn, so it serves
-// plaintext only: a request over TLS is rejected with HTTP 400 before the
-// handshake. Terminate TLS at a proxy in front of the Engine.
+// Handler returns an http.Handler that performs the handshake and hands the socket
+// to the engine. After upgrade the HTTP goroutine returns and the shard loop drives
+// the conn. It serves plaintext only - a TLS request is rejected with HTTP 400.
 func (e *Engine) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if e.closed.Load() {
@@ -149,8 +139,7 @@ func (e *Engine) Handler() http.Handler {
 			return
 		}
 		if r.TLS != nil {
-			// The engine cannot epoll a *tls.Conn fd. Reject before the handshake
-			// so the drop is observable rather than a silent failure
+			// The engine cannot epoll a *tls.Conn fd - reject so the drop is observable, not silent
 			http.Error(w, "engine does not support TLS connections", http.StatusBadRequest)
 			return
 		}
@@ -166,9 +155,9 @@ func (e *Engine) Handler() http.Handler {
 	})
 }
 
-// register takes ownership of an upgraded connection: it dups the fd, captures
-// any bytes the reader buffered past the handshake, builds the engineConn, and
-// schedules registration on the owning shard. netConn is closed once duped
+// register takes ownership of an upgraded connection: dups the fd, captures bytes
+// buffered past the handshake, and schedules registration on its shard. netConn is
+// closed once duped
 func (e *Engine) register(netConn net.Conn, br *bufio.Reader, subprotocol string, compressed bool) error {
 	// Capture addresses before closing netConn - the dup'd fd carries none
 	raddr := netConn.RemoteAddr()
@@ -232,9 +221,8 @@ func (e *Engine) Count() int {
 	return int(total)
 }
 
-// Close stops admitting handshakes, stops and wakes every shard loop, waits for
-// them to exit (after tearing down their connections), then closes the epoll
-// instances. Safe to call multiple times
+// Close stops admitting handshakes, wakes and drains every shard loop, then closes
+// the epoll instances. Safe to call multiple times
 func (e *Engine) Close() error {
 	e.closeOnce.Do(func() {
 		e.closed.Store(true)
@@ -369,9 +357,8 @@ const (
 
 // loop is the shard's event-loop goroutine: it waits for epoll readiness, runs
 // queued tasks, and dispatches ready connections until a poller error or stop
-// request, then tears down its connections and exits (closing done). Adaptive
-// spin: after activity it polls zero-timeout for up to spinBudget cycles to
-// catch back-to-back events without blocking latency, then blocks
+// request, then tears down its connections and exits (closing done). Adaptive spin:
+// after activity it polls zero-timeout for up to spinBudget cycles before blocking
 func (s *shard) loop() {
 	defer close(s.done)
 	budget := s.e.spinBudget
@@ -682,13 +669,11 @@ func (s *shard) shutdownConns() {
 	}
 }
 
-// engineConn is the engine's per-connection state. It bridges the duped socket
-// fd and its shard to the public *Conn and the frame parser, and is itself the
-// net.Conn the public Conn writes through (see Write/writeFrame below). Fields
-// are loop-owned except those guarded by wmu (the outbound queue, taken from
-// arbitrary goroutines via the write methods). Handlers and the queue limit are
-// identical for every connection and read from the Engine (ec.shard.e) rather
-// than copied here
+// engineConn is the engine's per-connection state, bridging the duped socket fd
+// and its shard to the public *Conn and the frame parser. It is itself the
+// net.Conn the public Conn writes through (see Write/writeFrame). Fields are
+// loop-owned except those guarded by wmu (the outbound queue, written from
+// arbitrary goroutines via the write methods)
 type engineConn struct {
 	fd     int // duped socket file descriptor
 	shard  *shard

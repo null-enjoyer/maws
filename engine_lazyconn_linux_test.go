@@ -18,10 +18,9 @@ type lazyConnState struct {
 	connNil   bool
 }
 
-// snapshotEngineConns records, on each shard's loop goroutine, whether every
-// live connection has materialized its parser and Conn. Running on the loop
-// avoids racing with loop-owned lazy init; the wait is bounded so a snapshot
-// during shutdown fails fast instead of hanging
+// snapshotEngineConns records, on each shard's loop goroutine, whether every live
+// conn has materialized its parser and Conn. Running on the loop avoids racing with
+// loop-owned lazy init, and the bounded wait fails fast during shutdown
 func snapshotEngineConns(t *testing.T, e *Engine) []lazyConnState {
 	t.Helper()
 	var (
@@ -91,8 +90,8 @@ func TestEngineLazyStateIdleConn(t *testing.T) {
 			states[0].parserNil, states[0].connNil)
 	}
 
-	// A ping forces a feed (builds the parser) and a pong reply (builds the
-	// Conn); wait for the pong so the dispatch has definitely run
+	// A ping forces a feed (builds the parser) and a pong reply (builds the Conn),
+	// so wait for the pong to know the dispatch ran
 	if _, err := conn.Write(frameBytes(true, frame.OpPing, true, []byte("p"))); err != nil {
 		t.Fatalf("write ping: %v", err)
 	}

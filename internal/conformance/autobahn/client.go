@@ -154,8 +154,7 @@ func dialExt(addr, extOffer string) (*client, error) {
 }
 
 // handshake performs the opening handshake by hand (literal HTTP, not a library)
-// so the client stays a strict RFC 6455 peer, then records negotiated extensions
-// after validating the 101 response
+// so the client stays a strict RFC 6455 peer
 func (c *client) handshake(host, extOffer string) error {
 	var keyBytes [16]byte
 	binary.LittleEndian.PutUint64(keyBytes[0:8], mrand.Uint64())
@@ -205,8 +204,7 @@ func computeAccept(key string) string {
 
 func (c *client) Close() error { return c.conn.Close() }
 
-// setDeadline sets the read/write deadline d from now. Every caller passes
-// caseDeadline today, d stays a parameter so a case can pin a shorter window.
+// setDeadline sets the read/write deadline d from now
 //
 //nolint:unparam // d is intentionally a knob even though every caller uses caseDeadline
 func (c *client) setDeadline(d time.Duration) {

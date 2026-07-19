@@ -14,9 +14,8 @@ var errNotSyscallConn = errors.New("epoll: net.Conn does not implement syscall.C
 // errPollerClosed is returned by Add/Mod/Del once Close has run
 var errPollerClosed = errors.New("epoll: poller closed")
 
-// fDupFdCloexec is F_DUPFD_CLOEXEC: duplicate a descriptor as the lowest free
-// number at or above the third argument, atomically close-on-exec. The stdlib
-// syscall package does not export the constant on Linux
+// fDupFdCloexec is F_DUPFD_CLOEXEC (dup a descriptor as the lowest free fd >= arg3,
+// close-on-exec). The stdlib syscall package does not export it on Linux
 const fDupFdCloexec = 1030
 
 // Poller wraps a Linux epoll instance and a self-pipe used to interrupt a

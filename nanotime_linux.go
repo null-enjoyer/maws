@@ -4,9 +4,8 @@ package maws
 
 import _ "unsafe" // blank import required by the //go:linkname below
 
-// nanotime returns the runtime's monotonic clock in nanoseconds. It is cheaper
-// than time.Now (no wall-clock read or time.Time alloc) and jump-immune, used by
-// the read-drain loop to bound elapsed time
+// nanotime returns the runtime's monotonic clock in nanoseconds, cheaper than
+// time.Now (no alloc, jump-immune), used to bound elapsed time in the read loop
 //
 //go:linkname nanotime runtime.nanotime
 func nanotime() int64

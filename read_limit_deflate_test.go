@@ -11,8 +11,7 @@ import (
 	"github.com/null-enjoyer/maws/internal/proto"
 )
 
-// deflateFrame builds a masked, single-frame compressed data frame carrying the
-// deflated form of src
+// deflateFrame builds a masked single-frame deflate data frame carrying src
 func deflateFrame(t *testing.T, op byte, src []byte) []byte {
 	t.Helper()
 	comp, err := pmd.PoolFor(nil).Compress(nil, src, defaultCompressionLevel)
@@ -38,10 +37,7 @@ func pushReadOnce(wire []byte, limit int64) ([]diffMsg, error) {
 	return s.messages, err
 }
 
-// TestReadLimitDeflateAtLimitAccepted pins both runtimes to accept a
-// permessage-deflate message whose decompressed size is exactly the read limit
-// even though its compressed wire size runs a few bytes over: the limit bounds
-// the decompressed message the caller receives, not the compressed input
+// TestReadLimitDeflateAtLimitAccepted pins both runtimes to accept a deflate message whose decompressed size is exactly the read limit though its compressed wire size runs a few bytes over: the limit bounds the decompressed message, not the input
 func TestReadLimitDeflateAtLimitAccepted(t *testing.T) {
 	const limit = 100 << 10
 	src := incompressible(limit)
@@ -50,7 +46,7 @@ func TestReadLimitDeflateAtLimitAccepted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compress: %v", err)
 	}
-	// The fix only matters when the compressed wire size actually exceeds the limit
+	// Only meaningful when the compressed wire size actually exceeds the limit
 	if len(comp) <= limit {
 		t.Fatalf("payload compressed to %d <= limit %d; test would not exercise the wire-size bound", len(comp), limit)
 	}
@@ -78,10 +74,7 @@ func TestReadLimitDeflateAtLimitAccepted(t *testing.T) {
 	}
 }
 
-// TestReadLimitDeflateOverLimitRejected pins both runtimes to still reject a
-// message that genuinely exceeds the limit, whether the compressed input itself
-// runs past the wire bound (incompressible) or a small input inflates past the
-// cap (compressible). The decompressed-size cap must stay intact
+// TestReadLimitDeflateOverLimitRejected pins both runtimes to still reject a message that genuinely exceeds the limit, whether the compressed input runs past the wire bound or a small input inflates past the cap
 func TestReadLimitDeflateOverLimitRejected(t *testing.T) {
 	const limit = 100 << 10
 
@@ -99,8 +92,7 @@ func TestReadLimitDeflateOverLimitRejected(t *testing.T) {
 	})
 
 	t.Run("compressible-over-decompress-cap", func(t *testing.T) {
-		// A run of zeros compresses tiny but inflates past the limit, so it clears
-		// the wire bound and must be caught by the decompressed-size cap
+		// A run of zeros compresses tiny but inflates past the limit, so it clears the wire bound and must be caught by the decompressed-size cap
 		src := make([]byte, limit+1)
 		wire := deflateFrame(t, byte(frame.OpBinary), src)
 

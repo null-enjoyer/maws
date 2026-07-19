@@ -5,9 +5,8 @@ import (
 	"testing"
 )
 
-// TestNetConnUnwrapsPrefixConn verifies NetConn returns the real transport when
-// c.conn is a prefixConn (Upgrader.ReadBufferSize>0 with pipelined bytes), while
-// c.conn itself stays the prefixConn so the framing reader still sees the prefix
+// TestNetConnUnwrapsPrefixConn: NetConn returns the real transport when c.conn is a
+// prefixConn, while c.conn stays the prefixConn so the framing reader keeps the prefix
 func TestNetConnUnwrapsPrefixConn(t *testing.T) {
 	underlying := nopConn{}
 	pc := &prefixConn{Conn: underlying, prefix: []byte{0x81, 0x00}}

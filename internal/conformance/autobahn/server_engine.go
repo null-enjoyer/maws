@@ -9,8 +9,7 @@ import (
 	"github.com/null-enjoyer/maws"
 )
 
-// engineEchoServer runs the echo over the callback-driven maws.Engine instead of
-// the blocking Conn loop
+// engineEchoServer runs the echo over the callback-driven maws.Engine
 type engineEchoServer struct {
 	srv  *httptest.Server
 	eng  *maws.Engine

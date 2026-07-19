@@ -17,10 +17,9 @@ const defaultCompressionLevel = 1
 
 var errInvalidDeflate = errors.New("ws: invalid compressed message")
 
-// negotiateCompression is the server side of the permessage-deflate handshake: it
-// parses the client's offered extensions and, on a compatible offer, returns the
-// response header value to echo and ok=true. Both directions use
-// no_context_takeover, and a reduced server window is declined
+// negotiateCompression parses the client's permessage-deflate offer and returns the
+// response header to echo, with ok on a compatible offer. Both directions use
+// no_context_takeover, a reduced server window is declined
 func negotiateCompression(extHeaders []string) (responseValue string, ok bool) {
 	offers, err := httphead.ParseExtensions(extHeaders)
 	if err != nil {
@@ -86,11 +85,9 @@ func (c *Conn) decompressCap() int {
 }
 
 // satReadLimit narrows an int64 read limit to int, saturating at the platform int
-// max instead of truncating. On a 32-bit build int(limit) would wrap a limit above
-// int max to a negative or zero value, reading as "unlimited" to the > 0 guards and
-// disabling the decompressed-size ceiling, so saturating keeps a deflate bomb
-// caught. A non-positive limit maps to 0 (unlimited), matching callers that treat 0
-// as no cap
+// max. On a 32-bit build int(limit) could wrap a large limit to <=0, reading as
+// unlimited and disabling the deflate-bomb ceiling. A non-positive limit maps to 0
+// (unlimited)
 func satReadLimit(limit int64) int {
 	if limit <= 0 {
 		return 0
@@ -102,10 +99,9 @@ func satReadLimit(limit int64) int {
 }
 
 // compress deflates src and returns the compressed bytes. It reuses the inline
-// scratch (writeCompBuf), or for large inputs borrows a pooled mid buffer sized
-// to the deflate worst case, tracked in writeCompRef for the caller to return
-// after the frame is written. The result aliases internal state and is valid only
-// until the next compress call
+// scratch, or for large inputs borrows a pooled mid buffer tracked in writeCompRef
+// for the caller to return after the frame is written. The result aliases internal
+// state and is valid only until the next compress call
 func (c *Conn) compress(src []byte) ([]byte, error) {
 	dst := c.writeCompBuf[:0]
 	if len(src) >= pool.MinMid {
@@ -131,10 +127,9 @@ func (c *Conn) compress(src []byte) ([]byte, error) {
 }
 
 // decompress inflates comp, returning pmd.ErrTooLarge if the output would exceed
-// the connection's decompressed-size cap. The destination is seeded from the
-// buffer the previous message left behind, or from a pooled buffer sized by the
-// previous inflated length, so steady same-size traffic inflates in place instead
-// of rebuilding the buffer by doubling from 512 bytes on every message
+// the decompressed-size cap. The destination is seeded from the previous message's
+// buffer or a pooled buffer sized by the previous inflated length, so steady
+// same-size traffic inflates in place instead of regrowing from 512 bytes
 func (c *Conn) decompress(comp []byte) ([]byte, error) {
 	capLimit := c.decompressCap()
 	dst := c.readInflated[:0]
@@ -156,8 +151,8 @@ func (c *Conn) decompress(comp []byte) ([]byte, error) {
 	return out, nil
 }
 
-// releaseInflated returns the pooled inflate buffer, if one is held, and drops the
-// alias into it. Called at end of message and whenever a message is abandoned
+// releaseInflated returns the pooled inflate buffer, if held, and drops the alias
+// into it
 func (c *Conn) releaseInflated() {
 	if c.readInflatedRef != nil {
 		pool.PutMid(c.readInflatedRef)
@@ -166,21 +161,20 @@ func (c *Conn) releaseInflated() {
 	}
 }
 
-// endInflated recycles the per-message deflate buffers once the consumer has
-// drained the message: pooled buffers go back to the pool, moderately sized heap
-// buffers are kept for the next message, and oversized ones are dropped
+// endInflated recycles the per-message deflate buffers after the consumer drains
+// the message: pooled buffers returned, moderate heap buffers kept, oversized
+// dropped
 func (c *Conn) endInflated() {
 	c.readCompBuf = shrinkPeakComp(c.readCompBuf)
 	c.releaseInflated()
 	c.readInflated = shrinkPeak(c.readInflated)
 }
 
-// startCompBuf returns the accumulator for the inbound compressed message,
-// presized to the opening frame's length when the message is unfragmented (that
-// length is then the exact compressed size) and to the previous message's
-// compressed size otherwise. A mid-sized buffer is borrowed from the pool and
-// tracked in readCompRef. Both sources are bounded by the pool's largest class and
-// by the read limit, so a peer cannot dictate an unbounded presize
+// startCompBuf returns the accumulator for the inbound compressed message, presized
+// to the opening frame's length when unfragmented (then the exact compressed size)
+// else to the previous message's compressed size, borrowing a pooled buffer tracked
+// in readCompRef. Both sizes are bounded by the pool's largest class and the read
+// limit, so a peer cannot dictate an unbounded presize
 func (c *Conn) startCompBuf(capLimit int) []byte {
 	size := c.readCompHint
 	if c.readFinal && c.readRemaining <= int64(pool.MaxMid) {
@@ -212,10 +206,10 @@ func (c *Conn) collectCompressed() ([]byte, error) {
 	buf := c.startCompBuf(capLimit)
 	for {
 		for c.readRemaining > 0 {
-			// Bound buffered compressed input: incompressible data (deflate stored
-			// blocks) runs just above the decompressed cap, so allow the worst-case
-			// wire expansion while still refusing a genuinely oversized compressed
-			// input. The decompressed size stays capped by decompress/pmd
+			// Bound buffered compressed input: incompressible stored blocks run just
+			// above the decompressed cap, so allow the worst-case wire expansion while
+			// still refusing a genuinely oversized input. Decompressed size stays
+			// capped by decompress/pmd
 			if capLimit > 0 && int64(len(buf)) > deflateWireBound(int64(capLimit)) {
 				_ = c.writeControl(frame.OpClose, formatClose(StatusMessageTooBig, ""))
 				c.readCompBuf = buf
@@ -331,11 +325,10 @@ func (c *Conn) readInflatedRead(p []byte) (int, error) {
 }
 
 // writeInflatedTo drains the current compressed message into w for the
-// messageReader.WriteTo path. The message is inflated and cached as in
-// readInflatedRead, then written from the cache. A short or failed write leaves
-// readInflatedPos at the unwritten bytes so a later Read or WriteTo resumes. If
-// gen goes stale (w.Write re-entered and superseded the reader), the
-// end-of-message resets belong to the new message and are skipped
+// messageReader.WriteTo path: inflate and cache as readInflatedRead does, then write
+// from the cache. A short or failed write leaves readInflatedPos so a later Read or
+// WriteTo resumes. If gen goes stale (w.Write re-entered and superseded the reader),
+// the end-of-message resets belong to the new message and are skipped
 func (c *Conn) writeInflatedTo(w io.Writer, gen uint64) (int64, error) {
 	if !c.readInflateDone {
 		out, err := c.inflateMessage()
@@ -346,11 +339,10 @@ func (c *Conn) writeInflatedTo(w io.Writer, gen uint64) (int64, error) {
 		c.readInflatedPos = 0
 		c.readInflateDone = true
 	}
-	// w.Write is user code and may re-enter the Conn (NextReader plus a partial
-	// Read of the following message), which recycles c.readInflated's backing
-	// array to hold that next message. Copy each chunk into this pooled scratch and
-	// hand w the copy, never the connection-owned slice. It is pooled, so drain
-	// stays 0-alloc
+	// w.Write is user code and may re-enter the Conn (NextReader plus a partial Read
+	// of the next message), which recycles c.readInflated's backing array. Copy each
+	// chunk into this pooled scratch and hand w the copy, never the connection-owned
+	// slice. Pooled, so drain stays 0-alloc
 	scratch := pool.Get(32 << 10)
 	defer pool.Put(scratch)
 	var total int64

@@ -10,8 +10,7 @@ import (
 	"github.com/null-enjoyer/maws/internal/pmd"
 )
 
-// jsonish returns a corpus that deflates to about a third of its size, matching
-// the bench json corpus: repeated record keys with random hex values
+// jsonish returns a corpus that deflates to about a third of its size (bench json corpus shape)
 func jsonish(size int) []byte {
 	r := rand.New(rand.NewSource(1))
 	const hexdig = "0123456789abcdef"
@@ -41,8 +40,7 @@ var deflateCorpora = []struct {
 	{"random", incompressible},
 }
 
-// newDeflateReadEchoConn builds a server Conn whose transport replays frameStream
-// forever, the pull-mode shape the maws-conn echo server runs
+// newDeflateReadEchoConn builds a server Conn whose transport replays frameStream forever
 func newDeflateReadEchoConn(frameStream []byte) *Conn {
 	lr := &loopReader{data: frameStream}
 	return newConn(nopConn{}, bufio.NewReaderSize(lr, benchReadBufSize), true, connOpts{
@@ -51,8 +49,7 @@ func newDeflateReadEchoConn(frameStream []byte) *Conn {
 	})
 }
 
-// TestDeflateCorpusRatios reports the compressed size of each corpus, which sets
-// which side of compressedPeakBufThreshold the read accumulator lands on
+// TestDeflateCorpusRatios reports each corpus's compressed size, which sets which side of compressedPeakBufThreshold the read accumulator lands on
 func TestDeflateCorpusRatios(t *testing.T) {
 	for _, size := range []int{64 << 10, 1 << 20} {
 		for _, c := range deflateCorpora {
@@ -67,13 +64,7 @@ func TestDeflateCorpusRatios(t *testing.T) {
 	}
 }
 
-// TestConnDeflateReadBytesPerOp pins the bytes the pull-mode read path allocates
-// per compressed message. Both per-message deflate buffers are presized and
-// pooled, so the only sizeable allocation left is the caller-owned buffer
-// ReadMessage returns; anything beyond that means a buffer went back to growing
-// from scratch, which costs roughly twice the message size per message and gets
-// worse the less the payload compresses (an incompressible 1 MiB message once
-// allocated 7.3 MB here against json's 4.2 MB)
+// TestConnDeflateReadBytesPerOp pins the bytes the pull-mode read path allocates per compressed message: both deflate buffers are presized and pooled, so anything past the caller-owned buffer means one regrew from scratch
 func TestConnDeflateReadBytesPerOp(t *testing.T) {
 	if raceEnabled {
 		t.Skip("bytes/op measurement is unreliable under -race (codec pool churn)")
@@ -114,8 +105,7 @@ func TestConnDeflateReadBytesPerOp(t *testing.T) {
 	}
 }
 
-// BenchmarkConnDeflateEcho drives ReadMessage plus WriteMessage with
-// permessage-deflate on: inflate the client frame, deflate the echo
+// BenchmarkConnDeflateEcho drives ReadMessage plus WriteMessage with permessage-deflate on
 func BenchmarkConnDeflateEcho(b *testing.B) {
 	for _, size := range []int{64 << 10, 1 << 20} {
 		for _, c := range deflateCorpora {

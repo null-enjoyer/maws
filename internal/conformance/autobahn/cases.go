@@ -1,7 +1,6 @@
 // Package autobahn is an in-process, Docker-free reproduction of the Autobahn
-// WebSocket testsuite: it drives maws's echo servers (and, inverted, the maws
-// client) with hand-built frames and asserts their exact close behaviour against
-// the byte-level case catalog described in CASES.md
+// WebSocket testsuite: it drives maws's echo servers (and, inverted, the client)
+// with hand-built frames against the byte-level case catalog in CASES.md
 package autobahn
 
 import (
@@ -31,7 +30,7 @@ func sectionOf(id string) int {
 	return n
 }
 
-// vss is the UTF-8 encoding of the canonical "κόσμε" sample (Autobahn case 6.2.4)
+// vss is the UTF-8 encoding of the canonical kosme sample (Autobahn case 6.2.4)
 var vss = mustHex("cebae1bdb9cf83cebcceb5")
 
 // allCases returns the full catalog in section order (8 and 11 are empty, 12/13

@@ -3,7 +3,7 @@
 // Command engine is a maws echo server built on the event-driven Engine rather
 // than a goroutine per connection. The Engine multiplexes many connections over
 // epoll and invokes a user Handler as messages arrive, scaling to large numbers
-// of mostly-idle connections. The Engine is Linux-only, so this example is too
+// of mostly-idle connections. The Engine is Linux-only
 //
 // Run it and point any WebSocket client at ws://localhost:9002
 package main
@@ -21,8 +21,7 @@ import (
 	"github.com/null-enjoyer/maws"
 )
 
-// echoHandler echoes each received message back to its sender. It implements the
-// required maws.Handler plus the optional OpenHandler and CloseHandler
+// echoHandler echoes each received message back to its sender
 type echoHandler struct{}
 
 // HandleOpen logs each newly admitted connection (satisfies maws.OpenHandler)
@@ -30,8 +29,7 @@ func (echoHandler) HandleOpen(c *maws.Conn) {
 	log.Printf("open: %s", c.NetConn().RemoteAddr())
 }
 
-// Handle echoes one reassembled message back to the peer. data is owned by the
-// engine and valid only for this call, but WriteMessage copies before returning
+// Handle echoes one reassembled message back to the peer; data is engine-owned for this call, but WriteMessage copies before returning
 func (echoHandler) Handle(c *maws.Conn, typ maws.MessageType, data []byte) error {
 	return c.WriteMessage(typ, data)
 }
@@ -61,8 +59,7 @@ func main() {
 	defer stop()
 
 	addr := ":9002"
-	// Engine.Handler returns an http.Handler that performs the upgrade and hands
-	// the socket to the engine. The shard loop drives the connection from then on
+	// Engine.Handler returns an http.Handler that upgrades and hands the socket to the engine; the shard loop drives it from then on
 	srv := &http.Server{Addr: addr, Handler: eng.Handler()}
 
 	go func() {

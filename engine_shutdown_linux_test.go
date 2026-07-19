@@ -109,11 +109,10 @@ func dialRawWSHandshake(host string) net.Conn {
 	return conn
 }
 
-// TestEngineRegisterCloseRace hammers concurrent registration against Engine
-// Close so a handshake that finishes just as a shard is stopping exercises the
-// regMu-ordered recheck + enqueue and the loop's final task drain. Under -race
-// it asserts the register/Close/loop interaction is free of data races and that
-// Close never hangs or leaves a lingering count
+// TestEngineRegisterCloseRace hammers concurrent registration against Engine Close
+// so a handshake finishing as a shard stops exercises the regMu-ordered recheck +
+// enqueue and the loop's final task drain. Under -race it asserts no data races and
+// that Close never hangs or leaves a lingering count
 func TestEngineRegisterCloseRace(t *testing.T) {
 	for iter := 0; iter < 25; iter++ {
 		eng, err := NewEngine(echoEngineHandler{}, EngineOptions{Workers: 2, SpinBudget: -1})

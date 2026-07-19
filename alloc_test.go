@@ -15,8 +15,7 @@ func assertAllocs(t *testing.T, name string, want float64, f func()) {
 	}
 }
 
-// TestWriteMessageAllocs pins WriteMessage to zero heap allocations per call across
-// payload sizes: the write path reuses pooled buffers and masks/frames in place
+// TestWriteMessageAllocs pins WriteMessage to zero heap allocs per call: pooled buffers, framed and masked in place
 func TestWriteMessageAllocs(t *testing.T) {
 	for _, size := range []int{64, 1024, 16384, 262144} {
 		c := newWriteConn(false)
@@ -29,12 +28,7 @@ func TestWriteMessageAllocs(t *testing.T) {
 	}
 }
 
-// TestWriteMessageDeflateAllocs pins the compressed WriteMessage path to zero heap
-// allocations per call. The deflate scratch is inline for small payloads and a
-// pooled mid buffer for large ones, so a warm connection frames and deflates in
-// place. Both a compressible corpus (deflates smaller) and an incompressible one
-// (hits the pooled worst-case sizing) are exercised so a regression on either side
-// is caught
+// TestWriteMessageDeflateAllocs pins the compressed WriteMessage path to zero heap allocs (inline scratch for small, pooled mid buffer for large), over both a compressible and an incompressible corpus
 func TestWriteMessageDeflateAllocs(t *testing.T) {
 	corpora := []struct {
 		name string
@@ -56,9 +50,7 @@ func TestWriteMessageDeflateAllocs(t *testing.T) {
 	}
 }
 
-// TestReadPathAllocs pins NextReader plus a full drain to at most one allocation
-// per message (the reader object itself); reads stream into a caller-supplied
-// scratch, so the steady state must not allocate per frame or per Read
+// TestReadPathAllocs pins NextReader plus a full drain to one alloc per message (the reader) - reads stream into caller scratch, so steady state allocates nothing per frame or per Read
 func TestReadPathAllocs(t *testing.T) {
 	scratch := make([]byte, 32<<10)
 	drain := func(c *Conn) func() {
@@ -85,9 +77,7 @@ func TestReadPathAllocs(t *testing.T) {
 	}
 }
 
-// TestCopyEchoAllocs pins io.Copy(NextWriter, NextReader) to at most two
-// allocations per message (the reader and writer handles): io.Copy dispatches to
-// messageReader.WriteTo, so stdlib's per-message 32 KiB copy buffer never appears
+// TestCopyEchoAllocs pins io.Copy(NextWriter, NextReader) to two allocs per message (reader + writer handles): io.Copy dispatches to messageReader.WriteTo, so stdlib's 32 KiB copy buffer never appears
 func TestCopyEchoAllocs(t *testing.T) {
 	for _, size := range []int{64, 1024, 16384, 262144} {
 		stream := frameBytes(true, frame.OpBinary, true, makePayload(size))
