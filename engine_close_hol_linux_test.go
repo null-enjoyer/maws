@@ -12,10 +12,9 @@ import (
 	"github.com/null-enjoyer/maws/internal/frame"
 )
 
-// TestEngineCloseBypassesHeldConnMutex holds a connection's c.mu (as a slow
-// off-loop writer would) and then feeds it a protocol violation. handleParseErr
-// must still emit the close frame without blocking the shard loop on the held
-// mutex, so the peer sees the close instead of the loop deadlocking on c.mu
+// TestEngineCloseBypassesHeldConnMutex holds a conn's c.mu (a slow off-loop writer)
+// then feeds a protocol violation. handleParseErr must still emit the close frame
+// without blocking the shard loop on the held mutex
 func TestEngineCloseBypassesHeldConnMutex(t *testing.T) {
 	h := &openCaptureHandler{open: make(chan *Conn, 1)}
 	eng, err := NewEngine(h, EngineOptions{Workers: 1, SpinBudget: -1})
@@ -38,8 +37,7 @@ func TestEngineCloseBypassesHeldConnMutex(t *testing.T) {
 		t.Fatal("HandleOpen received a nil *Conn")
 	}
 
-	// Hold c.mu so the loop's close path must fail TryLock and take the bypass.
-	// The old blocking Close would deadlock the shard here
+	// Hold c.mu so the loop's close path must fail TryLock and take the bypass
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 
@@ -67,11 +65,9 @@ func TestEngineCloseBypassesHeldConnMutex(t *testing.T) {
 	}
 }
 
-// TestEngineQueuedPongSuppressedAfterClose reproduces the pong-after-close race:
-// a close frame has been sent and c.mu is held (as a lingering off-loop Close
-// would), then a ping arrives. The loop's TryLock fails, so the auto-pong takes
-// the bypass, which must observe closeSent and drop the pong rather than queue it
-// behind the close frame already on the wire
+// TestEngineQueuedPongSuppressedAfterClose: a close frame has been sent and c.mu is
+// held, then a ping arrives. The auto-pong takes the bypass, which must observe
+// closeSent and drop the pong, not queue it behind the close already on the wire
 func TestEngineQueuedPongSuppressedAfterClose(t *testing.T) {
 	h := &openCaptureHandler{open: make(chan *Conn, 1)}
 	eng, err := NewEngine(h, EngineOptions{Workers: 1, SpinBudget: -1})
@@ -111,7 +107,7 @@ func TestEngineQueuedPongSuppressedAfterClose(t *testing.T) {
 	}
 
 	// Hold c.mu as a lingering off-loop Close would, forcing the ping's auto-pong
-	// down the bypass path where the old code appended a pong behind the close
+	// down the bypass path
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 
@@ -119,8 +115,8 @@ func TestEngineQueuedPongSuppressedAfterClose(t *testing.T) {
 		t.Fatalf("write ping: %v", err)
 	}
 
-	// No pong may follow the close. Any further byte within the window is the bug
-	// (a pong queued behind the close); a read timeout or EOF is the pass signal
+	// No pong may follow the close. A read timeout or EOF is the pass signal, any
+	// further byte means a pong was queued behind the close
 	_ = conn.SetReadDeadline(time.Now().Add(750 * time.Millisecond))
 	extra := make([]byte, 1)
 	n, rerr := conn.Read(extra)

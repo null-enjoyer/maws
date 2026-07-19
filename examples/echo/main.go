@@ -43,29 +43,25 @@ func main() {
 	log.Println("server stopped")
 }
 
-// echo upgrades a single HTTP request to a WebSocket connection and echoes every
-// message back to the peer until the connection closes or errors
+// echo upgrades one HTTP request to a WebSocket and echoes every message until close or error
 func echo(w http.ResponseWriter, r *http.Request) {
 	u := &maws.Upgrader{
 		OriginPatterns: []string{"*"}, // accept any Origin, tighten for production
 		Compression:    true,          // negotiate permessage-deflate when offered
 	}
-	// Upgrade runs the handshake and hijacks the connection. On failure it has
-	// already written an HTTP error response
+	// Upgrade runs the handshake and hijacks the connection; on failure it has already written an HTTP error
 	c, err := u.Upgrade(w, r)
 	if err != nil {
 		return
 	}
-	// CloseNow drops the transport when the handler returns, safe even after a
-	// close handshake
+	// CloseNow drops the transport when the handler returns, safe even after a close handshake
 	defer func() { _ = c.CloseNow() }()
 
 	// Cap a single inbound message so a hostile peer can't exhaust memory
 	c.SetReadLimit(64 << 20)
 
 	for {
-		// NextReader streams the message instead of buffering it whole, so large
-		// payloads relay with bounded memory
+		// NextReader streams the message instead of buffering it whole, so large payloads relay with bounded memory
 		typ, rdr, err := c.NextReader()
 		if err != nil {
 			return // peer closed, protocol error, or read limit exceeded

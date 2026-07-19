@@ -115,12 +115,9 @@ var defaultPool = newPool(stdlibFactory{})
 var poolReg sync.Map
 
 // PoolFor returns the Pool bound to f, creating it on first use. A nil factory
-// maps to the stdlib-backed default pool. A hashable factory is memoized in
-// poolReg so its codecs are reused across messages, while a factory that cannot
-// be a sync.Map key gets a fresh unshared pool. Unhashability has two forms: a
-// statically non-comparable type is rejected up front by reflect.Comparable,
-// while a statically comparable type that transitively holds a non-hashable
-// value only panics when the runtime hashes it, which loadPool catches.
+// maps to the default pool. A comparable factory is memoized in poolReg. A
+// non-comparable one, or one that panics when the runtime hashes it as a map key
+// (caught by loadPool), gets a fresh unshared pool.
 func PoolFor(f FlateFactory) *Pool {
 	if f == nil {
 		return defaultPool
@@ -140,10 +137,9 @@ func PoolFor(f FlateFactory) *Pool {
 	return newPool(f)
 }
 
-// loadPool probes poolReg for f. A statically comparable factory can still panic
-// when the runtime hashes it as a map key, so the recover reports hashable=false
-// on that panic and PoolFor falls back to an unshared pool. A hit returns the
-// memoized pool, a miss returns (nil, true).
+// loadPool probes poolReg for f. The recover reports hashable=false if hashing f
+// as a map key panics (a comparable type can still be unhashable at runtime). A
+// hit returns the memoized pool, a miss returns (nil, true).
 func loadPool(f FlateFactory) (p *Pool, hashable bool) {
 	hashable = true
 	defer func() {
@@ -195,8 +191,7 @@ func (p *Pool) Compress(dst, src []byte, level int) ([]byte, error) {
 	return out, nil
 }
 
-// Decompress appends the inflated form of src to dst and returns the result.
-// It fails if the output would exceed maxSize.
+// Decompress appends the inflated form of src to dst and returns the result, failing if the output would exceed maxSize
 func (p *Pool) Decompress(dst, src []byte, maxSize int) ([]byte, error) {
 	r := p.getReader()
 	out, err := r.Decompress(dst, src, maxSize)

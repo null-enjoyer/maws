@@ -9,8 +9,7 @@ import (
 	"github.com/null-enjoyer/maws/internal/frame"
 )
 
-// A caller reason that is not valid UTF-8 must not reach the wire, since RFC 6455
-// 5.5.1 requires the close reason be valid UTF-8
+// A caller reason that is not valid UTF-8 must not reach the wire (RFC 6455 5.5.1)
 func TestCloseInvalidUTF8ReasonSanitized(t *testing.T) {
 	server, client := rawPair(t)
 	cr := bufio.NewReader(client)

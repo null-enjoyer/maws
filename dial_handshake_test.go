@@ -86,9 +86,9 @@ func TestValidTokenAndHeaderValue(t *testing.T) {
 	}
 }
 
-// TestDialConnClearsDeadlineOnFailure verifies that a handshake failure over a
-// caller-owned transport leaves the conn open with its handshake deadline
-// cleared, so the caller can reuse the conn without tripping a stale deadline
+// TestDialConnClearsDeadlineOnFailure: a handshake failure over a caller-owned
+// transport leaves the conn open with its deadline cleared, so the caller can reuse
+// it without tripping a stale deadline
 func TestDialConnClearsDeadlineOnFailure(t *testing.T) {
 	client, server := net.Pipe()
 	defer client.Close()

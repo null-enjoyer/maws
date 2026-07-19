@@ -10,22 +10,13 @@ import (
 	"github.com/null-enjoyer/maws/internal/frame"
 )
 
-// TestDrainAbandonedCompressedMessageAtLimit pins beginMessage to drain an
-// abandoned multi-frame permessage-deflate message under the same wire-size bound
-// the normal read path uses. The message is incompressible with a decompressed
-// size at the read limit, so its compressed wire size runs a few bytes over the
-// limit but stays within deflateWireBound. Abandoning its reader and calling
-// NextReader again must not spuriously reject it with errReadLimit/1009 just
-// because the drain advances the continuation frame - the same bytes a plain read
-// accepts
+// TestDrainAbandonedCompressedMessageAtLimit pins beginMessage to drain an abandoned multi-frame deflate message under deflateWireBound, so an at-limit incompressible message a plain read accepts is not spuriously rejected with errReadLimit/1009
 func TestDrainAbandonedCompressedMessageAtLimit(t *testing.T) {
 	const limit = 100 << 10
 	src := incompressible(limit)
 
 	comp := deflateBody(t, src)
-	// The bug only surfaces when the compressed wire size exceeds the plain limit
-	// yet stays within the deflate wire bound - i.e. an at-limit incompressible
-	// message a normal read would accept
+	// The bug only surfaces when the compressed wire size exceeds the plain limit yet stays within the deflate wire bound
 	if int64(len(comp)) <= limit {
 		t.Fatalf("payload compressed to %d <= limit %d; test would not exercise the wire-size bound", len(comp), limit)
 	}
@@ -54,8 +45,7 @@ func TestDrainAbandonedCompressedMessageAtLimit(t *testing.T) {
 		t.Fatalf("first NextReader: got mt=%d, want Binary", mt)
 	}
 
-	// Abandoning the reader drains the compressed message. It must not be rejected
-	// on wire size - the drain bounds its continuation by deflateWireBound
+	// Abandoning the reader drains the message - it must not be rejected on wire size, the drain bounds its continuation by deflateWireBound
 	mt2, r2, err := c.NextReader()
 	if errors.Is(err, errReadLimit) {
 		t.Fatalf("second NextReader: abandoned compressed message spuriously rejected with errReadLimit")

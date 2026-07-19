@@ -29,10 +29,9 @@ type Validator struct {
 	state uint8
 }
 
-// Feed consumes the next chunk, advancing the DFA. It returns false as soon as
-// an invalid byte is seen, after which the Validator remains in the invalid
-// state. A true result means the bytes seen so far are valid but may end
-// mid-sequence. Call Done to confirm the stream ended on a character boundary
+// Feed advances the DFA over the next chunk, returning false once an invalid byte
+// is seen (the Validator then stays invalid). A true result is valid so far but
+// may end mid-sequence - call Done to confirm a boundary.
 func (v *Validator) Feed(p []byte) bool {
 	st := v.state
 	if st == invalid {
@@ -142,8 +141,7 @@ func (v *Validator) Feed(p []byte) bool {
 	return true
 }
 
-// Done reports whether the stream ended on a complete UTF-8 boundary, i.e. with
-// no multi-byte sequence left unfinished
+// Done reports whether the stream ended on a complete UTF-8 boundary
 func (v *Validator) Done() bool {
 	return v.state == accept
 }

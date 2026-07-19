@@ -11,13 +11,10 @@ import (
 	"github.com/null-enjoyer/maws/internal/frame"
 )
 
-// TestEngineDoubleCloseRejectedAtAppendPoint reproduces the close-after-close
-// race at the wmu append point. The loop writing the first close is modeled by a
-// direct ec.Write of a CLOSE frame: it must be accepted (the first close is never
-// self-rejected) and land on the wire. A second CLOSE frame reaching the same
-// append point - as the app's Conn.Close would after passing checkWritable while
-// closeSent was still false - must be rejected with errCloseSent and append
-// nothing, so two CLOSE frames never reach the wire (RFC 6455 5.5.1)
+// TestEngineDoubleCloseRejectedAtAppendPoint: the first CLOSE at the wmu append
+// point is accepted (never self-rejected) and lands on the wire. A second CLOSE at
+// the same point must be rejected with errCloseSent, so two CLOSE frames never
+// reach the wire (RFC 6455 5.5.1)
 func TestEngineDoubleCloseRejectedAtAppendPoint(t *testing.T) {
 	h := &openCaptureHandler{open: make(chan *Conn, 1)}
 	eng, err := NewEngine(h, EngineOptions{Workers: 1, SpinBudget: -1})

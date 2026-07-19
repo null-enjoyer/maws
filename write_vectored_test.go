@@ -8,9 +8,7 @@ import (
 	"github.com/null-enjoyer/maws/internal/frame"
 )
 
-// recordingConn is a non-frameWriter server transport that captures each Write it
-// receives; not implementing buffersWriter forces net.Buffers.WriteTo into
-// sequential Writes, so the test sees header and payload as two distinct buffers
+// recordingConn captures each Write - not implementing buffersWriter forces net.Buffers.WriteTo into sequential Writes, so the test sees header and payload as two distinct buffers
 type recordingConn struct {
 	nopConn
 	writes [][]byte
@@ -21,9 +19,7 @@ func (rc *recordingConn) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// TestServerLargeWriteUsesVectoredNoCopy: a >= writevThreshold message on a
-// non-frameWriter server transport must be emitted via net.Buffers with the
-// payload sent by reference, not copied through a pooled buffer
+// TestServerLargeWriteUsesVectoredNoCopy: a >= writevThreshold message on a non-frameWriter transport must be emitted via net.Buffers with the payload sent by reference, not copied through a pooled buffer
 func TestServerLargeWriteUsesVectoredNoCopy(t *testing.T) {
 	rc := &recordingConn{}
 	c := newConn(rc, bufio.NewReader(nopConn{}), true, connOpts{maxMessageSize: defaultMaxMessageSize})

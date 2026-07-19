@@ -5,8 +5,7 @@ import (
 	"sync"
 )
 
-// The mid tier mirrors the big tier's bounded, mutex-protected free-list for
-// medium buffers, under its own per-class cap and total budget
+// The mid tier mirrors the big tier's bounded, mutex-protected free-list under its own per-class cap and budget
 const (
 	midMinBits = 17 // smallest mid class: 128 KiB
 	midMaxBits = 21 // largest mid class: 2 MiB

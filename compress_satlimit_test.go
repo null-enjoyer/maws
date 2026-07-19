@@ -5,10 +5,7 @@ import (
 	"testing"
 )
 
-// satReadLimit must saturate an int64 read limit at the platform int max rather
-// than truncate. On a 32-bit build int(limit) wraps a limit above the int max to
-// a negative (3<<30) or zero (4<<30) value, which reads as "unlimited" to the > 0
-// guards and disables the decompressed-size ceiling
+// TestSatReadLimitSaturates checks satReadLimit clamps an int64 limit at the platform int max, so a 32-bit int() wrap of an over-max limit cannot read as "unlimited" and disable the ceiling
 func TestSatReadLimitSaturates(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -27,23 +24,20 @@ func TestSatReadLimitSaturates(t *testing.T) {
 		}
 	}
 
-	// Multi-GiB limits exceed the int max on a 32-bit build; saturation must keep
-	// the cap positive so the ceiling stays enabled and a bomb is still caught
+	// Multi-GiB limits exceed the int max on a 32-bit build - saturation keeps the cap positive so the ceiling stays enabled and a bomb is still caught
 	for _, limit := range []int64{3 << 30, 4 << 30, 1 << 40, math.MaxInt64} {
 		got := satReadLimit(limit)
 		if got <= 0 {
 			t.Errorf("satReadLimit(%d) = %d, want a positive cap (ceiling would be disabled)", limit, got)
 		}
-		// Only meaningful where int is 32-bit: the limit is above the int max and
-		// must clamp to it rather than wrap
+		// Only meaningful where int is 32-bit: the limit exceeds the int max and must clamp to it, not wrap
 		if int64(math.MaxInt) < limit && got != math.MaxInt {
 			t.Errorf("satReadLimit(%d) = %d, want saturation to %d", limit, got, math.MaxInt)
 		}
 	}
 }
 
-// decompressCap routes through satReadLimit, so a huge read limit yields a
-// positive cap that keeps the decompressed-size ceiling engaged
+// TestDecompressCapSaturates checks decompressCap routes through satReadLimit, so a huge read limit yields a positive cap that keeps the ceiling engaged
 func TestDecompressCapSaturates(t *testing.T) {
 	c := &Conn{connRead: &connRead{}}
 	c.readLimit.Store(3 << 30)

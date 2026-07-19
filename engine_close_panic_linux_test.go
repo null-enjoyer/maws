@@ -8,9 +8,8 @@ import (
 	"time"
 )
 
-// panicCloseHandler records that HandleClose ran, then panics from inside it. It
-// implements only Handler and CloseHandler so the panic exercises teardown's
-// close-handler containment
+// panicCloseHandler records that HandleClose ran then panics from inside it, so the
+// panic exercises teardown's close-handler containment
 type panicCloseHandler struct {
 	closed chan struct{}
 }
@@ -25,9 +24,8 @@ func (h *panicCloseHandler) HandleClose(c *Conn, err error) {
 	panic("close handler boom")
 }
 
-// TestEngineCloseHandlerPanicContained: a HandleClose that panics during
-// shutdown teardown must not escape the shard loop goroutine and kill the
-// process. Without containment the panic on shutdownConns aborts the binary
+// TestEngineCloseHandlerPanicContained: a HandleClose that panics during shutdown
+// teardown must not escape the shard loop goroutine and kill the process
 func TestEngineCloseHandlerPanicContained(t *testing.T) {
 	h := &panicCloseHandler{closed: make(chan struct{}, 1)}
 	eng, err := NewEngine(h, EngineOptions{Workers: 1, SpinBudget: -1})

@@ -103,8 +103,8 @@ func runAutobahnCatalog(t *testing.T, addr, title string) {
 	}
 
 	// Pin the published conformance decomposition (466 OK + 36 declines + 15 info,
-	// 517 total; see README/CASES.md) so a reclassification can't silently drift it
-	// -short skips heavy cases and changes the tallies, so assert only on a full run
+	// 517 total, see README/CASES.md) so a reclassification can't silently drift it.
+	// -short skips heavy cases, so assert only on a full run
 	if !testing.Short() {
 		if gPass != 466 || gDecl != 36 || gInfo != 15 || gTotal != 517 {
 			t.Errorf("conformance decomposition drifted: got pass=%d decl=%d info=%d total=%d, want 466/36/15/517",

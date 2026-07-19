@@ -31,7 +31,7 @@ func TestUpgradeVersionExact(t *testing.T) {
 			u := &Upgrader{}
 			_, err := u.Upgrade(rec, r)
 			// A valid request fails later at the hijack step (recorder has no
-			// Hijacker) with a 500, never a 400; a rejected version is a 400
+			// Hijacker) with a 500, never a 400. A rejected version is a 400
 			if tc.reject {
 				if rec.Code != http.StatusBadRequest {
 					t.Fatalf("status = %d, want 400 (rejected version)", rec.Code)

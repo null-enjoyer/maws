@@ -10,8 +10,7 @@ import (
 	"github.com/null-enjoyer/maws/internal/frame"
 )
 
-// serverCloseCode returns the code of the first Close frame the server wrote to
-// b, decoding server-side (unmasked) framing
+// serverCloseCode returns the code of the first Close frame in b (server-side unmasked framing)
 func serverCloseCode(b []byte) (int, bool) {
 	for len(b) >= 2 {
 		sz := frame.HeaderSize(b[0], b[1])
@@ -38,10 +37,7 @@ func serverCloseCode(b []byte) (int, bool) {
 	return 0, false
 }
 
-// compressedTextWire builds a two-frame permessage-deflate TEXT message carrying
-// the deflated form of src, split across a leading (rsv1) and a continuation
-// frame, then appends a trailing uncompressed text message the caller reaches
-// only once the compressed one is fully drained
+// compressedTextWire builds a two-frame deflate text message (leading rsv1 + continuation) carrying src, then a trailing uncompressed text message reached only after the compressed one is fully drained
 func compressedTextWire(t *testing.T, src, trailing []byte) []byte {
 	t.Helper()
 	comp := deflateBody(t, src)
@@ -60,11 +56,7 @@ func newDeflateServer(t *testing.T, wire []byte) (*Conn, *replayConn) {
 	return c, tr
 }
 
-// TestDrainAbandonedCompressedInvalidUTF8 pins beginMessage to inflate and
-// UTF-8-validate an abandoned permessage-deflate TEXT message whose decompressed
-// bytes are not valid UTF-8. Opening the message and calling NextReader again
-// without reading must fail the connection with errInvalidUTF8 / Close(1007),
-// matching what a full read of the same message does - not silently raw-discard it
+// TestDrainAbandonedCompressedInvalidUTF8 pins beginMessage to inflate and UTF-8-validate an abandoned deflate text message with invalid bytes, failing the conn with errInvalidUTF8 / Close(1007) as a full read does, not silently raw-discarding it
 func TestDrainAbandonedCompressedInvalidUTF8(t *testing.T) {
 	// A valid ASCII run then a lone 0xff, which is never a valid UTF-8 byte
 	invalid := []byte("the quick brown fox jumps over the lazy dog \xff and a good deal more text so it inflates across frames")
@@ -102,9 +94,7 @@ func TestDrainAbandonedCompressedInvalidUTF8(t *testing.T) {
 	})
 }
 
-// TestDrainAbandonedCompressedValidUTF8 pins the valid-UTF-8 counterpart: an
-// abandoned permessage-deflate TEXT message with valid decompressed content
-// drains cleanly, and the trailing message stays reachable
+// TestDrainAbandonedCompressedValidUTF8 pins the valid-UTF-8 counterpart: an abandoned deflate text message with valid content drains cleanly and the trailing message stays reachable
 func TestDrainAbandonedCompressedValidUTF8(t *testing.T) {
 	valid := []byte("the quick brown fox jumps over the lazy dog, all valid ascii kept long enough to span two frames")
 	c, tr := newDeflateServer(t, compressedTextWire(t, valid, []byte("ok")))

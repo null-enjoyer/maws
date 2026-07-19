@@ -3,7 +3,7 @@
 // Command chat is a broadcast chat server built on the maws Engine: every message
 // from any client is relayed to all connected clients. It shows how to keep shared
 // state across Engine callbacks, which may run concurrently on different shards.
-// The Engine is Linux-only, so this example is too
+// The Engine is Linux-only
 //
 // Run it and connect several WebSocket clients to ws://localhost:9003
 package main
@@ -22,9 +22,7 @@ import (
 	"github.com/null-enjoyer/maws"
 )
 
-// chatRoom holds the set of connected clients, guarded by mu since the Engine may
-// invoke handlers from multiple shard goroutines at once. It implements
-// maws.Handler, OpenHandler, and CloseHandler
+// chatRoom holds the connected clients, guarded by mu since the Engine may invoke handlers from multiple shard goroutines at once
 type chatRoom struct {
 	mu    sync.Mutex               // guards conns
 	conns map[*maws.Conn]struct{} // set of live connections
@@ -40,13 +38,11 @@ func (r *chatRoom) HandleOpen(c *maws.Conn) {
 
 // Handle broadcasts an incoming message to every connected client
 func (r *chatRoom) Handle(c *maws.Conn, typ maws.MessageType, data []byte) error {
-	// data is owned by the engine and valid only during this call, so copy it before
-	// handing it to goroutines that outlive the callback
+	// data is owned by the engine and valid only during this call; copy it before goroutines outlive the callback
 	msg := make([]byte, len(data))
 	copy(msg, data)
 
-	// Snapshot peers under the lock, release it before writing so a slow client
-	// can't block the room while holding the mutex
+	// Snapshot peers under the lock, then write unlocked so a slow client can't block the room
 	r.mu.Lock()
 	peers := make([]*maws.Conn, 0, len(r.conns))
 	for conn := range r.conns {

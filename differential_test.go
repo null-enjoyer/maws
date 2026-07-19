@@ -226,10 +226,9 @@ func runProto(corpus []byte, deflate bool) diffResult {
 	}
 }
 
-// runProtoChunked feeds the corpus to the push parser in the slices produced by
-// chunk, exercising the split-header and coalesce/MaskCopy paths that a single
-// whole-corpus Parse never reaches. Parse consumes all input on success, so each
-// chunk is fresh bytes; feeding stops at the first fatal error
+// runProtoChunked feeds the corpus to the push parser in chunk-sized slices to
+// exercise the split-header and coalesce/MaskCopy paths a whole-corpus Parse never
+// reaches. Parse consumes all input on success, so each chunk is fresh bytes
 func runProtoChunked(corpus []byte, deflate bool, chunk func([]byte) [][]byte) diffResult {
 	p := proto.NewParser(proto.Config{IsServer: true, Deflate: deflate, ReadLimit: diffReadLimit})
 	sink := &recSink{}
@@ -324,9 +323,7 @@ func deflateBody(t *testing.T, src []byte) []byte {
 }
 
 // TestDifferentialPullVsPush pins the pull-mode reader (read.go) and the push-mode
-// parser (internal/proto) to identical behavior over a shared frame corpus: for
-// each vector both must agree on the decoded messages, the pongs emitted, and the
-// terminal outcome. Divergence means one parser has drifted from the other
+// parser (internal/proto) to identical behavior over a shared frame corpus
 func TestDifferentialPullVsPush(t *testing.T) {
 	const (
 		opCont   = byte(frame.OpContinuation)

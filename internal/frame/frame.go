@@ -269,8 +269,7 @@ func IsValidReceivedCloseCode(code int) bool {
 		(code >= 3000 && code <= 4999)
 }
 
-// IsValidSentCloseCode reports whether code may be placed on the wire in a close
-// frame. The sendable set mirrors the receivable set.
+// IsValidSentCloseCode reports whether code may be placed on the wire in a close frame
 func IsValidSentCloseCode(code int) bool {
 	return IsValidReceivedCloseCode(code)
 }

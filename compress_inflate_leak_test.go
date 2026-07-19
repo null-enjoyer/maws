@@ -9,12 +9,7 @@ import (
 	"github.com/null-enjoyer/maws/internal/pool"
 )
 
-// TestInflateInvalidUTF8ReleasesPooledBuffer drives a compressed text message
-// whose inflated bytes are invalid UTF-8 to the fatal read error and asserts the
-// pooled inflate buffer is returned. decompress borrows the pooled buffer when the
-// prior inflated size hints a mid-tier length, so a fatal UTF-8 failure that keeps
-// the buffer would strand it: the read side latches c.readErr and beginMessage then
-// returns early without ever calling releaseInflated
+// TestInflateInvalidUTF8ReleasesPooledBuffer asserts the pooled inflate buffer is returned when inflated bytes fail UTF-8, since the fatal path latches c.readErr and returns before releaseInflated
 func TestInflateInvalidUTF8ReleasesPooledBuffer(t *testing.T) {
 	// A lone 0xff inflates to a single invalid-UTF-8 byte
 	comp := deflateBody(t, []byte{0xff})
@@ -24,8 +19,7 @@ func TestInflateInvalidUTF8ReleasesPooledBuffer(t *testing.T) {
 		maxMessageSize: defaultMaxMessageSize,
 		compression:    true,
 	})
-	// Force decompress down the pooled-buffer path: a mid-tier hint makes it borrow
-	// c.readInflatedRef, which is exactly what the fatal path must return
+	// Force the pooled-buffer path: a mid-tier hint makes decompress borrow c.readInflatedRef, which the fatal path must return
 	c.readInflatedHint = pool.MinMid
 
 	_, _, err := c.ReadMessage()

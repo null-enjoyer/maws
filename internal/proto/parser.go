@@ -13,8 +13,7 @@ import (
 )
 
 // maskCopyThreshold is the chunk size at or above which fused frame.MaskCopy
-// beats copy-then-in-place frame.Mask. Below it two L1-hot passes win, above it
-// the second pass costs a cache round-trip (see internal/frame benchmarks)
+// beats copy-then-in-place frame.Mask (below it two L1-hot passes win)
 const maskCopyThreshold = 64 << 10
 
 // maskInto copies src into dst while unmasking, picking the fused or two-pass
@@ -33,10 +32,9 @@ const (
 	len7Bits byte = 0x7f
 )
 
-// Parser is the push-mode WebSocket frame parser. Parse is fed byte slices as
-// they arrive and drives a per-connection state machine, emitting completed
-// messages and control frames through a Sink. Decoding state persists between
-// calls, so one frame or message may span many Parse invocations
+// Parser is the push-mode WebSocket frame parser, fed byte slices as they
+// arrive. Decoding state persists across Parse calls, so one frame or message
+// may span many invocations
 type Parser struct {
 	cfg Config
 
@@ -88,12 +86,10 @@ func NewParser(cfg Config) *Parser { return &Parser{cfg: cfg} }
 // fragmented) data message
 func (p *Parser) InMessage() bool { return p.remaining > 0 || p.msgType != 0 }
 
-// Parse consumes bytes from in, invoking sink for each completed message and
-// control frame, and returns the count consumed. On success it always consumes
-// all of in and retains any partial header or frame state internally, so the
-// caller feeds fresh bytes on the next read and never re-presents a tail. A
-// non-nil error is fatal for the connection and latches: every later Parse
-// returns that same error without consuming input
+// Parse consumes all of in, invoking sink for each completed message and control
+// frame, and returns the count consumed. Partial header/frame state is retained
+// internally so the caller never re-presents a tail. A non-nil error is fatal and
+// latches: every later Parse returns it without consuming input
 func (p *Parser) Parse(in []byte, sink Sink) (int, error) {
 	if p.fatalErr != nil {
 		return 0, p.fatalErr
@@ -102,8 +98,8 @@ func (p *Parser) Parse(in []byte, sink Sink) (int, error) {
 	if err != nil {
 		p.fatalErr = err
 		// A fatal error ends the connection, so return any pooled reassembly buffer
-		// still held instead of leaking it. releaseMsgRefs and releaseCompRef nil
-		// their fields, so releasing a path that already released is a safe no-op
+		// still held. releaseMsgRefs/releaseCompRef nil their fields, so a
+		// double-release is a safe no-op
 		p.releaseMsgRefs()
 		p.releaseCompRef()
 	}
@@ -114,9 +110,8 @@ func (p *Parser) parse(in []byte, sink Sink) (int, error) {
 	i := 0
 	for i < len(in) {
 		if !p.inFrame {
-			// Fast path: the whole header is in this input, so decode straight from
-			// in without accumulating into p.hdr. On-error consumed counts mirror
-			// the slow path
+			// Fast path: the whole header is in this input, decode straight from in
+			// without accumulating into p.hdr. On-error consumed counts mirror the slow path
 			if p.hdrLen == 0 && len(in)-i >= frame.MinHeaderSize {
 				if need := frame.HeaderSize(in[i], in[i+1]); len(in)-i >= need {
 					if e := p.validateFixedHeader(in[i], in[i+1]); e != nil {
@@ -199,8 +194,8 @@ func (p *Parser) parse(in []byte, sink Sink) (int, error) {
 }
 
 // validateFixedHeader checks the two fixed header bytes before the full header
-// length is known: RSV bits, opcode legality, control-frame constraints,
-// continuation ordering, and the client/server mask rule
+// length is known: RSV bits, opcode, control-frame and continuation ordering,
+// and the client/server mask rule
 func (p *Parser) validateFixedHeader(b0, b1 byte) error {
 	op := frame.Opcode(b0 & 0x0f)
 
@@ -239,9 +234,8 @@ func (p *Parser) validateFixedHeader(b0, b1 byte) error {
 	return nil
 }
 
-// beginFrame decodes the complete header bytes into per-frame state and, for the
-// first frame of a data message, initializes message-level state: type,
-// compression flag, UTF-8 validator, output buffers, and read-limit counter
+// beginFrame decodes the header into per-frame state and, for a data message's
+// first frame, initializes message-level state
 func (p *Parser) beginFrame(hdr []byte) error {
 	h, _, err := frame.DecodeHeader(hdr)
 	if err != nil {
@@ -283,10 +277,10 @@ func (p *Parser) beginFrame(hdr []byte) error {
 		// (see consumeData)
 		p.canAlias = h.FIN && !p.compressed
 	}
-	// Reject an over-limit message before presizing any buffer, so the push reader
-	// refuses without allocating like the pull reader. The limit bounds the
-	// decompressed size. A compressed msgCount is the wire size bounded by
-	// deflateWireBound, so an at-limit incompressible message passes here
+	// Reject an over-limit message before presizing any buffer, matching the pull
+	// reader's refuse-without-allocating. The limit bounds the decompressed size. A
+	// compressed msgCount is the wire size bounded by deflateWireBound, so an
+	// at-limit incompressible message passes here
 	if p.cfg.ReadLimit > 0 {
 		bound := p.cfg.ReadLimit
 		if p.compressed {
@@ -444,16 +438,13 @@ func nextPow2(n int) int {
 // prefix. It predicts the final capacity (target) from peakHint and, when FIN is
 // known, the exact length, then routes to one of three tiers:
 //
-//   - target <= peakBufThreshold (64 KiB): heap, powers of two floored at 512.
-//     Retained by shrinkPeak so never pooled. Predicted-size routing keeps a
-//     small message on the heap buffer even after a prior large one raised peakHint
-//   - target <= pool.MaxMid (2 MiB): mid pool, tracked in p.midRef. Predicting
-//     from peakHint lets a steady same-size message jump straight to the full
-//     pooled buffer, reusing it at ~0 allocations
+//   - target <= peakBufThreshold (64 KiB): heap, powers of two floored at 512,
+//     retained by shrinkPeak so never pooled
+//   - target <= pool.MaxMid (2 MiB): mid pool, tracked in p.midRef
 //   - target > pool.MaxMid: big pool, tracked in p.bigRef
 //
-// On a regrow the prefix is copied over and the old pooled buffer returned to
-// its tier (releaseMsgRefs), including across the mid->big boundary
+// On a regrow the old pooled buffer is returned to its tier (releaseMsgRefs),
+// including across the mid->big boundary
 func (p *Parser) growMsgBuf(start, need int) {
 	target := need
 	if p.peakHint > target {
@@ -670,8 +661,8 @@ func (p *Parser) decompressCap() int {
 // satReadLimit narrows an int64 read limit to int, saturating at the platform
 // int max instead of truncating. On a 32-bit build int(limit) would wrap a limit
 // above int max to <= 0, reading as unlimited and disabling the decompressed-size
-// ceiling, so saturating keeps a deflate bomb caught. A non-positive limit maps
-// to 0 (unlimited), matching callers that treat 0 as no cap
+// ceiling, so saturating keeps a deflate bomb caught. A non-positive limit maps to
+// 0 (unlimited)
 func satReadLimit(limit int64) int {
 	if limit <= 0 {
 		return 0
@@ -684,11 +675,10 @@ func satReadLimit(limit int64) int {
 
 // deflateWireBound returns an upper bound on the compressed wire size of a
 // permessage-deflate message whose decompressed size is at most limit. deflate
-// falls back to stored blocks on incompressible input, adding at most 5 bytes of
-// framing per 65535-byte block, so limit/8192 + 64 covers that expansion and an
-// at-limit incompressible message passes the DoS guard while oversized input is
-// still rejected. The decompressed size is separately capped by decompressCap.
-// Mirrors the pull reader's deflateWireBound so both runtimes reject identically
+// falls back to stored blocks on incompressible input (at most 5 bytes of framing
+// per 65535-byte block), so limit/8192 + 64 covers that expansion and an at-limit
+// incompressible message passes the DoS guard. Mirrors the pull reader's
+// deflateWireBound so both runtimes reject identically
 func deflateWireBound(limit int64) int64 {
 	over := limit/8192 + 64
 	if over > math.MaxInt64-limit {

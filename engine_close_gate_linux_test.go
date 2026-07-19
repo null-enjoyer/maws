@@ -23,12 +23,9 @@ func engineConnOf(t *testing.T, sc *Conn) *engineConn {
 	return ec
 }
 
-// TestEngineWriteRejectedAfterCloseSent reproduces the data-after-close race
-// deterministically. The app sends a close (closeSent set, CLOSE frame on the
-// wire) without tearing the engine conn down, then a data frame reaches the wmu
-// append point - as a racing app writer that passed checkWritable before the
-// close would. The append must be rejected with errCloseSent (proving the gate
-// fired with ec.closed still false) and no data frame may follow the close
+// TestEngineWriteRejectedAfterCloseSent: after a close (closeSent set, CLOSE on the
+// wire, ec.closed still false), a data frame at the wmu append point must be
+// rejected with errCloseSent and no data frame may follow the close
 func TestEngineWriteRejectedAfterCloseSent(t *testing.T) {
 	h := &openCaptureHandler{open: make(chan *Conn, 1)}
 	eng, err := NewEngine(h, EngineOptions{Workers: 1, SpinBudget: -1})
@@ -52,9 +49,8 @@ func TestEngineWriteRejectedAfterCloseSent(t *testing.T) {
 	}
 	ec := engineConnOf(t, sc)
 
-	// The app sends a close: closeSent is set and the CLOSE frame is flushed, but
-	// the engine conn is not torn down (ec.closed stays false), which is the exact
-	// window the append-time gate must guard
+	// The app sends a close (closeSent set, CLOSE flushed) but the engine conn is
+	// not torn down (ec.closed stays false), the window the append-time gate guards
 	if err := sc.Close(StatusNormalClosure, ""); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -67,9 +63,8 @@ func TestEngineWriteRejectedAfterCloseSent(t *testing.T) {
 		t.Fatalf("first frame opcode = %v, want close", op)
 	}
 
-	// A data frame at the append point after the close must append nowhere.
-	// errCloseSent (not errEngineConnClosed) proves the gate fired, not the closed
-	// check, so ec.closed was still false
+	// errCloseSent (not errEngineConnClosed) proves the append-time gate fired, not
+	// the closed check, so ec.closed was still false
 	n, werr := ec.Write(frameBytes(true, frame.OpBinary, false, []byte("late")))
 	if werr != errCloseSent {
 		t.Fatalf("Write after close = (%d, %v), want (0, %v)", n, werr, errCloseSent)
@@ -82,11 +77,10 @@ func TestEngineWriteRejectedAfterCloseSent(t *testing.T) {
 	assertNoFrameAfterClose(t, conn)
 }
 
-// TestEngineNoFrameAfterBypassClose reproduces the concurrent shape of the bug:
-// c.mu is held (a slow off-loop writer mid-encode), the loop hits a protocol
-// error and takes the queueClose bypass, setting closeSent under wmu. A data
-// frame then reaching the app write path's append point must be rejected, and
-// the peer must never see a frame after the Close frame
+// TestEngineNoFrameAfterBypassClose: with c.mu held (a slow off-loop writer), the
+// loop's protocol-error close takes the queueClose bypass (closeSent set under
+// wmu). A later data frame at the app write append point must be rejected, and no
+// frame may follow the Close frame
 func TestEngineNoFrameAfterBypassClose(t *testing.T) {
 	h := &openCaptureHandler{open: make(chan *Conn, 1)}
 	eng, err := NewEngine(h, EngineOptions{Workers: 1, SpinBudget: -1})

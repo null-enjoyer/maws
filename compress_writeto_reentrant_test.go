@@ -9,12 +9,7 @@ import (
 	"github.com/null-enjoyer/maws/internal/frame"
 )
 
-// clobberDetectWriter opens and fully drains the following compressed message on
-// its first Write, then records the bytes it was handed. The re-entrant drain
-// inflates the second message; if writeInflatedTo hands the sink the
-// connection-owned inflate buffer, that buffer has already been recycled to hold
-// the second message by the time the sink copies it, so the sink would capture
-// the second message's tail instead of the first message's
+// clobberDetectWriter drains the next compressed message on its first Write then records what it was handed, catching writeInflatedTo handing out the connection-owned inflate buffer the re-entrant drain has already recycled
 type clobberDetectWriter struct {
 	c     *Conn
 	calls int
@@ -35,18 +30,12 @@ func (w *clobberDetectWriter) Write(p []byte) (int, error) {
 		w.r2 = r
 		w.rest, w.err = io.ReadAll(r)
 	}
-	// Copy only after the re-entrant drain has had its chance to recycle the
-	// inflate buffer backing p
+	// Copy only after the re-entrant drain has had its chance to recycle the inflate buffer backing p
 	w.first = append(w.first, p...)
 	return len(p), nil
 }
 
-// TestWriteToCompressedReentrantContent detects the content clobber the
-// reenterAt-only test misses. Two distinct payloads inflate to the same length and
-// land in the recycled inflate buffer, so draining the second message overwrites
-// the first message's backing array. writeInflatedTo must hand the sink a copy of
-// the first message's bytes, so the sink still sees an intact prefix of the first
-// message and the superseding reader sees the second message intact
+// TestWriteToCompressedReentrantContent detects the content clobber: two distinct payloads inflate to the same length into the recycled buffer, so writeInflatedTo must hand the sink a copy or draining the second overwrites the first
 func TestWriteToCompressedReentrantContent(t *testing.T) {
 	origA := bytes.Repeat([]byte("alpha payload alpha "), 3150)
 	origB := bytes.Repeat([]byte("bravo payload bravo "), 3150)

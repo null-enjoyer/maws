@@ -5,9 +5,7 @@ import (
 	"math/bits"
 )
 
-// Mask XORs b in place with the 4-byte WebSocket masking key, where pos is the
-// key index (mod 4) aligned with b[0]. It returns the key position for the next
-// contiguous chunk, so one payload can be masked across several calls
+// Mask XORs b in place with the 4-byte masking key at key index pos (aligned with b[0]) and returns the key position for the next contiguous chunk
 func Mask(key [4]byte, pos int, b []byte) int {
 	pos &= 3
 	if len(b) >= 8 {
@@ -46,10 +44,7 @@ func Mask(key [4]byte, pos int, b []byte) int {
 	return (pos + len(b)) & 3
 }
 
-// MaskCopy XORs src with the 4-byte masking key while copying it into dst in a
-// single fused pass instead of copy then Mask. pos is the key index (mod 4)
-// aligned with src[0], and it returns the key position for the next chunk as
-// Mask does. dst must be at least len(src) bytes and must not overlap src
+// MaskCopy XORs src into dst in one fused pass at key index pos and returns the key position for the next chunk - dst must be >= len(src) and must not overlap src
 func MaskCopy(key [4]byte, pos int, dst, src []byte) int {
 	pos &= 3
 	total := len(src)

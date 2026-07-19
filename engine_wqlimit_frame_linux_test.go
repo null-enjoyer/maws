@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// echoCloseRecorder echoes each message and remembers the teardown cause so a
-// test can prove the connection was not torn down as a slow consumer.
+// echoCloseRecorder echoes each message and remembers the teardown cause so a test
+// can prove the connection was not torn down as a slow consumer
 type echoCloseRecorder struct {
 	mu       sync.Mutex
 	closeErr error
@@ -31,13 +31,11 @@ func (h *echoCloseRecorder) HandleClose(_ *Conn, err error) {
 }
 
 // TestEngineDefaultWriteQueueFitsMaxSizeFrame guards the derived WriteQueueLimit
-// floor. NewEngine sizes the floor from the max message PAYLOAD, but both write
-// gates reject on the whole FRAME (header + payload). When maxMessageSize
-// exceeds the 4 MiB floor and WriteQueueLimit is left unset, the derived cap
-// must leave room for the frame header, or echoing a legal max-size message
-// tears the healthy connection down as a slow consumer before the echo ever
-// reaches the wire. Against the payload-only floor this test fails; with the
-// header-adjusted floor it passes.
+// floor. NewEngine sizes the floor from the max message payload, but both write
+// gates reject on the whole frame (header + payload). When maxMessageSize exceeds
+// the 4 MiB floor and WriteQueueLimit is unset, the derived cap must leave room for
+// the frame header, or echoing a legal max-size message tears the healthy
+// connection down as a slow consumer before the echo reaches the wire
 func TestEngineDefaultWriteQueueFitsMaxSizeFrame(t *testing.T) {
 	const maxMsg = 5 << 20 // above the 4 MiB floor so wq is derived from it
 	h := &echoCloseRecorder{}
@@ -57,8 +55,8 @@ func TestEngineDefaultWriteQueueFitsMaxSizeFrame(t *testing.T) {
 
 	client, _ := dialWS(t, srv.URL)
 
-	// Exactly the max size: the parser accepts it (strict > on the read limit)
-	// and the echo becomes the largest legal frame (header + maxMsg payload).
+	// Exactly the max size: the parser accepts it (strict > on the read limit) and
+	// the echo becomes the largest legal frame (header + maxMsg payload)
 	payload := make([]byte, maxMsg)
 	for i := range payload {
 		payload[i] = byte(i)
@@ -96,7 +94,7 @@ func TestEngineDefaultWriteQueueFitsMaxSizeFrame(t *testing.T) {
 		t.Fatal("no echo within 5s: the max-size message was dropped, most likely a slow-consumer teardown on the derived WriteQueueLimit")
 	}
 
-	// A slow-consumer teardown fires HandleClose; on the healthy path it must not.
+	// A slow-consumer teardown fires HandleClose. On the healthy path it must not
 	h.mu.Lock()
 	closed, cause := h.closed, h.closeErr
 	h.mu.Unlock()

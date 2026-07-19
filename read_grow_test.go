@@ -8,10 +8,7 @@ import (
 	"github.com/null-enjoyer/maws/internal/frame"
 )
 
-// TestGrowReadBufClampsDownOnly checks that a declared (unverified) remaining
-// count only ever clamps the doubling growth DOWN to the true final size, never
-// raises it: a huge declared remainder must not enlarge the allocation past what
-// doubling delivered bytes would use
+// TestGrowReadBufClampsDownOnly checks a declared (unverified) remaining count only clamps doubling growth down to the true final size, never raising the allocation past what doubling delivered bytes would use
 func TestGrowReadBufClampsDownOnly(t *testing.T) {
 	cases := []struct {
 		name           string
@@ -19,12 +16,10 @@ func TestGrowReadBufClampsDownOnly(t *testing.T) {
 		knownRemaining int64
 		wantCap        int
 	}{
-		// Huge declared remainder, little delivered: growth stays at doubling, not
-		// the declared length (the memory-pinning amplification this guards)
+		// Huge declared remainder, little delivered: growth stays at doubling, not the declared length (the memory-pinning amplification this guards)
 		{"huge-declared-small-buf", 512, 512, 32 << 20, 1024},
 		{"huge-declared-64k-buf", 64 << 10, 64 << 10, 32 << 20, 128 << 10},
-		// Declared remainder below the doubling target clamps down to the exact
-		// final size plus the one spare EOF byte
+		// Declared remainder below the doubling target clamps to the exact final size plus the one spare EOF byte
 		{"small-declared-clamps-down", 4096, 4096, 100, 4096 + 100 + 1},
 		// No declared remainder: speculative doubling, floored at 512
 		{"speculative-doubling", 4096, 4096, 0, 8192},
@@ -45,9 +40,7 @@ func TestGrowReadBufClampsDownOnly(t *testing.T) {
 	}
 }
 
-// declaredLenFrame builds one masked, FIN data frame whose header ANNOUNCES
-// declared bytes but whose body carries only delivered bytes, mimicking a peer
-// that advertises a huge frame yet sends little before stalling
+// declaredLenFrame builds one masked FIN data frame whose header announces declared bytes but whose body carries only delivered, mimicking a peer that advertises a huge frame yet stalls
 func declaredLenFrame(declared int64, delivered int) []byte {
 	h := frame.Header{FIN: true, Opcode: frame.OpBinary, Length: declared, Masked: true, MaskKey: testMaskKey}
 	var hb [frame.MaxHeaderSize]byte
@@ -61,11 +54,7 @@ func declaredLenFrame(declared int64, delivered int) []byte {
 	return append(out, body...)
 }
 
-// TestReadMessageNoAmplificationFromDeclaredLength is the memory-pinning
-// regression: a frame that announces the read limit (32 MiB) but delivers only a
-// small payload before EOF must not make ReadMessage allocate near the declared
-// length. The returned buffer's capacity must stay proportional to bytes actually
-// delivered
+// TestReadMessageNoAmplificationFromDeclaredLength is the memory-pinning regression: a frame announcing the read limit but delivering little before EOF must keep the returned capacity proportional to bytes delivered, not the declared length
 func TestReadMessageNoAmplificationFromDeclaredLength(t *testing.T) {
 	const declared = defaultMaxMessageSize // exactly the read limit, so it is accepted
 	const delivered = 200 << 10
@@ -85,16 +74,13 @@ func TestReadMessageNoAmplificationFromDeclaredLength(t *testing.T) {
 	if len(buf) != delivered {
 		t.Fatalf("delivered %d bytes, want %d", len(buf), delivered)
 	}
-	// Doubling from delivered bytes lands well under a small multiple of them; the
-	// pre-fix code jumped to declared+1 (~32 MiB, ~160x delivered) on the first grow
+	// Doubling from delivered bytes stays well under a small multiple of them
 	if cap(buf) > 4*delivered {
 		t.Errorf("cap(buf) = %d, want <= %d (declared length must not amplify the allocation)", cap(buf), 4*delivered)
 	}
 }
 
-// TestReadMessageLargeFinalFrameReassembles proves the clamp-down does not break
-// the honest case: a genuinely large, fully delivered single final frame still
-// reassembles exactly
+// TestReadMessageLargeFinalFrameReassembles proves the clamp-down does not break the honest case: a large, fully delivered single final frame still reassembles exactly
 func TestReadMessageLargeFinalFrameReassembles(t *testing.T) {
 	const size = 512 << 10
 	payload := makePayload(size)

@@ -36,8 +36,7 @@ var (
 	bigRetained int64 // total bytes currently pooled, kept <= bigBudget, guarded by bigMu
 )
 
-// bigClass maps a length to its big-tier size class: bucket index, the
-// power-of-two class capacity, and whether n falls within the tier
+// bigClass maps a length to its big-tier size class (bucket index, power-of-two capacity, in-tier)
 func bigClass(n int) (idx, size int, ok bool) {
 	if n < MinBig || n > MaxBig {
 		return 0, 0, false
