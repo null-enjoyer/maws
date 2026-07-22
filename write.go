@@ -75,20 +75,37 @@ func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 		if cerr != nil {
 			return cerr
 		}
-		data = comp
-		rsv1 = true
+		// Compression is a per-message choice (RFC 7692): when deflate did not
+		// shrink the payload, send it raw with RSV1 clear and the peer reads an
+		// ordinary uncompressed message. Safe only because maws always negotiates
+		// no_context_takeover in both directions, so no compression window carries
+		// across messages. If context takeover is ever negotiated, the skip must
+		// be disabled for takeover connections
+		if len(comp) < rawLen {
+			data = comp
+			rsv1 = true
+		} else {
+			c.releaseWriteComp()
+		}
 	}
 	err = c.writeDataFrameLocked(op, data, rsv1, rawLen)
 	if rsv1 {
-		if c.writeCompRef != nil {
-			pool.PutMid(c.writeCompRef)
-			c.writeCompRef = nil
-			c.writeCompBuf = nil
-		} else {
-			c.writeCompBuf = shrinkPeakComp(c.writeCompBuf)
-		}
+		c.releaseWriteComp()
 	}
 	return err
+}
+
+// releaseWriteComp recycles the whole-message compression output: a pooled
+// buffer is returned and its aliases dropped, an inline buffer is kept unless
+// it grew past the peak threshold
+func (c *Conn) releaseWriteComp() {
+	if c.writeCompRef != nil {
+		pool.PutMid(c.writeCompRef)
+		c.writeCompRef = nil
+		c.writeCompBuf = nil
+	} else {
+		c.writeCompBuf = shrinkPeakComp(c.writeCompBuf)
+	}
 }
 
 // writeDataFrameLocked emits a single FIN data frame with the given opcode and
@@ -224,8 +241,8 @@ func (c *Conn) finishWriterLocked() error {
 }
 
 // flushCompressedMessageLocked emits the accumulated streaming body as a single
-// compressed FIN frame (an empty body is sent as an empty uncompressed frame)
-// The caller must hold the write lock
+// FIN frame, compressed when deflate shrank it (an empty body is sent as an
+// empty uncompressed frame). The caller must hold the write lock
 func (c *Conn) flushCompressedMessageLocked() error {
 	body := c.writerCompBuf
 	if len(body) == 0 {
@@ -235,14 +252,16 @@ func (c *Conn) flushCompressedMessageLocked() error {
 	if err != nil {
 		return err
 	}
-	werr := c.writeDataFrameLocked(c.writerOp, comp, true, len(body))
-	if c.writeCompRef != nil {
-		pool.PutMid(c.writeCompRef)
-		c.writeCompRef = nil
-		c.writeCompBuf = nil
-	} else {
-		c.writeCompBuf = shrinkPeakComp(c.writeCompBuf)
+	// Same per-message skip as WriteMessage: a body that deflate did not shrink
+	// goes out raw with RSV1 clear (safe because no_context_takeover is always
+	// negotiated). writeDataFrameLocked fully consumes body before returning, so
+	// aliasing writerCompBuf is fine
+	if len(comp) >= len(body) {
+		c.releaseWriteComp()
+		return c.writeDataFrameLocked(c.writerOp, body, false, len(body))
 	}
+	werr := c.writeDataFrameLocked(c.writerOp, comp, true, len(body))
+	c.releaseWriteComp()
 	return werr
 }
 
