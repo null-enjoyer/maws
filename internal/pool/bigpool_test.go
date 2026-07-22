@@ -1,8 +1,10 @@
 package pool
 
 import (
+	"runtime/debug"
 	"sync"
 	"testing"
+	"unsafe"
 )
 
 func resetBigPool() {
@@ -12,6 +14,11 @@ func resetBigPool() {
 	}
 	bigRetained = 0
 	bigMu.Unlock()
+	for i := range bigSyncPools {
+		for drained := false; !drained; {
+			drained = bigSyncPools[i].Get() == nil
+		}
+	}
 }
 
 func TestGetBigCapacityIsClass(t *testing.T) {
@@ -130,6 +137,90 @@ func TestTierBoundaryUnambiguous(t *testing.T) {
 	}
 
 	resetMidPool()
+	resetBigPool()
+}
+
+func TestBigReuseSameBacking(t *testing.T) {
+	resetBigPool()
+	const n = 5 << 20
+	p1 := GetBig(n)
+	data1 := unsafe.Pointer(&(*p1)[0])
+	PutBig(p1)
+	p2 := GetBig(n)
+	if unsafe.Pointer(&(*p2)[0]) != data1 {
+		t.Errorf("Put then Get did not recycle the same backing array")
+	}
+	if len(*p2) != n {
+		t.Errorf("recycled buffer has len=%d, want %d", len(*p2), n)
+	}
+	resetBigPool()
+}
+
+func TestBigOverflowRecycling(t *testing.T) {
+	if raceEnabled {
+		t.Skip("sync.Pool drops puts nondeterministically under the race detector")
+	}
+	resetBigPool()
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	const size = 4 << 20
+	const total = bigPerClass + 4
+	seen := make(map[*byte]bool, total)
+	bufs := make([]*[]byte, total)
+	for i := range bufs {
+		b := make([]byte, size)
+		seen[&b[0]] = true
+		bufs[i] = &b
+	}
+	for _, p := range bufs {
+		PutBig(p)
+	}
+	for i := 0; i < total; i++ {
+		p := GetBig(size)
+		key := &(*p)[0]
+		if !seen[key] {
+			t.Errorf("get %d returned a fresh allocation, want one of the recycled buffers", i)
+			continue
+		}
+		delete(seen, key)
+	}
+	resetBigPool()
+}
+
+func TestBigGetPutZeroAlloc(t *testing.T) {
+	resetBigPool()
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	const n = 5 << 20
+	PutBig(GetBig(n))
+	if a := testing.AllocsPerRun(100, func() {
+		PutBig(GetBig(n))
+	}); a != 0 {
+		t.Errorf("Get/Put round trip allocates %v/op, want 0", a)
+	}
+	resetBigPool()
+}
+
+// TestBigSyncPoolHitZeroAlloc pins the sync.Pool front's hit path: with the
+// free-list full, a Get/Put round trip cycles through the class sync.Pool and
+// must stay alloc-free
+func TestBigSyncPoolHitZeroAlloc(t *testing.T) {
+	if raceEnabled {
+		t.Skip("sync.Pool drops puts nondeterministically under the race detector")
+	}
+	resetBigPool()
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	const n = 4 << 20
+	held := make([]*[]byte, bigPerClass+1)
+	for i := range held {
+		held[i] = GetBig(n)
+	}
+	for _, p := range held {
+		PutBig(p)
+	}
+	if a := testing.AllocsPerRun(100, func() {
+		PutBig(GetBig(n))
+	}); a != 0 {
+		t.Errorf("sync.Pool front round trip allocates %v/op, want 0", a)
+	}
 	resetBigPool()
 }
 
