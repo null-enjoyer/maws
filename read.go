@@ -314,7 +314,7 @@ func (c *Conn) drainValidate(n int64) error {
 // NextReader advances to the next data message and returns its type along with an
 // io.Reader that streams that message's payload (unmasked, and decompressed when
 // permessage-deflate is in use). The reader is valid only until the next call to
-// NextReader or ReadMessage. A superseded reader returns io.EOF
+// NextReader, ReadMessage, or ReadMessageInto. A superseded reader returns io.EOF
 //
 // Any read error is terminal for the read side and is latched: a read that fails
 // mid-frame - including a read deadline firing - leaves framing at an arbitrary
@@ -340,10 +340,17 @@ type messageReader struct {
 // Read implements io.Reader for one message, returning io.EOF at the message
 // boundary (immediately if this reader has been superseded)
 func (r *messageReader) Read(p []byte) (int, error) {
-	c := r.c
-	if r.gen != c.readerGen {
+	if r.gen != r.c.readerGen {
 		return 0, io.EOF
 	}
+	return r.c.readPayload(p)
+}
+
+// readPayload reads up to len(p) payload bytes of the in-progress data message
+// into p, unmasked (and decompressed when permessage-deflate is in use),
+// returning io.EOF at the message boundary. messageReader.Read and the
+// whole-message readers funnel through here
+func (c *Conn) readPayload(p []byte) (int, error) {
 	if c.readMsgType == 0 {
 		return 0, io.EOF
 	}
@@ -535,41 +542,66 @@ func (c *Conn) writeChunkTo(w io.Writer, chunk []byte, discard int) (int, error)
 	return nw, utf8Err
 }
 
-// maxReadAheadAlloc caps the buffer pre-allocated by ReadMessage from the first
+// maxReadAheadAlloc caps the buffer pre-allocated by the whole-message readers from the first
 // frame's advertised length, bounding an up-front allocation a peer could force
 // by announcing an enormous frame
 const maxReadAheadAlloc = 64 << 10
 
 // ReadMessage reads the next data message in full and returns its type and
-// payload in a newly allocated slice. It is a convenience wrapper over NextReader
-// and inherits its terminal-error semantics: a read timeout or any other read
-// error is latched and not resumable
+// payload in a newly allocated slice. It is the whole-message counterpart of
+// NextReader and inherits its terminal-error semantics: a read timeout or any
+// other read error is latched and not resumable
 func (c *Conn) ReadMessage() (MessageType, []byte, error) {
-	mt, r, err := c.NextReader()
+	return c.readMessageBuf(nil)
+}
+
+// ReadMessageInto reads the next data message in full and returns its type and
+// payload, writing the payload into buf's backing array starting at index 0
+// (buf's length is ignored). When buf is nil or its capacity is too small a
+// larger buffer is allocated and returned instead, so callers reusing a buffer
+// across calls should keep the returned slice. For a realloc-free steady state
+// size the capacity at least one byte past the expected message, leaving room
+// for the read that observes end of message. The returned bytes are
+// caller-owned and never alias connection-internal state. On error the
+// returned bytes are undefined and must not be reused. It inherits
+// ReadMessage's terminal-error semantics and, like every read method, fails on
+// an Engine connection, whose messages are delivered to Handler.Handle
+func (c *Conn) ReadMessageInto(buf []byte) (MessageType, []byte, error) {
+	return c.readMessageBuf(buf)
+}
+
+// readMessageBuf drains the next data message into buf's backing array, growing
+// as needed and presizing a zero-capacity buf from the read-ahead heuristics
+func (c *Conn) readMessageBuf(buf []byte) (MessageType, []byte, error) {
+	mt, err := c.beginMessage()
 	if err != nil {
 		return 0, nil, err
 	}
-	// Presize from two lower bounds: readRemaining (the opening frame's announced
-	// length, unproven, capped at maxReadAheadAlloc) and readPeakHint (the largest
-	// payload actually delivered, proven, collapsing steady same-size traffic to one
-	// exact-size allocation). The hint is DoS-gated: used only when readLimit > 0 and
-	// clamped to readLimit, so the presize never exceeds the ceiling
-	ahead := c.readRemaining
-	if ahead > maxReadAheadAlloc {
-		ahead = maxReadAheadAlloc
-	}
-	if limit := c.readLimit.Load(); limit > 0 && c.readPeakHint > 0 {
-		hint := int64(c.readPeakHint)
-		if hint > limit {
-			hint = limit
+	if cap(buf) == 0 {
+		// Presize from two lower bounds: readRemaining (the opening frame's announced
+		// length, unproven, capped at maxReadAheadAlloc) and readPeakHint (the largest
+		// payload actually delivered, proven, collapsing steady same-size traffic to one
+		// exact-size allocation). The hint is DoS-gated: used only when readLimit > 0 and
+		// clamped to readLimit, so the presize never exceeds the ceiling
+		ahead := c.readRemaining
+		if ahead > maxReadAheadAlloc {
+			ahead = maxReadAheadAlloc
 		}
-		// +1 spare so the terminating EOF read goes via r.Read instead of tripping the
-		// len==cap growth check and forcing a reallocation
-		if hint+1 > ahead {
-			ahead = hint + 1
+		if limit := c.readLimit.Load(); limit > 0 && c.readPeakHint > 0 {
+			hint := int64(c.readPeakHint)
+			if hint > limit {
+				hint = limit
+			}
+			// +1 spare so the terminating EOF read goes via readPayload instead of tripping
+			// the len==cap growth check and forcing a reallocation
+			if hint+1 > ahead {
+				ahead = hint + 1
+			}
 		}
+		buf = make([]byte, 0, ahead)
+	} else {
+		buf = buf[:0]
 	}
-	buf := make([]byte, 0, ahead)
 	for {
 		if len(buf) == cap(buf) {
 			// The declared remaining is a meaningful final-size bound only on a single
@@ -581,7 +613,7 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 			}
 			buf = growReadBuf(buf, knownRemaining)
 		}
-		n, rerr := r.Read(buf[len(buf):cap(buf)])
+		n, rerr := c.readPayload(buf[len(buf):cap(buf)])
 		buf = buf[:len(buf)+n]
 		if rerr == io.EOF {
 			// Learn the proven peak so the next same-size message presizes in one
