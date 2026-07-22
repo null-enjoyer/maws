@@ -5,10 +5,12 @@ import (
 	"sync"
 )
 
-// The big tier hands out multi-MiB reassembly buffers (up to 256 MiB) from a
-// mutex-protected free-list rather than a sync.Pool: the GC would drain a
-// sync.Pool between messages and re-fault the buffer, ruinous at these sizes
-// Idle memory is instead bounded by bigBudget (total) and bigPerClass (per class)
+// The big tier hands out multi-MiB reassembly buffers (up to 256 MiB) through
+// two layers per class. A sync.Pool front absorbs the full working set under
+// sustained load so free-list overflow is recycled instead of becoming garbage.
+// A bounded mutex-protected free-list (bigPerClass, bigBudget) backstops it
+// across GC cycles so sparse large-message traffic never re-faults from zero,
+// and once traffic stops the GC reclaims everything above that bound
 const (
 	bigMinBits = 22 // smallest big class: 4 MiB
 	bigMaxBits = 28 // largest big class: 256 MiB
@@ -34,6 +36,9 @@ var (
 	bigMu       sync.Mutex
 	bigBuckets  [bigMaxBits - bigMinBits + 1]bigBucket
 	bigRetained int64 // total bytes currently pooled, kept <= bigBudget, guarded by bigMu
+
+	// per-class sync.Pool front, fed only by PutBig overflow
+	bigSyncPools [bigMaxBits - bigMinBits + 1]sync.Pool
 )
 
 // bigClass maps a length to its big-tier size class (bucket index, power-of-two capacity, in-tier)
@@ -48,13 +53,20 @@ func bigClass(n int) (idx, size int, ok bool) {
 // GetBig returns a buffer of length n. Within the big tier it reuses a pooled
 // buffer or allocates one at full class capacity so PutBig can recycle it.
 // Lengths outside the tier are allocated exactly and never pooled. Contents of
-// [0:n] are undefined - the free-list is process-global and reused across
+// [0:n] are undefined - the pool is process-global and reused across
 // connections, so callers must overwrite before exposing the bytes.
 func GetBig(n int) *[]byte {
 	idx, size, ok := bigClass(n)
 	if !ok {
 		b := make([]byte, n)
 		return &b
+	}
+	// buffers enter a class sync.Pool only via PutBig, so a hit is guaranteed
+	// to have the class capacity
+	if v := bigSyncPools[idx].Get(); v != nil {
+		p := v.(*[]byte)
+		*p = (*p)[:n]
+		return p
 	}
 	bigMu.Lock()
 	bk := &bigBuckets[idx]
@@ -74,8 +86,8 @@ func GetBig(n int) *[]byte {
 
 // PutBig returns a buffer to the big tier. Only capacities that are an in-tier
 // power of two are accepted (the capacity encodes the class), so exactly-sized
-// buffers are rejected. A buffer is retained only while the per-class cap and
-// total budget permit
+// buffers are rejected. The free-list retains it while the per-class cap and
+// total budget permit, overflow goes to the class sync.Pool
 func PutBig(p *[]byte) {
 	if p == nil {
 		return
@@ -92,6 +104,10 @@ func PutBig(p *[]byte) {
 		bk.bufs[bk.count] = p
 		bk.count++
 		bigRetained += int64(c)
+		bigMu.Unlock()
+		return
 	}
 	bigMu.Unlock()
+	*p = (*p)[:c]
+	bigSyncPools[idx].Put(p)
 }
