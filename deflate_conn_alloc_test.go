@@ -105,6 +105,52 @@ func TestConnDeflateReadBytesPerOp(t *testing.T) {
 	}
 }
 
+// TestConnDeflateReadIntoBytesPerOp pins ReadMessageInto with a reused caller
+// buffer to a small constant of bytes per compressed message: once the deflate
+// buffers and the caller buffer are warm nothing may grow with the payload
+func TestConnDeflateReadIntoBytesPerOp(t *testing.T) {
+	if raceEnabled {
+		t.Skip("bytes/op measurement is unreliable under -race (codec pool churn)")
+	}
+	old := debug.SetGCPercent(-1)
+	defer debug.SetGCPercent(old)
+	for _, size := range []int{64 << 10, 1 << 20} {
+		for _, c := range deflateCorpora {
+			conn := newDeflateReadEchoConn(compressedClientFrame(c.gen(size)))
+			buf := make([]byte, 0, size+1)
+			step := func() {
+				_, data, err := conn.ReadMessageInto(buf)
+				if err != nil {
+					t.Fatalf("%s/%d: read: %v", c.name, size, err)
+				}
+				if len(data) != size {
+					t.Fatalf("%s/%d: len = %d, want %d", c.name, size, len(data), size)
+				}
+				buf = data
+			}
+			for i := 0; i < 16; i++ {
+				step()
+			}
+			const N = 200
+			var a, b runtime.MemStats
+			runtime.ReadMemStats(&a)
+			for i := 0; i < N; i++ {
+				step()
+			}
+			runtime.ReadMemStats(&b)
+			got := float64(b.TotalAlloc-a.TotalAlloc) / N
+			t.Logf("%s/%d: %.0f bytes/op", c.name, size, got)
+			// Codec and framing slack only - the payload buffer itself is reused,
+			// so anything near size means the caller buffer stopped being honored
+			maxBytesPerOp := float64(size)/32 + 8<<10
+			if got > maxBytesPerOp {
+				t.Errorf("%s/%d: %.0f bytes/op exceeds %.0f - the reused-buffer read path allocates per message",
+					c.name, size, got, maxBytesPerOp)
+			}
+		}
+	}
+}
+
 // BenchmarkConnDeflateEcho drives ReadMessage plus WriteMessage with permessage-deflate on
 func BenchmarkConnDeflateEcho(b *testing.B) {
 	for _, size := range []int{64 << 10, 1 << 20} {
