@@ -103,7 +103,7 @@ type Conn struct {
 	enableWriteCompression bool // run-time toggle gating outgoing compression
 	compressionLevel       int  // flate level applied to outgoing messages
 
-	flateFactory pmd.FlateFactory // factory for pooled flate readers/writers
+	flatePool *pmd.Pool // codec pool resolved once from the configured flate factory
 
 	writeCompBuf   []byte // compression output buffer for whole-message writes
 	writerCompBuf  []byte // compression output buffer for the streaming writer
@@ -182,7 +182,7 @@ func newConn(nc net.Conn, br *bufio.Reader, isServer bool, opts connOpts) *Conn 
 		isServer:        isServer,
 		subprotocol:     opts.subprotocol,
 		writeBufferSize: wbs,
-		flateFactory:    opts.flateFactory,
+		flatePool:       pmd.PoolFor(opts.flateFactory),
 	}
 	if br != nil {
 		c.connRead = &connRead{br: br}

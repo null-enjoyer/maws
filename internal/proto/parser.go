@@ -38,6 +38,10 @@ const (
 type Parser struct {
 	cfg Config
 
+	// codec pool resolved once from cfg.FlateFactory, which is fixed for the
+	// parser's life
+	flatePool *pmd.Pool
+
 	// fatalErr latches the first protocol or close violation so a later Parse
 	// cannot resync, matching the stuck-fatal pull reader
 	fatalErr error
@@ -80,7 +84,9 @@ type Parser struct {
 }
 
 // NewParser returns a push-mode Parser configured by cfg
-func NewParser(cfg Config) *Parser { return &Parser{cfg: cfg} }
+func NewParser(cfg Config) *Parser {
+	return &Parser{cfg: cfg, flatePool: pmd.PoolFor(cfg.FlateFactory)}
+}
 
 // InMessage reports whether the parser is partway through a (possibly
 // fragmented) data message
@@ -580,7 +586,7 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 		p.inflatedRef = pool.GetMid(p.inflatedHint)
 		dst = (*p.inflatedRef)[:0]
 	}
-	out, derr := pmd.PoolFor(p.cfg.FlateFactory).Decompress(dst, p.compBuf, capLimit)
+	out, derr := p.flatePool.Decompress(dst, p.compBuf, capLimit)
 	if p.compRef != nil {
 		pool.PutMid(p.compRef)
 		p.compRef = nil

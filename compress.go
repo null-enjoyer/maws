@@ -110,7 +110,7 @@ func (c *Conn) compress(src []byte) ([]byte, error) {
 			dst = (*c.writeCompRef)[:0]
 		}
 	}
-	out, err := pmd.PoolFor(c.flateFactory).Compress(dst, src, c.compressionLevel)
+	out, err := c.flatePool.Compress(dst, src, c.compressionLevel)
 	if err != nil {
 		if c.writeCompRef != nil {
 			pool.PutMid(c.writeCompRef)
@@ -137,7 +137,7 @@ func (c *Conn) decompress(comp []byte) ([]byte, error) {
 		c.readInflatedRef = pool.GetMid(hint)
 		dst = (*c.readInflatedRef)[:0]
 	}
-	out, err := pmd.PoolFor(c.flateFactory).Decompress(dst, comp, capLimit)
+	out, err := c.flatePool.Decompress(dst, comp, capLimit)
 	if err != nil {
 		c.releaseInflated()
 		return nil, err
