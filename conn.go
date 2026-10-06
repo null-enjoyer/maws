@@ -23,6 +23,9 @@ const defaultWriteBufferSize = 4096
 // defaultMaxMessageSize is the default per-message read limit (32 MiB)
 const defaultMaxMessageSize = 32 << 20
 
+// defaultMaxCompressedMessageSize bounds buffered compressed input (64 MiB)
+const defaultMaxCompressedMessageSize = 64 << 20
+
 var errCloseSent = errors.New("ws: close frame already sent")
 
 // ErrControlTooLong is returned when a control frame payload exceeds the RFC 6455
@@ -60,11 +63,12 @@ func shrinkPeakComp(b []byte) []byte {
 
 // connOpts carries the parameters used to construct a Conn after a handshake
 type connOpts struct {
-	subprotocol     string           // negotiated subprotocol, or "" if none
-	writeBufferSize int              // outgoing frame buffer size, <=0 means default
-	maxMessageSize  int64            // per-message read limit in bytes
-	compression     bool             // whether permessage-deflate was negotiated
-	flateFactory    pmd.FlateFactory // factory for flate readers/writers (pooled)
+	subprotocol              string           // negotiated subprotocol, or "" if none
+	writeBufferSize          int              // outgoing frame buffer size, <=0 means default
+	maxMessageSize           int64            // decoded message limit in bytes
+	maxCompressedMessageSize int64            // compressed payload budget in bytes
+	compression              bool             // whether permessage-deflate was negotiated
+	flateFactory             pmd.FlateFactory // factory for flate readers/writers (pooled)
 }
 
 // Conn is a single full-duplex WebSocket connection over an established net.Conn
@@ -143,18 +147,19 @@ type connRead struct {
 	readInflatedRef  *[]byte // pooled buffer borrowed for readInflated, returned at end of message
 	readInflatedHint int     // previous message's inflated size, presizes the inflate destination
 
-	readErr       error           // sticky read error, once set all further reads fail
-	readFinal     bool            // current frame has the FIN bit set
-	readRemaining int64           // unread payload bytes left in the current frame
-	readMasked    bool            // current frame is masked (always true for frames from a client)
-	readMaskKey   [4]byte         // mask key for the current frame
-	readMaskPos   int             // rotating index into readMaskKey for unmasking
-	readMsgType   MessageType     // type (text/binary) of the message being read
-	readerGen     uint64          // generation stamp invalidating stale streaming Readers
-	readLimit     atomic.Int64    // per-message read size limit, stored atomically since SetReadLimit may run on another goroutine
-	readMsgCount  int64           // bytes accumulated for the current message, checked against readLimit
-	readPeakHint  int             // largest data-message payload delivered on this conn, presizes ReadMessage (bounded by readLimit)
-	readUTF8      utf8x.Validator // incremental UTF-8 validator for text messages
+	readErr             error           // sticky read error, once set all further reads fail
+	readFinal           bool            // current frame has the FIN bit set
+	readRemaining       int64           // unread payload bytes left in the current frame
+	readMasked          bool            // current frame is masked (always true for frames from a client)
+	readMaskKey         [4]byte         // mask key for the current frame
+	readMaskPos         int             // rotating index into readMaskKey for unmasking
+	readMsgType         MessageType     // type (text/binary) of the message being read
+	readerGen           uint64          // generation stamp invalidating stale streaming Readers
+	readLimit           atomic.Int64    // decoded message limit, mutable from another goroutine
+	compressedReadLimit atomic.Int64    // compressed payload budget, independent of readLimit
+	readMsgCount        int64           // declared payload bytes for the current message
+	readPeakHint        int             // largest data-message payload delivered on this conn, presizes ReadMessage (bounded by readLimit)
+	readUTF8            utf8x.Validator // incremental UTF-8 validator for text messages
 
 	readHeaderBuf  [frame.MaxHeaderSize]byte     // scratch for reading a frame header
 	readControlBuf [frame.MaxControlPayload]byte // scratch for reading a control frame payload
@@ -187,6 +192,11 @@ func newConn(nc net.Conn, br *bufio.Reader, isServer bool, opts connOpts) *Conn 
 	if br != nil {
 		c.connRead = &connRead{br: br}
 		c.readLimit.Store(opts.maxMessageSize)
+		compressedLimit := opts.maxCompressedMessageSize
+		if compressedLimit <= 0 {
+			compressedLimit = defaultMaxCompressedMessageSize
+		}
+		c.compressedReadLimit.Store(compressedLimit)
 	}
 	if !isServer {
 		var seed [32]byte
@@ -217,20 +227,35 @@ func (c *Conn) NetConn() net.Conn {
 	return c.conn
 }
 
-// SetReadDeadline sets the read deadline on the underlying connection
+// SetReadDeadline sets the read deadline on a blocking connection. Engine
+// connections reject deadlines
 func (c *Conn) SetReadDeadline(t time.Time) error { return c.conn.SetReadDeadline(t) }
 
-// SetWriteDeadline sets the write deadline on the underlying connection
+// SetWriteDeadline sets the write deadline on a blocking connection. Engine
+// connections reject deadlines
 func (c *Conn) SetWriteDeadline(t time.Time) error { return c.conn.SetWriteDeadline(t) }
 
 // SetReadLimit sets the maximum accepted size, in bytes, of a single inbound
-// message. A non-positive limit disables the check. It is a no-op on
-// Engine-driven connections, whose read limit lives on the Engine's parser
+// message after decompression. A non-positive limit disables this check without
+// changing the compressed-input budget. It is a no-op on Engine connections,
+// whose read limit lives on the Engine's parser.
 func (c *Conn) SetReadLimit(limit int64) {
 	if c.connRead == nil {
 		return
 	}
 	c.readLimit.Store(limit)
+}
+
+// SetCompressedReadLimit sets the maximum compressed payload bytes buffered for
+// one inbound message, excluding frame headers and control frames. A non-positive
+// limit disables this budget. It does not change the decompressed-size limit.
+// Limits are checked at frame headers and while collecting compressed data.
+// It is a no-op on Engine connections, whose limits are fixed at upgrade.
+func (c *Conn) SetCompressedReadLimit(limit int64) {
+	if c.connRead == nil {
+		return
+	}
+	c.compressedReadLimit.Store(limit)
 }
 
 // Close sends a close frame with the given status code and reason and returns
@@ -250,8 +275,9 @@ func (c *Conn) Close(code StatusCode, reason string) error {
 	return err
 }
 
-// CloseNow closes the underlying transport immediately without sending a close
-// frame, aborting any in-flight reads or writes
+// CloseNow closes a blocking connection immediately without sending a close
+// frame. On an Engine connection it schedules teardown on the owning event loop
+// and returns before HandleClose runs
 func (c *Conn) CloseNow() error { return c.conn.Close() }
 
 func (c *Conn) lock() { c.mu.Lock() }

@@ -34,9 +34,14 @@ type Dialer struct {
 	// permessage-deflate is negotiated. Nil selects the default factory
 	FlateFactory FlateFactory
 
-	// MaxMessageSize is the maximum size, in bytes, of an inbound message
-	// Values <= 0 select defaultMaxMessageSize
+	// MaxMessageSize is the maximum decoded inbound message size in bytes.
+	// Values <= 0 select the default 32 MiB limit
 	MaxMessageSize int64
+
+	// MaxCompressedMessageSize bounds compressed inbound payload bytes before
+	// inflation, excluding frame headers and control frames. Values <= 0 select
+	// the default 64 MiB budget, independently of MaxMessageSize
+	MaxCompressedMessageSize int64
 
 	// ReadBufferSize is the size of the connection's read buffer in bytes
 	// Values <= 0 select the default
@@ -205,9 +210,18 @@ func (d *Dialer) handshakeOver(ctx context.Context, transport net.Conn, requestU
 		return fmt.Errorf(msg, err)
 	}
 
+	// Apply the handshake deadline before the cancellation watcher can replace it
+	// with an expired deadline
+	watched := ctx.Done() != nil
+	if hasDeadline {
+		if err := transport.SetDeadline(deadline); err != nil && !watched {
+			failCleanup()
+			return nil, nil, fmt.Errorf("ws: set handshake deadline: %w", err)
+		}
+	}
+
 	// Interrupt the blocking handshake I/O when the context is done, closing a
 	// transport that rejects a past deadline
-	watched := ctx.Done() != nil
 	stop := make(chan struct{})
 	watcherDone := make(chan struct{})
 	if watched {
@@ -227,14 +241,6 @@ func (d *Dialer) handshakeOver(ctx context.Context, transport net.Conn, requestU
 	stopWatcher := func() {
 		close(stop)
 		<-watcherDone
-	}
-
-	if hasDeadline {
-		if err := transport.SetDeadline(deadline); err != nil && !watched {
-			stopWatcher()
-			failCleanup()
-			return nil, nil, fmt.Errorf("ws: set handshake deadline: %w", err)
-		}
 	}
 
 	key, err := httphead.GenerateKey()
@@ -463,11 +469,12 @@ func (d *Dialer) finishHandshake(transport net.Conn, br *bufio.Reader, resp *htt
 	}
 
 	return newConn(transport, br, false, connOpts{
-		subprotocol:     subprotocol,
-		writeBufferSize: d.WriteBufferSize,
-		maxMessageSize:  d.maxMessageSize(),
-		compression:     compression,
-		flateFactory:    d.FlateFactory,
+		subprotocol:              subprotocol,
+		writeBufferSize:          d.WriteBufferSize,
+		maxMessageSize:           d.maxMessageSize(),
+		maxCompressedMessageSize: d.maxCompressedMessageSize(),
+		compression:              compression,
+		flateFactory:             d.FlateFactory,
 	}), nil
 }
 
@@ -477,6 +484,13 @@ func (d *Dialer) maxMessageSize() int64 {
 		return d.MaxMessageSize
 	}
 	return defaultMaxMessageSize
+}
+
+func (d *Dialer) maxCompressedMessageSize() int64 {
+	if d.MaxCompressedMessageSize > 0 {
+		return d.MaxCompressedMessageSize
+	}
+	return defaultMaxCompressedMessageSize
 }
 
 func containsString(list []string, s string) bool {

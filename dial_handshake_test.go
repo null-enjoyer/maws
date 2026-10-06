@@ -1,6 +1,7 @@
 package maws
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"net"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/null-enjoyer/maws/internal/httphead"
 )
 
 func TestBuildRequestRejectsInjection(t *testing.T) {
@@ -133,5 +136,203 @@ func TestDialConnClearsDeadlineOnFailure(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("write did not complete")
+	}
+}
+
+type handshakeDeadlineConn struct {
+	net.Conn
+
+	pastStarted chan struct{}
+	releasePast chan struct{}
+	reset       chan struct{}
+}
+
+func (c *handshakeDeadlineConn) SetDeadline(t time.Time) error {
+	if t.IsZero() {
+		if c.reset != nil {
+			close(c.reset)
+		}
+		return c.Conn.SetDeadline(t)
+	}
+	err := c.Conn.SetDeadline(t)
+	if c.pastStarted != nil {
+		close(c.pastStarted)
+	}
+	if c.releasePast != nil {
+		<-c.releasePast
+	}
+	return err
+}
+
+func TestDialConnJoinsCancellationWatcherBeforeReset(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	wrapped := &handshakeDeadlineConn{
+		Conn:        client,
+		pastStarted: make(chan struct{}),
+		releasePast: make(chan struct{}),
+		reset:       make(chan struct{}),
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := (&Dialer{}).DialConn(ctx, wrapped, "ws://example.com/")
+		done <- err
+	}()
+	<-wrapped.pastStarted
+	select {
+	case <-wrapped.reset:
+		t.Fatal("deadline reset before cancellation watcher returned")
+	default:
+	}
+	close(wrapped.releasePast)
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("DialConn error = %v, want context.Canceled", err)
+	}
+	select {
+	case <-wrapped.reset:
+	default:
+		t.Fatal("caller-owned transport deadline was not reset")
+	}
+}
+
+func TestDialCancellationOwnership(t *testing.T) {
+	t.Run("caller-owned", func(t *testing.T) {
+		client, server := net.Pipe()
+		defer client.Close()
+		defer server.Close()
+		ctx, cancel := context.WithCancel(context.Background())
+		started := make(chan struct{})
+		reused := make(chan error, 1)
+		go func() {
+			br := bufio.NewReader(server)
+			_, _ = http.ReadRequest(br)
+			close(started)
+			buf := make([]byte, 1)
+			_, err := br.Read(buf)
+			reused <- err
+		}()
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := (&Dialer{}).DialConn(ctx, client, "ws://example.com/")
+			done <- err
+		}()
+		<-started
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("DialConn error = %v, want context.Canceled", err)
+		}
+		if _, err := client.Write([]byte("x")); err != nil {
+			t.Fatalf("caller-owned transport was closed: %v", err)
+		}
+		if err := <-reused; err != nil {
+			t.Fatalf("server read after cancellation: %v", err)
+		}
+	})
+
+	t.Run("dialer-owned", func(t *testing.T) {
+		client, server := net.Pipe()
+		defer server.Close()
+		ctx, cancel := context.WithCancel(context.Background())
+		started := make(chan struct{})
+		closed := make(chan error, 1)
+		go func() {
+			br := bufio.NewReader(server)
+			_, _ = http.ReadRequest(br)
+			close(started)
+			buf := make([]byte, 1)
+			_, err := br.Read(buf)
+			closed <- err
+		}()
+		d := &Dialer{NetDial: func(context.Context, string, string) (net.Conn, error) {
+			return client, nil
+		}}
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := d.Dial(ctx, "ws://example.com/")
+			done <- err
+		}()
+		<-started
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("Dial error = %v, want context.Canceled", err)
+		}
+		if err := <-closed; err == nil {
+			t.Fatal("dialer-owned transport remained open")
+		}
+	})
+}
+
+type rejectDeadlineConn struct {
+	net.Conn
+	closed chan struct{}
+}
+
+func (c *rejectDeadlineConn) SetDeadline(time.Time) error {
+	return errors.New("deadlines unsupported")
+}
+
+func (c *rejectDeadlineConn) Close() error {
+	select {
+	case <-c.closed:
+	default:
+		close(c.closed)
+	}
+	return c.Conn.Close()
+}
+
+func TestDialConnCancellationClosesTransportWhenDeadlineRejected(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	wrapped := &rejectDeadlineConn{Conn: client, closed: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	go func() {
+		_, _ = http.ReadRequest(bufio.NewReader(server))
+		close(started)
+	}()
+	result := make(chan error, 1)
+	go func() {
+		_, _, err := (&Dialer{}).DialConn(ctx, wrapped, "ws://example.com/")
+		result <- err
+	}()
+	<-started
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("DialConn error = %v, want context.Canceled", err)
+	}
+	select {
+	case <-wrapped.closed:
+	default:
+		t.Fatal("transport rejecting cancellation deadline remained open")
+	}
+}
+
+func TestDialConnSuccessKeepsPrefetchedFrameAfterContextCancel(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+
+	go func() {
+		br := bufio.NewReader(server)
+		_, key := readClientGET(br)
+		response := "HTTP/1.1 101 Switching Protocols\r\n" +
+			"Upgrade: websocket\r\n" +
+			"Connection: Upgrade\r\n" +
+			"Sec-WebSocket-Accept: " + httphead.ComputeAcceptKey(key) + "\r\n\r\n"
+		_, _ = server.Write(append([]byte(response), 0x81, 0x01, 'x'))
+	}()
+	c, _, err := (&Dialer{}).DialConn(ctx, client, "ws://example.com/")
+	if err != nil {
+		t.Fatalf("DialConn: %v", err)
+	}
+	defer c.CloseNow()
+	cancel()
+	typ, payload, err := c.ReadMessage()
+	if err != nil || typ != Text || string(payload) != "x" {
+		t.Fatalf("prefetched message = (%d, %q, %v), want (Text, x, nil)", typ, payload, err)
 	}
 }

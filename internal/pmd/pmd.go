@@ -17,9 +17,11 @@ var ErrTooLarge = errors.New("pmd: decompressed message exceeds maximum size")
 // buffer, which would otherwise spin forever and defeat the maxSize ceiling
 var errNoProgress = errors.New("pmd: decompressor made no progress")
 
-// deflateTail is the empty-block terminator (BFINAL=0, BTYPE=00, len/nlen) that
-// RFC 7692 strips from each message on the wire, and the receiver re-appends
+// deflateTail is the empty stored block's LEN/NLEN removed by RFC 7692
 var deflateTail = [4]byte{0x00, 0x00, 0xff, 0xff}
+
+// inflateTail restores the sync flush and ends the stream with an empty block
+var inflateTail = [9]byte{0x00, 0x00, 0xff, 0xff, 0x01, 0x00, 0x00, 0xff, 0xff}
 
 const (
 	minLevel = flate.HuffmanOnly
@@ -79,8 +81,7 @@ func (w *Writer) Compress(dst, src []byte) []byte {
 	return out
 }
 
-// tailReader feeds a compressed payload followed by the 4-byte deflate
-// terminator without copying src
+// tailReader feeds a compressed payload and inflateTail without copying src
 type tailReader struct {
 	src  []byte
 	pos  int
@@ -103,8 +104,8 @@ func (t *tailReader) Read(p []byte) (int, error) {
 		t.pos += c
 		n += c
 	}
-	for t.tpos < len(deflateTail) && n < len(p) {
-		p[n] = deflateTail[t.tpos]
+	for t.tpos < len(inflateTail) && n < len(p) {
+		p[n] = inflateTail[t.tpos]
 		t.tpos++
 		n++
 	}
@@ -120,8 +121,8 @@ func (t *tailReader) ReadByte() (byte, error) {
 		t.pos++
 		return b, nil
 	}
-	if t.tpos < len(deflateTail) {
-		b := deflateTail[t.tpos]
+	if t.tpos < len(inflateTail) {
+		b := inflateTail[t.tpos]
 		t.tpos++
 		return b, nil
 	}
@@ -130,13 +131,18 @@ func (t *tailReader) ReadByte() (byte, error) {
 
 // Reader inflates one message per Decompress call with no context takeover
 type Reader struct {
+	inflater
+}
+
+type inflater struct {
 	fr      FlateReader
 	tr      tailReader
 	scratch [1]byte
+	carry   []byte
 }
 
 func newReader(f FlateFactory) *Reader {
-	return &Reader{fr: f.NewFlateReader()}
+	return &Reader{inflater: inflater{fr: f.NewFlateReader()}}
 }
 
 // NewReader returns a Reader backed by the stdlib flate engine
@@ -147,14 +153,52 @@ func NewReader() *Reader {
 // Decompress appends the inflated form of src to dst and returns the result,
 // failing if the output would exceed maxSize
 func (r *Reader) Decompress(dst, src []byte, maxSize int) ([]byte, error) {
+	return r.inflate(dst, src, nil, maxSize)
+}
+
+func (r *inflater) inflate(dst, src, dict []byte, maxSize int) ([]byte, error) {
 	start := len(dst)
-	// Stitch the deflate terminator on via tailReader, which treats src as
-	// read-only and never writes into caller memory
-	r.tr.reset(src)
-	if err := r.fr.Reset(&r.tr, nil); err != nil {
-		return dst[:start], err
+	scanner := deflateBoundary{src: src, limit: maxSize}
+	streamStart := 0
+	streamDict := dict
+	for {
+		end, done, err := scanner.stream()
+		if err != nil {
+			return dst[:start], err
+		}
+		r.tr.reset(src[streamStart:end])
+		if err = r.fr.Reset(&r.tr, streamDict); err != nil {
+			return dst[:start], err
+		}
+		dst, err = inflateLoop(r.fr, &r.scratch, dst, start, maxSize)
+		if err != nil {
+			return dst, err
+		}
+		if done {
+			return dst, nil
+		}
+		streamStart = end
+		streamDict = r.continueDict(dict, dst[start:])
 	}
-	return inflateLoop(r.fr, &r.scratch, dst, start, maxSize)
+}
+
+// continueDict carries history across BFINAL blocks within one message
+func (r *inflater) continueDict(dict, output []byte) []byte {
+	if len(output) >= maxFlateWindow {
+		return output[len(output)-maxFlateWindow:]
+	}
+	if len(dict) == 0 {
+		return output
+	}
+	if keep := maxFlateWindow - len(output); len(dict) > keep {
+		dict = dict[len(dict)-keep:]
+	}
+	if cap(r.carry) < len(dict)+len(output) {
+		r.carry = make([]byte, 0, maxFlateWindow)
+	}
+	r.carry = append(r.carry[:0], dict...)
+	r.carry = append(r.carry, output...)
+	return r.carry
 }
 
 // inflateLoop reads from fr into dst, growing it as needed, until EOF or the
@@ -170,7 +214,7 @@ func inflateLoop(fr io.Reader, scratch *[1]byte, dst []byte, start, maxSize int)
 		// dst full: probe one byte into scratch before committing to a growth
 		if len(dst) == cap(dst) {
 			pn, perr := fr.Read(scratch[:])
-			if pn == 0 && (perr == io.EOF || perr == io.ErrUnexpectedEOF) {
+			if pn == 0 && perr == io.EOF {
 				return dst, nil
 			}
 			if pn == 0 && perr == nil {
@@ -189,7 +233,7 @@ func inflateLoop(fr io.Reader, scratch *[1]byte, dst []byte, start, maxSize int)
 			}
 			switch perr {
 			case nil:
-			case io.EOF, io.ErrUnexpectedEOF:
+			case io.EOF:
 				return dst, nil
 			default:
 				return dst[:start], perr
@@ -206,7 +250,7 @@ func inflateLoop(fr io.Reader, scratch *[1]byte, dst []byte, start, maxSize int)
 			if n == 0 {
 				return dst[:start], errNoProgress
 			}
-		case io.EOF, io.ErrUnexpectedEOF:
+		case io.EOF:
 			return dst, nil
 		default:
 			return dst[:start], err

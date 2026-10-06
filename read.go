@@ -127,20 +127,14 @@ func (c *Conn) advanceFrame() error {
 			c.readMsgType = Binary
 		}
 	}
-	// The read limit bounds the decompressed size. An uncompressed message already is
-	// that size, so reject at exactly the limit. A compressed message's readMsgCount
-	// is the wire size, which for incompressible stored blocks sits just above the
-	// decompressed size, so bound it by deflateWireBound. The decompressed size stays
-	// capped by decompressCap/pmd.Decompress
-	if limit := c.readLimit.Load(); limit > 0 {
-		bound := limit
-		if c.readCompressed {
-			bound = deflateWireBound(limit)
-		}
-		if c.readMsgCount > bound {
-			_ = c.writeControl(frame.OpClose, formatClose(StatusMessageTooBig, ""))
-			return c.fatalReadError(errReadLimit)
-		}
+	// Compressed payloads have an independent wire budget
+	limit := c.readLimit.Load()
+	if c.readCompressed {
+		limit = c.compressedReadLimit.Load()
+	}
+	if limit > 0 && c.readMsgCount > limit {
+		_ = c.writeControl(frame.OpClose, formatClose(StatusMessageTooBig, ""))
+		return c.fatalReadError(errReadLimit)
 	}
 	c.readFinal = h.FIN
 	c.readRemaining = h.Length
@@ -206,12 +200,8 @@ func (c *Conn) beginMessage() (MessageType, error) {
 	// An abandoned uncompressed text message is still UTF-8 validated as it drains,
 	// matching messageReader.Read
 	validate := c.readMsgType == Text && !c.readCompressed
-	// An abandoned compressed text message not yet touched by a read still has its
-	// payload on the wire, and the raw-discard drain cannot see the decompressed
-	// bytes, so inflate and UTF-8 validate it here as a read would. readInflateDone
-	// means a read already validated the whole message, so that case falls through
-	// to the plain drain
-	inflateValidate := c.readMsgType == Text && c.readCompressed && !c.readInflateDone
+	// Untouched compressed messages still need bounded inflation and validation
+	inflateValidate := c.readMsgType != 0 && c.readCompressed && !c.readInflateDone
 	c.readInflateDone = false
 	// Recycle rather than drop: clearing the buffers here would restart the inflate
 	// growth ladder on every message. shrinkPeak still refuses to pin an oversized one
@@ -219,8 +209,7 @@ func (c *Conn) beginMessage() (MessageType, error) {
 	c.readInflated = shrinkPeak(c.readInflated)
 	c.readInflatedPos = 0
 	if inflateValidate {
-		// inflateMessage collects, decompresses, and fails on invalid UTF-8 as the read
-		// path does. On success the inflated bytes are discarded through the same recycle
+		// inflateMessage also validates UTF-8 when the message is text
 		out, err := c.inflateMessage()
 		if err != nil {
 			return 0, err
@@ -253,9 +242,6 @@ func (c *Conn) beginMessage() (MessageType, error) {
 			return 0, err
 		}
 	}
-	// Clear only after the drain: the abandoned frames stay bounded off their own
-	// readCompressed, so a near-limit compressed message drains under deflateWireBound
-	// rather than the uncompressed limit. The next leading data frame re-latches it
 	c.readCompressed = false
 	for c.readMsgType == 0 {
 		if err := c.advanceFrame(); err != nil {
@@ -562,8 +548,10 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 // across calls should keep the returned slice. For a realloc-free steady state
 // size the capacity at least one byte past the expected message, leaving room
 // for the read that observes end of message. The returned bytes are
-// caller-owned and never alias connection-internal state. On error the
-// returned bytes are undefined and must not be reused. It inherits
+// caller-owned and never alias connection-internal state. A later call using the
+// same backing array may overwrite them. On error the returned slice is
+// undefined; the supplied buffer remains caller-owned, though its contents may
+// have changed. It inherits
 // ReadMessage's terminal-error semantics and, like every read method, fails on
 // an Engine connection, whose messages are delivered to Handler.Handle
 func (c *Conn) ReadMessageInto(buf []byte) (MessageType, []byte, error) {
@@ -659,18 +647,3 @@ func growReadBuf(buf []byte, knownRemaining int64) []byte {
 // maxReadBufCap is the largest capacity growReadBuf can request (platform int
 // max), bounding the int64 size arithmetic before conversion back to int
 const maxReadBufCap = int64(^uint(0) >> 1)
-
-// deflateWireBound returns an upper bound on the compressed wire size of a
-// permessage-deflate message whose decompressed size is at most limit. deflate
-// falls back to stored blocks on incompressible input, adding at most 5 bytes of
-// framing per 65535-byte block (~limit/13107), and limit/8192 + 64 covers that
-// conservatively, so an at-limit incompressible message passes the DoS guard while
-// a genuinely oversized compressed input is still rejected. Decompressed size is
-// separately capped by decompressCap
-func deflateWireBound(limit int64) int64 {
-	over := limit/8192 + 64
-	if over > math.MaxInt64-limit {
-		return math.MaxInt64
-	}
-	return limit + over
-}

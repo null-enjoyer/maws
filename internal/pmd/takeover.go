@@ -69,14 +69,12 @@ func (w *TakeoverWriter) Compress(dst, src []byte) []byte {
 // TakeoverReader inflates successive messages, carrying previous output forward
 // as the flate dictionary so back-references into earlier messages resolve
 type TakeoverReader struct {
-	fr      FlateReader
-	tr      tailReader
-	dict    []byte
-	scratch [1]byte
+	inflater
+	dict []byte
 }
 
 func newTakeoverReader(f FlateFactory) *TakeoverReader {
-	return &TakeoverReader{fr: f.NewFlateReader()}
+	return &TakeoverReader{inflater: inflater{fr: f.NewFlateReader()}}
 }
 
 // NewTakeoverReader returns a context-takeover reader backed by the stdlib
@@ -102,12 +100,7 @@ func (r *TakeoverReader) Reset() {
 // forward as the flate dictionary, and fails if the output would exceed maxSize
 func (r *TakeoverReader) Decompress(dst, src []byte, maxSize int) ([]byte, error) {
 	start := len(dst)
-	r.tr.reset(src)
-	if err := r.fr.Reset(&r.tr, r.dict); err != nil {
-		return dst[:start], err
-	}
-
-	out, err := inflateLoop(r.fr, &r.scratch, dst, start, maxSize)
+	out, err := r.inflate(dst, src, r.dict, maxSize)
 	if err != nil {
 		return out, err
 	}

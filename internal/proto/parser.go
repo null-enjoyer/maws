@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"math"
 	"math/bits"
-	"slices"
 
 	"github.com/null-enjoyer/maws/internal/frame"
 	"github.com/null-enjoyer/maws/internal/pmd"
@@ -283,18 +282,13 @@ func (p *Parser) beginFrame(hdr []byte) error {
 		// (see consumeData)
 		p.canAlias = h.FIN && !p.compressed
 	}
-	// Reject an over-limit message before presizing any buffer, matching the pull
-	// reader's refuse-without-allocating. The limit bounds the decompressed size. A
-	// compressed msgCount is the wire size bounded by deflateWireBound, so an
-	// at-limit incompressible message passes here
-	if p.cfg.ReadLimit > 0 {
-		bound := p.cfg.ReadLimit
-		if p.compressed {
-			bound = deflateWireBound(p.cfg.ReadLimit)
-		}
-		if p.msgCount > bound {
-			return &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
-		}
+	// Reject before allocating, using the independent wire budget for compression
+	limit := p.cfg.ReadLimit
+	if p.compressed {
+		limit = p.cfg.CompressedReadLimit
+	}
+	if limit > 0 && p.msgCount > limit {
+		return &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
 	}
 	if h.Opcode != frame.OpContinuation {
 		// compBuf size hint: exact frame length when unfragmented, else the
@@ -308,7 +302,7 @@ func (p *Parser) beginFrame(hdr []byte) error {
 			size = p.compHint
 		}
 		if p.compressed && size >= pool.MinMid && size <= pool.MaxMid &&
-			(p.cfg.ReadLimit <= 0 || int64(size) <= p.cfg.ReadLimit) {
+			(p.cfg.CompressedReadLimit <= 0 || int64(nextPow2(size)) <= p.cfg.CompressedReadLimit) {
 			p.compRef = pool.GetMid(size)
 			p.compBuf = (*p.compRef)[:0]
 		}
@@ -450,19 +444,24 @@ func nextPow2(n int) int {
 //   - target > pool.MaxMid: big pool, tracked in p.bigRef
 //
 // On a regrow the old pooled buffer is returned to its tier (releaseMsgRefs),
-// including across the mid->big boundary
+// including across the mid->big boundary. A pool class that exceeds a positive
+// read limit falls back to an exact unpooled allocation.
 func (p *Parser) growMsgBuf(start, need int) {
 	target := need
 	if p.peakHint > target {
 		target = p.peakHint
 	}
 	if p.fin {
-		if bound := start + int(p.remaining); bound < target {
+		if bound := satAddRemaining(start, p.remaining); bound < target {
 			target = bound
 		}
 	}
 	if target < need {
 		target = need
+	}
+	limit := satReadLimit(p.cfg.ReadLimit)
+	if limit > 0 && target > limit {
+		target = limit
 	}
 
 	if target <= peakBufThreshold {
@@ -473,6 +472,9 @@ func (p *Parser) growMsgBuf(start, need int) {
 		}
 		if newcap < need {
 			newcap = need
+		}
+		if limit > 0 && newcap > limit {
+			newcap = limit
 		}
 		grown := make([]byte, start, newcap)
 		copy(grown, p.msgBuf)
@@ -486,6 +488,10 @@ func (p *Parser) growMsgBuf(start, need int) {
 		if target < pool.MinMid {
 			target = pool.MinMid
 		}
+		if limit > 0 && (target > limit || nextPow2(target) > limit) {
+			p.growMsgBufExact(start, limit)
+			return
+		}
 		nb := pool.GetMid(target)
 		copy((*nb)[:start], p.msgBuf[:start])
 		p.releaseMsgRefs()
@@ -496,10 +502,14 @@ func (p *Parser) growMsgBuf(start, need int) {
 
 	// Big tier: 8x headroom for the first big message (before peakHint records its
 	// size), re-clamped to the exact final length when FIN is known
-	if g := cap(p.msgBuf) * 8; g > target {
-		target = g
+	if current := cap(p.msgBuf); current > target/8 {
+		if current > math.MaxInt/8 {
+			target = math.MaxInt
+		} else {
+			target = current * 8
+		}
 		if p.fin {
-			if bound := start + int(p.remaining); bound < target {
+			if bound := satAddRemaining(start, p.remaining); bound < target {
 				target = bound
 			}
 		}
@@ -507,11 +517,32 @@ func (p *Parser) growMsgBuf(start, need int) {
 			target = need
 		}
 	}
+	if limit > 0 && target > limit {
+		target = limit
+	}
+	if limit > 0 && target <= pool.MaxBig && nextPow2(target) > limit {
+		p.growMsgBufExact(start, limit)
+		return
+	}
 	nb := pool.GetBig(target)
 	copy((*nb)[:start], p.msgBuf[:start])
 	p.releaseMsgRefs()
 	p.bigRef = nb
 	p.msgBuf = (*nb)[:start]
+}
+
+func (p *Parser) growMsgBufExact(start, capacity int) {
+	grown := make([]byte, start, capacity)
+	copy(grown, p.msgBuf[:start])
+	p.releaseMsgRefs()
+	p.msgBuf = grown
+}
+
+func satAddRemaining(start int, remaining int64) int {
+	if remaining > int64(math.MaxInt-start) {
+		return math.MaxInt
+	}
+	return start + int(remaining)
 }
 
 // releaseMsgRefs returns whichever pooled buffer backs msgBuf (at most one of
@@ -545,24 +576,30 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 	if take > p.remaining {
 		take = p.remaining
 	}
-	// Bound buffered compressed input by the deflate wire bound, not the raw cap:
-	// incompressible data (deflate stored blocks) runs just above the decompressed
-	// cap. The decompressed size stays capped by capLimit at the Decompress call
-	capLimit := p.decompressCap()
-	if capLimit > 0 && int64(len(p.compBuf)) > deflateWireBound(int64(capLimit)) {
-		if p.compRef != nil {
-			pool.PutMid(p.compRef)
-			p.compRef = nil
-			p.compBuf = nil
-		}
-		return int(take), &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
-	}
 	start := len(p.compBuf)
+	if take > int64(math.MaxInt-start) {
+		return 0, &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
+	}
 	need := start + int(take)
+	limit := satReadLimit(p.cfg.CompressedReadLimit)
+	if limit > 0 && need > limit {
+		return 0, &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
+	}
 	if need > cap(p.compBuf) {
-		// append semantics: a pooled compBuf keeps backing the slice until its
-		// capacity is genuinely exceeded
-		p.compBuf = slices.Grow(p.compBuf, int(take))
+		capacity := nextPow2(need)
+		if capacity < need {
+			capacity = math.MaxInt
+		}
+		if capacity < 512 {
+			capacity = 512
+		}
+		if limit > 0 && capacity > limit {
+			capacity = limit
+		}
+		grown := make([]byte, start, capacity)
+		copy(grown, p.compBuf)
+		p.releaseCompRef()
+		p.compBuf = grown
 	}
 	p.compBuf = p.compBuf[:need]
 	if p.masked {
@@ -586,7 +623,7 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 		p.inflatedRef = pool.GetMid(p.inflatedHint)
 		dst = (*p.inflatedRef)[:0]
 	}
-	out, derr := p.flatePool.Decompress(dst, p.compBuf, capLimit)
+	out, derr := p.flatePool.Decompress(dst, p.compBuf, p.decompressCap())
 	if p.compRef != nil {
 		pool.PutMid(p.compRef)
 		p.compRef = nil
@@ -677,20 +714,6 @@ func satReadLimit(limit int64) int {
 		return math.MaxInt
 	}
 	return int(limit)
-}
-
-// deflateWireBound returns an upper bound on the compressed wire size of a
-// permessage-deflate message whose decompressed size is at most limit. deflate
-// falls back to stored blocks on incompressible input (at most 5 bytes of framing
-// per 65535-byte block), so limit/8192 + 64 covers that expansion and an at-limit
-// incompressible message passes the DoS guard. Mirrors the pull reader's
-// deflateWireBound so both runtimes reject identically
-func deflateWireBound(limit int64) int64 {
-	over := limit/8192 + 64
-	if over > math.MaxInt64-limit {
-		return math.MaxInt64
-	}
-	return limit + over
 }
 
 // endFrame clears per-frame state and resets the header accumulator

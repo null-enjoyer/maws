@@ -18,13 +18,12 @@ import (
 	"time"
 
 	"github.com/null-enjoyer/maws"
+	"github.com/null-enjoyer/maws/examples/internal/graceful"
 )
 
 // echo upgrades the request and echoes messages back; with compression negotiated the reader inflates and writer deflates transparently
-func echo(w http.ResponseWriter, r *http.Request) {
+func echo(conns *graceful.Conns, w http.ResponseWriter, r *http.Request) {
 	u := &maws.Upgrader{
-		OriginPatterns: []string{"*"},
-
 		Compression: true, // advertise permessage-deflate in the handshake response
 	}
 
@@ -32,6 +31,15 @@ func echo(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	done, ok := conns.Track(func(deadline time.Time) {
+		_ = c.SetWriteDeadline(deadline)
+		_ = c.Close(maws.StatusGoingAway, "server shutdown")
+	}, func() { _ = c.CloseNow() })
+	if !ok {
+		_ = c.CloseNow()
+		return
+	}
+	defer done()
 	defer func() { _ = c.CloseNow() }()
 
 	for {
@@ -59,19 +67,30 @@ func main() {
 	defer stop()
 
 	addr := ":9005"
-	srv := &http.Server{Addr: addr, Handler: http.HandlerFunc(echo)}
+	conns := graceful.NewConns()
+	srv := &http.Server{Addr: addr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		echo(conns, w, r)
+	})}
 
-	// Drain in-flight requests for up to 5s once the signal arrives
+	shutdownDone := make(chan struct{})
 	go func() {
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutCtx)
+		conns.StopAdmission()
+		if err := srv.Shutdown(shutCtx); err != nil {
+			_ = srv.Close()
+		}
+		conns.Shutdown(shutCtx)
+		close(shutdownDone)
 	}()
 
 	log.Printf("maws compression echo server listening on %s", addr)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("ListenAndServe: %v", err)
+	serveErr := srv.ListenAndServe()
+	stop()
+	<-shutdownDone
+	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		log.Fatalf("ListenAndServe: %v", serveErr)
 	}
 	log.Println("server stopped")
 }

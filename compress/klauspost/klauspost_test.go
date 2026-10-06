@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/null-enjoyer/maws"
+	"github.com/null-enjoyer/maws/internal/pmd"
 )
 
 var _ maws.FlateFactory = Factory{}
@@ -70,6 +71,62 @@ func TestFactoryWireCompatibleWithStdlib(t *testing.T) {
 	got := inflateAll(t, stdflate.NewReader(bytes.NewReader(stream)))
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("stdlib could not inflate klauspost output: got %d bytes, want %d", len(got), len(payload))
+	}
+}
+
+func TestPMDBoundaryValidation(t *testing.T) {
+	pool := pmd.PoolFor(Factory{})
+	for _, level := range []int{stdflate.NoCompression, stdflate.HuffmanOnly, stdflate.BestSpeed, stdflate.DefaultCompression, stdflate.BestCompression} {
+		for _, payload := range [][]byte{nil, []byte("Hello"), bytes.Repeat([]byte("dynamic Huffman dictionary "), 300), incompressible(64 * 1024)} {
+			body, err := pool.Compress(nil, payload, level)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := pool.Decompress(nil, body, len(payload)+1)
+			if err != nil || !bytes.Equal(got, payload) {
+				t.Fatalf("level=%d size=%d: got %d bytes, err=%v", level, len(payload), len(got), err)
+			}
+		}
+	}
+	for _, body := range [][]byte{
+		{0, 10, 0, 245, 255, 'A'},
+		{0, 5, 0, 250, 255, 'A'},
+		{1, 5, 0, 250, 255, 'A'},
+		{0xf2, 0x48, 0xcd, 0xc9},
+	} {
+		got, err := pool.Decompress(nil, body, 1024)
+		if err == nil || len(got) != 0 {
+			t.Fatalf("accepted truncated %x: got %x, err=%v", body, got, err)
+		}
+	}
+	final := []byte{0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00}
+	body := append(append(append([]byte(nil), final...), final...), 0)
+	got, err := pool.Decompress(nil, body, 10)
+	if err != nil || string(got) != "HelloHello" {
+		t.Fatalf("BFINAL blocks: got %q, err=%v", got, err)
+	}
+}
+
+func TestPMDTakeoverAfterMalformedMessage(t *testing.T) {
+	pool := pmd.PoolFor(Factory{})
+	w, err := pool.NewTakeoverWriter(stdflate.DefaultCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := pool.NewTakeoverReader()
+	payload := bytes.Repeat([]byte("retained dictionary "), 300)
+	first := w.Compress(nil, payload)
+	got, err := r.Decompress(nil, first, len(payload))
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("first: got %d bytes, err=%v", len(got), err)
+	}
+	if _, err := r.Decompress(nil, []byte{0, 5, 0, 250, 255, 'A'}, 1024); err == nil {
+		t.Fatal("accepted truncated message")
+	}
+	next := w.Compress(nil, payload)
+	got, err = r.Decompress(nil, next, len(payload))
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("after malformed message: got %d bytes, err=%v", len(got), err)
 	}
 }
 

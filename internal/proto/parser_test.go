@@ -784,9 +784,9 @@ func deflateHeader(rsv1 bool, length uint64) []byte {
 	return out
 }
 
-func TestDeflateCompBufRespectsReadLimit(t *testing.T) {
+func TestDeflateCompBufRespectsCompressedReadLimit(t *testing.T) {
 	const readLimit = 256 << 10
-	cfg := Config{IsServer: true, Deflate: true, ReadLimit: readLimit}
+	cfg := Config{IsServer: true, Deflate: true, ReadLimit: readLimit, CompressedReadLimit: readLimit}
 
 	const declared = 1 << 20
 	prime := pool.GetMid(declared)
@@ -828,7 +828,7 @@ func TestDeflateStalledMidBodyBoundedPin(t *testing.T) {
 		readLimit = 256 << 10
 		N         = 100
 	)
-	cfg := Config{IsServer: true, Deflate: true, ReadLimit: readLimit}
+	cfg := Config{IsServer: true, Deflate: true, ReadLimit: readLimit, CompressedReadLimit: readLimit}
 	bound := readLimit
 	if pool.MaxMid < bound {
 		bound = pool.MaxMid

@@ -38,11 +38,7 @@ func (r *chatRoom) HandleOpen(c *maws.Conn) {
 
 // Handle broadcasts an incoming message to every connected client
 func (r *chatRoom) Handle(c *maws.Conn, typ maws.MessageType, data []byte) error {
-	// data is owned by the engine and valid only during this call; copy it before goroutines outlive the callback
-	msg := make([]byte, len(data))
-	copy(msg, data)
-
-	// Snapshot peers under the lock, then write unlocked so a slow client can't block the room
+	// Snapshot peers under the lock, then admit each write to its bounded Engine queue
 	r.mu.Lock()
 	peers := make([]*maws.Conn, 0, len(r.conns))
 	for conn := range r.conns {
@@ -50,20 +46,18 @@ func (r *chatRoom) Handle(c *maws.Conn, typ maws.MessageType, data []byte) error
 	}
 	r.mu.Unlock()
 
-	// Each Conn serializes its own writes, so fanning out concurrently is safe
 	for _, peer := range peers {
-		go func(p *maws.Conn) {
-			_ = p.WriteMessage(typ, msg)
-		}(peer)
+		if err := peer.WriteMessage(typ, data); err != nil {
+			r.remove(peer)
+			_ = peer.CloseNow()
+		}
 	}
 	return nil
 }
 
 // HandleClose removes a disconnected client and logs why it left
 func (r *chatRoom) HandleClose(c *maws.Conn, err error) {
-	r.mu.Lock()
-	delete(r.conns, c)
-	r.mu.Unlock()
+	r.remove(c)
 
 	// A peer-initiated close carries a status code, anything else is a transport error
 	if code := maws.CloseStatus(err); code != maws.StatusNoClose {
@@ -71,6 +65,12 @@ func (r *chatRoom) HandleClose(c *maws.Conn, err error) {
 		return
 	}
 	log.Printf("[-] %s  %v  (total: %d)", c.NetConn().RemoteAddr(), err, r.count())
+}
+
+func (r *chatRoom) remove(c *maws.Conn) {
+	r.mu.Lock()
+	delete(r.conns, c)
+	r.mu.Unlock()
 }
 
 func (r *chatRoom) count() int {
@@ -84,8 +84,7 @@ func main() {
 
 	eng, err := maws.NewEngine(room, maws.EngineOptions{
 		Upgrader: maws.Upgrader{
-			OriginPatterns: []string{"*"},
-			Compression:    true,
+			Compression: true,
 		},
 	})
 	if err != nil {
@@ -98,17 +97,24 @@ func main() {
 	addr := ":9003"
 	srv := &http.Server{Addr: addr, Handler: eng.Handler()}
 
+	shutdownDone := make(chan struct{})
 	go func() {
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutCtx) // stop accepting new HTTP connections first
-		_ = eng.Close()           // then tear down the engine and its shards
+		if err := srv.Shutdown(shutCtx); err != nil {
+			_ = srv.Close()
+		}
+		_ = eng.Close() // then tear down the engine and its shards
+		close(shutdownDone)
 	}()
 
 	log.Printf("maws chat server listening on %s", addr)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("ListenAndServe: %v", err)
+	serveErr := srv.ListenAndServe()
+	stop()
+	<-shutdownDone
+	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		log.Fatalf("ListenAndServe: %v", serveErr)
 	}
 	log.Println("server stopped")
 }

@@ -10,18 +10,15 @@ import (
 	"github.com/null-enjoyer/maws/internal/frame"
 )
 
-// TestDrainAbandonedCompressedMessageAtLimit pins beginMessage to drain an abandoned multi-frame deflate message under deflateWireBound, so an at-limit incompressible message a plain read accepts is not spuriously rejected with errReadLimit/1009
+// TestDrainAbandonedCompressedMessageAtLimit pins beginMessage to drain an abandoned multi-frame deflate message under its independent wire budget, so an at-limit incompressible message a plain read accepts is not spuriously rejected with errReadLimit/1009
 func TestDrainAbandonedCompressedMessageAtLimit(t *testing.T) {
 	const limit = 100 << 10
 	src := incompressible(limit)
 
 	comp := deflateBody(t, src)
-	// The bug only surfaces when the compressed wire size exceeds the plain limit yet stays within the deflate wire bound
+	// The bug only surfaces when the compressed wire size exceeds the plain limit yet stays within the compressed-input budget
 	if int64(len(comp)) <= limit {
 		t.Fatalf("payload compressed to %d <= limit %d; test would not exercise the wire-size bound", len(comp), limit)
-	}
-	if int64(len(comp)) > deflateWireBound(limit) {
-		t.Fatalf("compressed size %d exceeds deflateWireBound %d; bound too tight", len(comp), deflateWireBound(limit))
 	}
 
 	half := len(comp) / 2
@@ -45,7 +42,7 @@ func TestDrainAbandonedCompressedMessageAtLimit(t *testing.T) {
 		t.Fatalf("first NextReader: got mt=%d, want Binary", mt)
 	}
 
-	// Abandoning the reader drains the message - it must not be rejected on wire size, the drain bounds its continuation by deflateWireBound
+	// Abandoning the reader drains the message - it must not be rejected on wire size, the drain applies the independent wire budget
 	mt2, r2, err := c.NextReader()
 	if errors.Is(err, errReadLimit) {
 		t.Fatalf("second NextReader: abandoned compressed message spuriously rejected with errReadLimit")

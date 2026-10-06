@@ -400,6 +400,8 @@ func TestDifferentialPullVsPush(t *testing.T) {
 
 		{"compressed-text", true, df{fin: true, rsv1: true, opcode: opText, masked: true, payload: compText}.bytes()},
 		{"compressed-binary", true, df{fin: true, rsv1: true, opcode: opBinary, masked: true, payload: compBin}.bytes()},
+		{"compressed-many-blocks", true, df{fin: true, rsv1: true, opcode: opBinary, masked: true, payload: flushPerByte(t, bytes.Repeat([]byte("a"), 512))}.bytes()},
+		{"compressed-too-large", true, df{fin: true, rsv1: true, opcode: opBinary, masked: true, payload: deflateBody(t, make([]byte, diffReadLimit+1))}.bytes()},
 		{"compressed-frag", true, cat(
 			df{fin: false, rsv1: true, opcode: opText, masked: true, payload: compFrag[:half]}.bytes(),
 			df{fin: true, opcode: opCont, masked: true, payload: compFrag[half:]}.bytes(),

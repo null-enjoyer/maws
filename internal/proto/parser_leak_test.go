@@ -28,7 +28,7 @@ func assertNoHeldRefs(t *testing.T, p *Parser) {
 // continuation frame that trips the read-limit reject. The reject must return the
 // mid buffer to its pool instead of leaking it
 func TestReadLimitRejectReleasesMsgRefs(t *testing.T) {
-	cfg := Config{IsServer: true, ReadLimit: 100 << 10}
+	cfg := Config{IsServer: true, ReadLimit: 256 << 10}
 	p := NewParser(cfg)
 
 	// Leading frame > peakBufThreshold forces reassembly into a pooled mid buffer
@@ -43,7 +43,7 @@ func TestReadLimitRejectReleasesMsgRefs(t *testing.T) {
 	// midRef is checked out here, so it is not counted as retained yet
 	before := pool.MidRetainedBytes()
 	// Continuation pushes the cumulative size past the read limit
-	cont := mc(true, opCont, bytes.Repeat([]byte{0x42}, 40<<10)).encode()
+	cont := mc(true, opCont, bytes.Repeat([]byte{0x42}, 190<<10)).encode()
 	_, err := p.Parse(cont, &recSink{})
 	if err == nil {
 		t.Fatalf("continuation frame: want read-limit reject, got nil")
@@ -59,7 +59,7 @@ func TestReadLimitRejectReleasesMsgRefs(t *testing.T) {
 // frame that trips the read-limit reject. The reject must return compRef instead
 // of leaking it
 func TestReadLimitRejectReleasesCompRef(t *testing.T) {
-	cfg := Config{IsServer: true, Deflate: true, ReadLimit: 150 << 10}
+	cfg := Config{IsServer: true, Deflate: true, ReadLimit: 150 << 10, CompressedReadLimit: 150 << 10}
 	p := NewParser(cfg)
 	// Seed the compressed-size hint so the leading fragmented frame borrows a
 	// pooled compBuf (real traffic seeds this from a prior compressed message)

@@ -173,16 +173,18 @@ func (c *Conn) endInflated() {
 // startCompBuf returns the accumulator for the inbound compressed message, presized
 // to the opening frame's length when unfragmented (then the exact compressed size)
 // else to the previous message's compressed size, borrowing a pooled buffer tracked
-// in readCompRef. Both sizes are bounded by the pool's largest class and the read
-// limit, so a peer cannot dictate an unbounded presize
+// in readCompRef. Pool classes stay within the compressed-input budget
 func (c *Conn) startCompBuf(capLimit int) []byte {
 	size := c.readCompHint
 	if c.readFinal && c.readRemaining <= int64(pool.MaxMid) {
 		size = int(c.readRemaining)
 	}
-	if size >= pool.MinMid && size <= pool.MaxMid && (capLimit <= 0 || size <= capLimit) {
+	if size >= pool.MinMid && size <= pool.MaxMid && (capLimit <= 0 || growCompCap(size) <= capLimit) {
 		c.readCompRef = pool.GetMid(size)
 		return (*c.readCompRef)[:0]
+	}
+	if capLimit > 0 && cap(c.readCompBuf) > capLimit {
+		c.readCompBuf = nil
 	}
 	return c.readCompBuf[:0]
 }
@@ -197,56 +199,57 @@ func (c *Conn) releaseComp() {
 	}
 }
 
-// collectCompressed reads the full compressed payload of the current message
-// across continuation frames and returns the unmasked compressed bytes (stored in
-// readCompBuf for reuse). If the accumulated size exceeds the decompressed-size
-// cap it sends Close and returns a fatal read error
+// collectCompressed reads the full compressed payload across continuation frames.
+// The independent wire budget bounds accumulation before inflation.
 func (c *Conn) collectCompressed() ([]byte, error) {
-	capLimit := c.decompressCap()
-	buf := c.startCompBuf(capLimit)
+	buf := c.startCompBuf(satReadLimit(c.compressedReadLimit.Load()))
 	for {
-		for c.readRemaining > 0 {
-			// Bound buffered compressed input: incompressible stored blocks run just
-			// above the decompressed cap, so allow the worst-case wire expansion while
-			// still refusing a genuinely oversized input. Decompressed size stays
-			// capped by decompress/pmd
-			if capLimit > 0 && int64(len(buf)) > deflateWireBound(int64(capLimit)) {
-				_ = c.writeControl(frame.OpClose, formatClose(StatusMessageTooBig, ""))
-				c.readCompBuf = buf
-				return nil, c.fatalReadError(errReadLimit)
-			}
-			chunk := c.readRemaining
-			if chunk > maxReadAheadAlloc {
-				chunk = maxReadAheadAlloc
-			}
-			off := len(buf)
-			end := off + int(chunk)
-			if end > cap(buf) {
-				grown := make([]byte, end, growCompCap(end))
-				copy(grown, buf)
-				buf = grown
-			} else {
-				buf = buf[:end]
-			}
-			n, err := c.br.Read(buf[off:end])
-			buf = buf[:off+n]
-			if n > 0 {
-				if c.readMasked {
-					c.readMaskPos = frame.Mask(c.readMaskKey, c.readMaskPos, buf[off:off+n])
-				}
-				c.readRemaining -= int64(n)
-			}
-			if err != nil {
-				c.readCompBuf = buf
-				return nil, c.fatalReadError(mapReadErr(err))
-			}
+		// Reload the mutable budget while collecting, including after the final read
+		limit := satReadLimit(c.compressedReadLimit.Load())
+		if c.readMsgCount > math.MaxInt || (limit > 0 && c.readMsgCount > int64(limit)) {
+			_ = c.writeControl(frame.OpClose, formatClose(StatusMessageTooBig, ""))
+			c.readCompBuf = nil
+			return nil, c.fatalReadError(errReadLimit)
 		}
-		if c.readFinal {
-			break
+		if c.readRemaining == 0 {
+			if c.readFinal {
+				break
+			}
+			if err := c.advanceFrame(); err != nil {
+				c.readCompBuf = buf
+				return nil, err
+			}
+			continue
 		}
-		if err := c.advanceFrame(); err != nil {
+		chunk := c.readRemaining
+		if chunk > maxReadAheadAlloc {
+			chunk = maxReadAheadAlloc
+		}
+		off := len(buf)
+		end := off + int(chunk)
+		if end > cap(buf) || (limit > 0 && cap(buf) > limit) {
+			capacity := growCompCap(end)
+			if limit > 0 && capacity > limit {
+				capacity = limit
+			}
+			grown := make([]byte, end, capacity)
+			copy(grown, buf)
+			c.releaseComp()
+			buf = grown
+		} else {
+			buf = buf[:end]
+		}
+		n, err := c.br.Read(buf[off:end])
+		buf = buf[:off+n]
+		if n > 0 {
+			if c.readMasked {
+				c.readMaskPos = frame.Mask(c.readMaskKey, c.readMaskPos, buf[off:off+n])
+			}
+			c.readRemaining -= int64(n)
+		}
+		if err != nil {
 			c.readCompBuf = buf
-			return nil, err
+			return nil, c.fatalReadError(mapReadErr(err))
 		}
 	}
 	c.readCompBuf = buf
@@ -259,6 +262,9 @@ func (c *Conn) collectCompressed() ([]byte, error) {
 func growCompCap(need int) int {
 	n := 512
 	for n < need {
+		if n > math.MaxInt/2 {
+			return math.MaxInt
+		}
 		n *= 2
 	}
 	return n

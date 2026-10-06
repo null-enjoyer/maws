@@ -47,8 +47,7 @@ func main() {
 	// NewEngine builds the shard pool (epoll instances plus event-loop goroutines)
 	eng, err := maws.NewEngine(echoHandler{}, maws.EngineOptions{
 		Upgrader: maws.Upgrader{
-			OriginPatterns: []string{"*"},
-			Compression:    true,
+			Compression: true,
 		},
 	})
 	if err != nil {
@@ -62,17 +61,24 @@ func main() {
 	// Engine.Handler returns an http.Handler that upgrades and hands the socket to the engine; the shard loop drives it from then on
 	srv := &http.Server{Addr: addr, Handler: eng.Handler()}
 
+	shutdownDone := make(chan struct{})
 	go func() {
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutCtx) // stop accepting new HTTP connections first
-		_ = eng.Close()           // then tear down the engine and its shards
+		if err := srv.Shutdown(shutCtx); err != nil {
+			_ = srv.Close()
+		}
+		_ = eng.Close() // then tear down the engine and its shards
+		close(shutdownDone)
 	}()
 
 	log.Printf("maws engine echo server listening on %s", addr)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("ListenAndServe: %v", err)
+	serveErr := srv.ListenAndServe()
+	stop()
+	<-shutdownDone
+	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		log.Fatalf("ListenAndServe: %v", serveErr)
 	}
 	log.Println("server stopped")
 }
