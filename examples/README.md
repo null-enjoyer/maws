@@ -2,12 +2,12 @@
 
 | Example | What it shows | Run | Port | Connect |
 |---------|--------------|-----|------|---------|
-| [echo](echo/) | Blocking `Upgrader` + `NextReader`/`NextWriter` streaming echo; graceful shutdown | `go run ./examples/echo` | 9001 | `websocat ws://localhost:9001` |
-| [engine](engine/) | Epoll `Engine` with `OpenHandler`/`CloseHandler`; graceful shutdown (Linux only) | `go run ./examples/engine` | 9002 | `websocat ws://localhost:9002` |
+| [echo](echo/) | Blocking `Upgrader` + streaming echo; bounded shutdown of hijacked connections | `go run ./examples/echo` | 9001 | `websocat ws://localhost:9001` |
+| [engine](engine/) | Epoll `Engine` with callbacks and awaited shutdown (Linux only) | `go run ./examples/engine` | 9002 | `websocat ws://localhost:9002` |
 | [client](client/) | `maws.Dial` + `Dialer` (subprotocols, compression, handshake timeout); send/recv/close | `go run ./examples/echo` then `go run ./examples/client` | - | connects to :9001 |
-| [chat](chat/) | Engine broadcast: cross-goroutine writes, fan-out, copy-before-goroutine (Linux only) | `go run ./examples/chat` | 9003 | `websocat ws://localhost:9003` (open multiple tabs) |
-| [compat](compat/) | One-import-swap from `gorilla/websocket` to `compat/gorilla` | `go run ./examples/compat` | 9004 | `websocat ws://localhost:9004` |
-| [compression](compression/) | `Upgrader{Compression:true}` permessage-deflate echo (stdlib flate) | `go run ./examples/compression` | 9005 | `websocat -t ws://localhost:9005` |
+| [chat](chat/) | Ordered broadcast through bounded Engine write queues (Linux only) | `go run ./examples/chat` | 9003 | `websocat ws://localhost:9003` (open multiple tabs) |
+| [compat](compat/) | Gorilla-compatible echo with same-origin checks and bounded shutdown | `go run ./examples/compat` | 9004 | `websocat ws://localhost:9004` |
+| [compression](compression/) | Compressed echo with bounded shutdown of hijacked connections | `go run ./examples/compression` | 9005 | `websocat -t ws://localhost:9005` |
 
 ## Quick start
 
@@ -34,7 +34,8 @@ go run ./examples/client
 ## Chat broadcast
 
 Open several connections at once - every message sent by one client is
-broadcast to all others:
+broadcast to all others. Back-to-back messages from one sender are admitted to
+every peer's bounded Engine queue in order. A peer whose queue is full is closed:
 
 ```sh
 go run ./examples/chat &

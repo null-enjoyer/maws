@@ -36,9 +36,14 @@ type Upgrader struct {
 	// the package default is used
 	FlateFactory FlateFactory
 
-	// MaxMessageSize is the maximum accepted inbound message size in bytes. If
-	// zero or negative, defaultMaxMessageSize is used
+	// MaxMessageSize is the maximum decoded inbound message size in bytes.
+	// Values <= 0 select the default 32 MiB limit
 	MaxMessageSize int64
+
+	// MaxCompressedMessageSize bounds compressed inbound payload bytes before
+	// inflation, excluding frame headers and control frames. Values <= 0 select
+	// the default 64 MiB budget, independently of MaxMessageSize
+	MaxCompressedMessageSize int64
 
 	// ReadBufferSize sets the size of the connection read buffer in bytes. If
 	// zero, the buffer from the hijacked connection is reused as-is
@@ -85,11 +90,12 @@ func (u *Upgrader) Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error
 	}
 
 	return newConn(connForWS, br, true, connOpts{
-		subprotocol:     subprotocol,
-		writeBufferSize: u.WriteBufferSize,
-		maxMessageSize:  u.maxMessageSize(),
-		compression:     compressed,
-		flateFactory:    u.FlateFactory,
+		subprotocol:              subprotocol,
+		writeBufferSize:          u.WriteBufferSize,
+		maxMessageSize:           u.maxMessageSize(),
+		maxCompressedMessageSize: u.maxCompressedMessageSize(),
+		compression:              compressed,
+		flateFactory:             u.FlateFactory,
 	}), nil
 }
 
@@ -177,6 +183,13 @@ func (u *Upgrader) maxMessageSize() int64 {
 		return u.MaxMessageSize
 	}
 	return defaultMaxMessageSize
+}
+
+func (u *Upgrader) maxCompressedMessageSize() int64 {
+	if u.MaxCompressedMessageSize > 0 {
+		return u.MaxCompressedMessageSize
+	}
+	return defaultMaxCompressedMessageSize
 }
 
 // originAllowed reports whether the request's Origin is permitted. A missing

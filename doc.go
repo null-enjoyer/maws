@@ -22,8 +22,10 @@
 // is an event-driven alternative. It uses epoll to service many connections from
 // a small worker pool, invoking a user Handler as messages arrive. Its Handler
 // runs on a shared event-loop goroutine and must not block, and the Conn it
-// receives is write-only (the loop drives reads). The Engine is Linux-only: the
-// type is absent on other platforms, so referencing it there fails to compile
+// receives is write-only (the loop drives reads). Writes enter a bounded queue,
+// and CloseNow schedules asynchronous teardown. Per-connection deadlines are not
+// supported. The Engine is Linux-only and serves plaintext ws:// connections;
+// the type is absent on other platforms, so referencing it there fails to compile
 //
 // # Compression
 //
@@ -32,9 +34,9 @@
 // uses no context takeover in either direction. The DEFLATE codec is pluggable
 // through a FlateFactory: a nil factory selects the standard library
 // compress/flate (keeping the core dependency-free), while the separate
-// github.com/null-enjoyer/maws/compress/klauspost module supplies a faster engine
-// that emits identical RFC 1951 bytes. Any implementation satisfying
-// FlateFactory may be supplied
+// github.com/null-enjoyer/maws/compress/klauspost module supplies an alternative
+// engine. Implementations may emit different interoperable RFC 1951 streams. Any
+// implementation satisfying FlateFactory may be supplied
 //
 // # Allocations
 //

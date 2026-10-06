@@ -2,9 +2,11 @@
 
 package maws
 
-// Handler receives a complete WebSocket message. A non-nil error tears the connection down
+// Handler receives a complete WebSocket message. Calls for one connection are
+// ordered on its shard. A non-nil error tears the connection down
 type Handler interface {
-	// Handle is invoked per message. data is engine-owned, valid only for the call - copy to outlive it
+	// Handle is invoked per message. data is Engine-owned and valid only for the
+	// call. WriteMessage copies it; other retention requires a copy
 	Handle(c *Conn, typ MessageType, data []byte) error
 }
 
@@ -21,8 +23,9 @@ type CloseHandler interface {
 	HandleClose(c *Conn, err error)
 }
 
-// EngineOptions configures NewEngine. The engine serves plaintext (ws://) only:
-// it epolls the raw fd and cannot drive a *tls.Conn, so terminate TLS at a proxy
+// EngineOptions configures NewEngine. The Engine is Linux-only and serves
+// plaintext ws:// connections. It cannot drive a *tls.Conn, so terminate TLS at
+// a proxy
 type EngineOptions struct {
 	// Upgrader supplies the HTTP handshake settings and per-connection limits
 	Upgrader

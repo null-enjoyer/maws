@@ -33,7 +33,7 @@ func TestInflateLoopZeroProgressTerminates(t *testing.T) {
 			r := newReader(zeroFactory{})
 			done := make(chan error, 1)
 			go func() {
-				_, err := r.Decompress(tc.dst, []byte{0x01, 0x02}, 1<<20)
+				_, err := r.Decompress(tc.dst, []byte{0x00}, 1<<20)
 				done <- err
 			}()
 			select {

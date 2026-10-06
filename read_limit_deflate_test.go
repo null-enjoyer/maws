@@ -50,9 +50,7 @@ func TestReadLimitDeflateAtLimitAccepted(t *testing.T) {
 	if len(comp) <= limit {
 		t.Fatalf("payload compressed to %d <= limit %d; test would not exercise the wire-size bound", len(comp), limit)
 	}
-	if int64(len(comp)) > deflateWireBound(limit) {
-		t.Fatalf("compressed size %d exceeds deflateWireBound %d; bound too tight", len(comp), deflateWireBound(limit))
-	}
+
 	wire := df{fin: true, rsv1: true, opcode: byte(frame.OpBinary), masked: true, payload: comp}.bytes()
 
 	// Pull runtime
@@ -74,11 +72,11 @@ func TestReadLimitDeflateAtLimitAccepted(t *testing.T) {
 	}
 }
 
-// TestReadLimitDeflateOverLimitRejected pins both runtimes to still reject a message that genuinely exceeds the limit, whether the compressed input runs past the wire bound or a small input inflates past the cap
+// TestReadLimitDeflateOverLimitRejected pins both runtimes to still reject a message that genuinely exceeds the limit, for incompressible and compressible input
 func TestReadLimitDeflateOverLimitRejected(t *testing.T) {
 	const limit = 100 << 10
 
-	t.Run("incompressible-over-wire-bound", func(t *testing.T) {
+	t.Run("incompressible-over-decoded-limit", func(t *testing.T) {
 		src := incompressible(limit + (64 << 10))
 		wire := deflateFrame(t, byte(frame.OpBinary), src)
 
@@ -92,7 +90,7 @@ func TestReadLimitDeflateOverLimitRejected(t *testing.T) {
 	})
 
 	t.Run("compressible-over-decompress-cap", func(t *testing.T) {
-		// A run of zeros compresses tiny but inflates past the limit, so it clears the wire bound and must be caught by the decompressed-size cap
+		// A run of zeros compresses tiny but inflates past the limit, so it clears the wire budget and must be caught by the decompressed-size cap
 		src := make([]byte, limit+1)
 		wire := deflateFrame(t, byte(frame.OpBinary), src)
 

@@ -706,10 +706,11 @@ func (ec *engineConn) ensureParser() {
 	if ec.parser == nil {
 		e := ec.shard.e
 		ec.parser = proto.NewParser(proto.Config{
-			IsServer:     true,
-			Deflate:      ec.deflate,
-			ReadLimit:    e.readLimit,
-			FlateFactory: e.upgrader.FlateFactory,
+			IsServer:            true,
+			Deflate:             ec.deflate,
+			ReadLimit:           e.readLimit,
+			CompressedReadLimit: e.upgrader.maxCompressedMessageSize(),
+			FlateFactory:        e.upgrader.FlateFactory,
 		})
 	}
 }

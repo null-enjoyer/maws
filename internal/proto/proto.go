@@ -37,10 +37,11 @@ const (
 
 // Config configures a Parser
 type Config struct {
-	IsServer     bool
-	Deflate      bool
-	ReadLimit    int64
-	FlateFactory pmd.FlateFactory
+	IsServer            bool
+	Deflate             bool
+	ReadLimit           int64
+	CompressedReadLimit int64 // compressed payload budget, <= 0 disables the check
+	FlateFactory        pmd.FlateFactory
 }
 
 // Sink receives completed messages and control frames from a Parser

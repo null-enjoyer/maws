@@ -22,8 +22,8 @@
   `golang.org/x/sys`).
 - Pluggable permessage-deflate compression: stdlib `compress/flate` by default, with an optional
   `klauspost/compress` engine swap-in.
-- Drop-in adapters for `gorilla/websocket`, `coder/websocket`, and `lxzan/gws`, backed entirely by
-  maws.
+- Partial migration adapters for common `gorilla/websocket`, `coder/websocket`, and `lxzan/gws`
+  call sites, backed entirely by maws.
 - A client `Dialer` over the same codec, with TLS, subprotocols, and compression support.
 
 ## Table of Contents
@@ -33,7 +33,7 @@
 - [Benchmarks](#benchmarks)
 - [Usage & Examples](#usage--examples)
 - [Compression](#compression)
-- [Adapters (Drop-in Replacement)](#adapters-drop-in-replacement)
+- [Compatibility Adapters](#compatibility-adapters)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -111,8 +111,8 @@ func main() {
 
 ## Runtimes
 
-Both runtimes serve the same protocol through the same codec. They differ only in the concurrency
-model, so the choice is about connection scale, not features.
+Both runtimes serve the same protocol through shared codecs, but expose different operational
+contracts. Choose between them based on platform, I/O model, and connection scale.
 
 ### epoll
 
@@ -126,11 +126,20 @@ without a goroutine apiece.
   `HandleOpen` and `HandleClose` report connection lifecycle.
 - The handler runs on the shared shard goroutine and must not block. Offload slow work and write
   back from another goroutine (cross-goroutine writes are safe).
-- The delivered `Conn` is write-only. The loop owns reads, so there are no read methods and no
-  per-connection deadline. Use an app-side idle timer plus `CloseNow` instead.
+- The delivered `Conn` is write-only. Read methods return an error, deadline setters return an
+  unsupported-operation error, and `SetReadLimit` / `SetCompressedReadLimit` are no-ops. Set the
+  fixed inbound limits with `EngineOptions.Upgrader.MaxMessageSize` and
+  `MaxCompressedMessageSize` before starting the Engine.
+- Writes copy into a bounded per-connection queue. `WriteMessage` may first encode or compress the
+  message, then reports queue admission errors synchronously. Exceeding `WriteQueueLimit` schedules
+  that slow connection for teardown.
+- `CloseNow` schedules teardown on the owning event loop and returns before `HandleClose` runs.
+  `Engine.Close` waits for all shard loops and connection teardown to finish.
 - Linux only: the `Engine` is built on epoll and the type does not exist on other platforms, so
   using it off Linux is a compile error rather than a silent behavior change. The blocking `Conn`
   is the portable path.
+- Plaintext only: serve `ws://` directly and terminate TLS at a proxy. `Engine.Handler` rejects a
+  TLS request rather than driving a `*tls.Conn`.
 
 ### Goroutine-per-connection
 
@@ -151,12 +160,12 @@ The default runtime: one goroutine per connection, a blocking API, and the full 
 | **memory / conn** | low, no goroutine per connection | higher, one goroutine per connection |
 | **latency** | stays low as connection count grows | lowest per-message overhead at moderate counts |
 | **connection count** | tens of thousands, mostly idle | low to moderate |
-| **platform** | Linux only | all |
+| **platform / transport** | Linux, plaintext `ws://` only | all, `ws://` and `wss://` |
 | **best for** | presence, pub/sub, fan-out, idle density | request/response, per-message work (DB, business logic) |
 
 Rule of thumb: start with `Conn` and move to the `Engine` only when idle-connection density is the
 bottleneck. Both pass the same Autobahn conformance suite, so the choice never trades away protocol
-correctness.
+correctness, but their application APIs are not feature-equivalent.
 
 ## Benchmarks
 
@@ -190,7 +199,7 @@ for {
 }
 ```
 
-The inbound size cap defaults to 32 MiB. Change it at the handshake, or per connection on the
+The inbound decoded-size cap defaults to 32 MiB. Change it at the handshake, or per connection on the
 blocking `Conn`:
 
 ```go
@@ -198,8 +207,31 @@ upgrader := maws.Upgrader{MaxMessageSize: 64 * 1024 * 1024} // 64 MiB server cap
 conn.SetReadLimit(64 * 1024 * 1024)                        // per connection, blocking Conn only
 ```
 
-On the `Engine`, `SetReadLimit` is a no-op. Its limit is fixed at upgrade by
-`EngineOptions.Upgrader.MaxMessageSize`.
+Compressed messages also have an independent 64 MiB budget for their encoded payload, excluding
+frame headers and control frames. Set `Upgrader.MaxCompressedMessageSize` or
+`Dialer.MaxCompressedMessageSize` at the handshake; non-positive values select the default. On a
+blocking `Conn`, `SetCompressedReadLimit` changes this budget, and a non-positive value disables
+it. `SetReadLimit` changes only the decoded-size cap. A larger decoded cap may require raising
+the compressed budget too.
+
+On the `Engine`, both setters are no-ops. Its limits are fixed at upgrade by
+`EngineOptions.Upgrader.MaxMessageSize` and `MaxCompressedMessageSize`.
+
+Reuse caller-owned storage with `ReadMessageInto`. Keep the returned slice because maws may grow
+the buffer. The next call may overwrite the previous message view; on error, ignore the returned
+slice:
+
+```go
+buf := make([]byte, 0, 64*1024+1)
+for {
+	typ, msg, err := conn.ReadMessageInto(buf)
+	if err != nil {
+		return
+	}
+	consume(typ, msg)
+	buf = msg[:0]
+}
+```
 
 Broadcast with the `Engine`. `HandleOpen` and `HandleClose` maintain the live connection set, and
 `Handle` fans each message out to every peer:
@@ -223,8 +255,6 @@ func (rm *room) HandleClose(conn *maws.Conn, err error) {
 }
 
 func (rm *room) Handle(conn *maws.Conn, typ maws.MessageType, data []byte) error {
-	msg := bytes.Clone(data) // data is valid only during this call, so copy it to retain
-
 	rm.mu.Lock()
 	peers := make([]*maws.Conn, 0, len(rm.conns))
 	for peer := range rm.conns {
@@ -232,14 +262,20 @@ func (rm *room) Handle(conn *maws.Conn, typ maws.MessageType, data []byte) error
 	}
 	rm.mu.Unlock()
 
-	// Each Conn serializes its own writes, so writing to distinct peers
-	// concurrently is safe.
+	// WriteMessage copies data before returning. Sequential admission preserves
+	// this sender's callback order for every peer.
 	for _, peer := range peers {
-		go peer.WriteMessage(typ, msg)
+		if err := peer.WriteMessage(typ, data); err != nil {
+			_ = peer.CloseNow()
+		}
 	}
 	return nil
 }
 ```
+
+Each write either enters the peer's bounded queue or reports an admission error in the same call.
+Concurrent senders may still interleave; add application sequencing if the room requires one
+global order.
 
 ### Client
 
@@ -293,28 +329,42 @@ for {
 
 ### Graceful Shutdown
 
-Stop accepting new connections, drain the in-flight ones, then tear down. With the `Engine`,
-`Shutdown` closes the listener and `Close` closes every live connection:
+Stop accepting new connections, wait for HTTP shutdown on the main goroutine, then tear down the
+Engine. `Engine.Close` waits for its loops and `HandleClose` callbacks:
 
 ```go
 ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 defer stop()
 
 server := &http.Server{Addr: ":8080", Handler: engine.Handler()}
-go func() {
-	<-ctx.Done()
+serveErr := make(chan error, 1)
+go func() { serveErr <- server.ListenAndServe() }()
+
+var serveResult error
+select {
+case serveResult = <-serveErr:
+case <-ctx.Done():
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	server.Shutdown(shutCtx) // stop accepting new HTTP connections
-	engine.Close()           // close every live connection and stop the loop
-}()
-if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-	log.Fatal(err)
+	if err := server.Shutdown(shutCtx); err != nil {
+		_ = server.Close()
+	}
+	cancel()
+	serveResult = <-serveErr
+}
+
+closeErr := engine.Close() // waits for all Engine teardown before main returns
+if serveResult != nil && !errors.Is(serveResult, http.ErrServerClosed) {
+	log.Fatal(serveResult)
+}
+if closeErr != nil {
+	log.Fatal(closeErr)
 }
 ```
 
 For the blocking `Conn`, `http.Server.Shutdown` does not track hijacked WebSocket connections. Keep
-your own registry (or a `sync.WaitGroup`) and `Close` each connection to drain it.
+your own registry: stop admitting connections, send a going-away close, force `CloseNow` at a
+bounded deadline, and wait for handler cleanup. The runnable blocking and Engine examples under
+[`examples/`](examples/) show both shutdown sequences.
 
 See [`examples/`](examples/) for runnable echo, engine, client, chat, compression, and compat
 programs.
@@ -326,9 +376,23 @@ permessage-deflate (RFC 7692) is off by default. Enable it with `Upgrader.Compre
 
 - Negotiates no context takeover in both directions, for bounded memory at scale.
 - Enforces the `MaxMessageSize` cap on the decompressed payload, which bounds zip bombs.
+- Buffers compressed payloads within the separate `MaxCompressedMessageSize` resource budget.
+  DEFLATE permits arbitrarily many blocks, so no encoded-size bound follows from the decoded
+  size. The default 64 MiB is a configurable memory policy.
 - The DEFLATE codec is pluggable: both `Upgrader` and `Dialer` carry a `FlateFactory`, and a nil
   `FlateFactory` selects the default stdlib `compress/flate` (keeping the core dependency-free). The
   `Engine` inherits the factory from its embedded `Upgrader`.
+
+`FlateFactory` has these methods:
+
+```go
+NewFlateWriter(level int) (maws.FlateWriter, error)
+NewFlateReader() maws.FlateReader
+```
+
+Writers must support `Reset(io.Writer)` and readers `Reset(io.Reader, []byte)`. maws pools and resets
+the returned codec objects across messages. Reuse one stable, comparable factory value (commonly a
+pointer) to share its pool. Non-comparable factory values receive an unshared pool.
 
 To use the faster [`klauspost/compress`](https://github.com/klauspost/compress) engine, add the
 separate module and supply its factory:
@@ -345,25 +409,25 @@ upgrader := maws.Upgrader{Compression: true, FlateFactory: klauspost.Factory{}}
 dialer := &maws.Dialer{Compression: true, FlateFactory: klauspost.Factory{}}
 ```
 
-The wire output is byte-for-byte identical RFC 1951 deflate either way. Only the encoder
-implementation and its speed and allocation profile change.
+Both implementations produce interoperable RFC 1951 streams. Their compressed bytes and resource
+profiles may differ.
 
-## Adapters (Drop-in Replacement)
+## Compatibility Adapters
 
-The `compat/*` packages present another library's public API backed entirely by maws, so migrating is
-often a single import swap. Behaviors that maws's core cannot match are documented in each package's
-`doc.go`.
+The `compat/*` packages cover common migration paths, not complete drop-in replacements. Validate
+the methods and behavior your application relies on before changing imports. The matrix describes
+the upstream versions currently pinned by this repository.
 
-| from | change the import to | divergences |
-|------|----------------------|-------------|
-| `github.com/gorilla/websocket` | `github.com/null-enjoyer/maws/compat/gorilla` | [`compat/gorilla/doc.go`](compat/gorilla/doc.go) |
-| `github.com/coder/websocket` | `github.com/null-enjoyer/maws/compat/coder` | [`compat/coder/doc.go`](compat/coder/doc.go) |
-| `github.com/lxzan/gws` | `github.com/null-enjoyer/maws/compat/gws` | [`compat/gws/doc.go`](compat/gws/doc.go) |
+| upstream version | adapter | prominent limitations |
+|------------------|---------|-----------------------|
+| `gorilla/websocket` v1.5.3 | `github.com/null-enjoyer/maws/compat/gorilla` | Ping, pong, and close handlers are not called; upgrade response headers are dropped; unsolicited pong writes are unsupported; close errors omit reason text. [Full contract](compat/gorilla/doc.go) |
+| `coder/websocket` v1.8.13 | `github.com/null-enjoyer/maws/compat/coder` | Ping/pong callbacks are not called; `Ping` returns after writing and does not wait for pong; `Close` sends a close frame then tears down without waiting for the peer. [Full contract](compat/coder/doc.go) |
+| `lxzan/gws` v1.10.0 | `github.com/null-enjoyer/maws/compat/gws` | Ping/pong callbacks are not called; async APIs execute synchronously; outbound pong is unsupported; `WriteClose` tears down immediately. [Full contract](compat/gws/doc.go) |
 
 ```go
 // before
 import gorilla "github.com/gorilla/websocket"
-// after - same Upgrader / Dialer / Conn calls, maws underneath
+// after - for the common calls covered by the adapter
 import gorilla "github.com/null-enjoyer/maws/compat/gorilla"
 ```
 
