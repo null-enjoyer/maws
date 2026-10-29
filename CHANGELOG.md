@@ -1,52 +1,33 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-
 ## [Unreleased]
 
-### Removed
-
-- **Breaking:** the non-Linux `Engine` fallback. `Engine`, `NewEngine`, `EngineOptions`, `Handler`,
-  `OpenHandler` and `CloseHandler` are now Linux-only and do not exist on other platforms, so code
-  referencing them off Linux no longer compiles. Previously the `Engine` silently fell back to a
-  goroutine-per-connection implementation, which advertised epoll scaling it could not deliver.
-  Portable code should use the blocking `Conn` (`Upgrader` / `Dial`), which is unchanged and runs
-  everywhere. Non-Linux `Engine` users can either switch to `Conn` or guard their `Engine` code with
-  a `//go:build linux` tag.
-
-<!-- Template for a release entry. On release, copy it below [Unreleased],
-     fill in the version and date, drop unused subsections, and update the
-     compare links at the bottom.
-
-## [X.Y.Z] - YYYY-MM-DD
+The first release, v0.1.0, is in preparation. No versions have been published.
 
 ### Added
 
-- New features.
+- Dependency-free WebSocket server and client APIs for RFC 6455, with HTTP upgrade,
+  origin checks, subprotocol negotiation and TLS client connections.
+- Blocking `Conn` with message and reader/writer APIs, reusable caller-owned read buffers,
+  read/write deadlines and explicit close-frame and transport-close operations.
+- Linux epoll `Engine` with ordered per-connection callbacks, shared shard loops and bounded
+  outbound queues for slow consumers. The Engine serves plaintext connections; TLS termination
+  belongs at a proxy.
+- Optional permessage-deflate with no context takeover, decoded-message and compressed-input
+  limits, and stdlib compression by default. The separate `compress/klauspost` module supplies
+  an alternative codec.
+- Partial migration adapters for Gorilla, coder and gws, with documented behavioral differences.
+- Runnable echo, client, chat, compression and compatibility examples with shutdown handling.
+- Go-native server and client conformance catalogs, pull/push differential checks and allocation
+  regression tests.
+- A separate benchmark module with workload accounting, diagnostics and reproducible reports.
 
-### Changed
+### Compatibility
 
-- Changes in existing functionality.
-
-### Deprecated
-
-- Soon-to-be removed features.
-
-### Removed
-
-- Removed features.
-
-### Fixed
-
-- Bug fixes.
-
-### Security
-
-- Vulnerability fixes.
-
-[Unreleased]: https://github.com/null-enjoyer/maws/compare/vX.Y.Z...HEAD
-[X.Y.Z]: https://github.com/null-enjoyer/maws/releases/tag/vX.Y.Z
--->
+- All modules require Go 1.27.3 or newer.
+- The blocking API is portable. `Engine` and its handler types are available only on Linux.
+- Engine callbacks must not block. Per-connection read methods and deadline setters are unavailable
+  on Engine connections.
+- Compressed reader/writer APIs stage whole messages and use memory proportional to message size.
+- Migration adapters are partial implementations. Review their package documentation before
+  replacing an upstream import.

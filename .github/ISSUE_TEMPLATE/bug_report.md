@@ -6,6 +6,8 @@ labels: bug
 assignees: ""
 ---
 
+<!-- For a suspected vulnerability, follow SECURITY.md instead of posting details here. -->
+
 ## Summary
 
 A clear, one-sentence description of the bug.
@@ -16,7 +18,7 @@ A clear, one-sentence description of the bug.
 - [ ] Blocking `Conn` (upgrader / server-side)
 - [ ] epoll `Engine` (Linux event-loop)
 - [ ] Client `Dialer`
-- [ ] `compat` shim (gorilla, coder, or gws drop-in)
+- [ ] `compat` adapter (partial migration support for gorilla, coder, or gws)
 
 ## Reproduction steps
 

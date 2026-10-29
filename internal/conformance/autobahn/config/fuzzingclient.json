@@ -5,8 +5,12 @@
    "outdir": "/reports/server",
    "servers": [
       {
-         "agent": "maws",
+         "agent": "maws-conn",
          "url": "ws://127.0.0.1:9001"
+      },
+      {
+         "agent": "maws-engine",
+         "url": "ws://127.0.0.1:9002"
       }
    ],
    "cases": [
