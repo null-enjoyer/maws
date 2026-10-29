@@ -54,23 +54,40 @@ The 15 informational cases never gate: 7.1.6, 7.13.1, 7.13.2, plus the
 fixed offer, so there is no offer matrix to fuzz; its response handling is
 covered by `httphead.AcceptDeflateResponse` unit tests.
 
-## Cross-checking with the official `wstest` (optional)
+## Cross-checking with the official `wstest`
 
-Docker is not required for the gate above. To cross-check against the upstream
-suite, run the `examples/echo` server on `:9001` and point the official
-container at it:
+The independent upstream suite runs against both runnable server examples. On Linux with Go,
+Docker and Python 3, leave ports 9001 and 9002 free and run:
 
 ```bash
-go run ./examples/echo   # listens on :9001, the port the fuzzingclient expects
-
-docker run -it --rm --network host \
-    -v "${PWD}/internal/conformance/autobahn/config:/config" \
-    -v "${PWD}/internal/conformance/autobahn/reports:/reports" \
-    crossbario/autobahn-testsuite \
-    wstest -m fuzzingclient -s /config/fuzzingclient.json
+python3 internal/conformance/autobahn/run_official.py /tmp/maws-autobahn-report
 ```
 
-It writes an HTML/JSON report to `reports/server/`; open
-`reports/server/index.html`. The config's `"failByDrop": false` matches the
-harness: a server that fails a connection by sending its Close frame and then
-dropping TCP is conformant.
+The destination must not exist. The wrapper builds and starts the blocking and Engine servers,
+runs the pinned official image, validates the JSON verdicts and stops both servers. It records
+server logs, `wstest.log`, the effective config, and HTML/JSON reports under `server/`.
+A container exit code of zero alone is not a pass: missing cases, unexpected declines and failed
+close verdicts make the wrapper fail. Existing reports can be checked again:
+
+```bash
+python3 internal/conformance/autobahn/run_official.py --check /tmp/maws-autobahn-report
+```
+
+The image is `crossbario/autobahn-testsuite:25.10.1`, pinned by SHA-256 in the wrapper.
+It runs on Linux/amd64; other architectures require Docker platform emulation.
+Each server runs all 517 configured cases. The expected upstream result is 478 OK,
+36 UNIMPLEMENTED reduced-window negotiation declines and 3 INFORMATIONAL, with no failures.
+The upstream suite counts twelve timing cases as OK that the native gate classifies as
+informational; this accounts for the different totals. The 36 permitted declines remain
+limited to sections 13.3 and 13.5. Close verdicts are checked separately.
+
+Independent Gorilla and coder clients also exercise blocking ws/wss and Linux Engine ws:
+
+```bash
+cd bench
+go test -race ./internal/interop
+```
+
+These checks cover compressed and uncompressed fragmented input, text/binary integrity,
+ping/pong, normal close and rejection at the decoded-message size limit. The root module
+remains dependency-free; the external clients use the existing benchmark module's dependencies.

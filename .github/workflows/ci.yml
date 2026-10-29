@@ -4,12 +4,13 @@ on:
   push:
     branches: [master, main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -21,15 +22,15 @@ jobs:
       matrix:
         module: ['.', 'bench', 'compress/klauspost']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.25'
+          go-version-file: go.mod
           cache: false
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v9.3.0
         with:
           # keep in sync with the pin in Makefile (GOLANGCI_VERSION)
-          version: v2.12.2
+          version: v2.15.0
           # each module finds the shared .golangci.yml via upward search
           working-directory: ${{ matrix.module }}
 
@@ -37,11 +38,10 @@ jobs:
     name: build · vet · test · race · autobahn
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.25'
-          check-latest: true
+          go-version-file: go.mod
           # root module has no go.sum, nothing to cache
           cache: false
 
@@ -71,20 +71,23 @@ jobs:
           fi
 
   cross-build:
-    name: cross-platform build (non-Linux)
+    name: cross-platform build
     runs-on: ubuntu-latest
     strategy:
       matrix:
         goos: [darwin, windows]
         goarch: [amd64, arm64]
+        include:
+          - goos: linux
+            goarch: arm64
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.25'
+          go-version-file: go.mod
           cache: false
       - name: build for ${{ matrix.goos }}/${{ matrix.goarch }}
-        # the Engine is Linux-only; this proves the rest of maws still compiles without it
+        # Linux arm64 includes the Engine; other targets build the portable library
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -97,10 +100,10 @@ jobs:
       matrix:
         goarch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.25'
+          go-version-file: go.mod
           cache: false
           cache-dependency-path: bench/go.sum
       # bench keeps a non-Linux build (rlimit_other.go, metric/proc_other.go), so a
@@ -118,29 +121,77 @@ jobs:
     name: benchmark module (build + unit tests)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.25'
+          go-version-file: go.mod
           cache-dependency-path: bench/go.sum
+      # The report's client half (assets/report.js) is asserted by driving it through
+      # node; without a JS runtime those tests skip. Installing it explicitly, plus
+      # BENCH_REQUIRE_CLIENT_TESTS below, is what makes the gate a guarantee rather than
+      # a property of whatever the runner image happens to ship.
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '26.12.1'
       - name: build comparative benchmarks
         working-directory: bench
         run: go build ./... && go vet ./...
       - name: bench harness unit tests
         # unit tests only - perf numbers are too noisy on shared runners to gate
         working-directory: bench
-        run: go test ./...
+        env:
+          BENCH_REQUIRE_CLIENT_TESTS: '1'
+        run: go test ./... && go test -race ./...
 
   klauspost-submodule:
     name: optional klauspost engine submodule
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.25'
+          go-version-file: go.mod
           cache-dependency-path: compress/klauspost/go.sum
       - name: build & test compress/klauspost
         # separate module with a replace maws => ../.., builds against the working tree
         working-directory: compress/klauspost
-        run: go build ./... && go vet ./... && go test ./...
+        run: go build ./... && go vet ./... && go test ./... && go test -race ./...
+
+  portable-runtime:
+    name: portable runtime (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: test portable library
+        run: go test ./... && go test -race ./...
+      - name: test optional compression
+        working-directory: compress/klauspost
+        run: go test ./... && go test -race ./...
+
+  official-conformance:
+    name: official Autobahn (Conn and Engine)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: run official WebSocket suite
+        run: python3 internal/conformance/autobahn/run_official.py "$RUNNER_TEMP/maws-autobahn-report"
+      - name: upload official conformance reports
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: official-autobahn
+          path: ${{ runner.temp }}/maws-autobahn-report
+          retention-days: 14

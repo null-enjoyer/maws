@@ -81,7 +81,7 @@ func echo(conns *graceful.Conns, w http.ResponseWriter, r *http.Request) {
 	c.SetReadLimit(64 << 20)
 
 	for {
-		// NextReader streams the message instead of buffering it whole, so large payloads relay with bounded memory
+		// Uncompressed messages stream through reusable buffers. Compression stages whole messages.
 		typ, rdr, err := c.NextReader()
 		if err != nil {
 			return // peer closed, protocol error, or read limit exceeded

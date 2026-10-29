@@ -9,6 +9,13 @@ Before making structural changes, read the [Runtimes](README.md#runtimes) sectio
 
 ## Build and test
 
+Use Go 1.27.3 or newer, matching the minimum in all three `go.mod` files. With
+`GOTOOLCHAIN=auto`, the Go command downloads a suitable toolchain when needed.
+
+Use the golangci-lint version pinned in `Makefile` for lint checks. Benchmark report
+client tests run with Node.js 26.12.1 in CI; set `BENCH_REQUIRE_CLIENT_TESTS=1` locally
+to fail when Node is unavailable instead of skipping those checks.
+
 All of the following gates must pass before a pull request can be merged.
 
 ```sh
@@ -20,10 +27,15 @@ GOOS=windows go build ./...
 # Static analysis
 go vet ./...
 gofmt -l .          # output must be empty
+make lint          # all three modules
 
 # Tests (includes Autobahn, differential, alloc, and contract suites)
 go test ./...
 go test -race ./...
+
+# Separate modules
+(cd compress/klauspost && go build ./... && go vet ./... && go test ./... && go test -race ./...)
+(cd bench && go build ./... && go vet ./... && BENCH_REQUIRE_CLIENT_TESTS=1 go test ./... && go test -race ./...)
 
 # Dependency-free check - root module must have zero require lines
 grep -E '^\s*require' go.mod   # must produce no output
@@ -32,7 +44,7 @@ grep -E '^\s*require' go.mod   # must produce no output
 Run the benchmark suite from its own module when touching hot paths:
 
 ```sh
-cd bench && ./bench all --preset full
+cd bench && go build -o bench . && ./bench all --preset full
 ```
 
 ## Hard rules
@@ -49,6 +61,7 @@ and 0 fail for the client (391 cases).
 **Two state machines, one fix.** `read.go` (pull mode) and `internal/proto` (push mode) are separate
 implementations of the same protocol. A protocol fix must be applied to both, and
 `TestDifferentialPullVsPush` must stay green.
+
 
 ## Commit style
 

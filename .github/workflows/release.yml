@@ -2,60 +2,34 @@ name: Release
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', 'compress/klauspost/v*']
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  gate:
+  ci:
     name: full gate on the tagged commit
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.25'
-          check-latest: true
-          cache: false
+    uses: ./.github/workflows/ci.yml
 
-      - name: gofmt (must be clean)
-        run: |
-          unformatted=$(gofmt -l .)
-          if [ -n "$unformatted" ]; then
-            echo "These files are not gofmt-clean:"; echo "$unformatted"; exit 1
-          fi
-
-      - name: go vet
-        run: go vet ./...
-
-      - name: build
-        run: go build ./...
-
-      - name: test (all 3 autobahn runtimes + differential + alloc)
-        run: go test ./...
-
-      - name: test -race
-        run: go test -race ./...
-
-      - name: dependency-free check
-        run: |
-          if grep -qE '^\s*require' go.mod; then
-            echo "go.mod gained a dependency - the library must stay dependency-free:"; cat go.mod; exit 1
-          fi
+  vulnerabilities:
+    name: vulnerability gate on the tagged commit
+    uses: ./.github/workflows/govulncheck.yml
 
   release:
     name: create GitHub release
-    needs: gate
+    needs: [ci, vulnerabilities]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: create release with generated notes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           args=(--verify-tag --generate-notes)
-          # semver prerelease suffix (v1.2.0-rc.1) marks the release as prerelease
           case "$GITHUB_REF_NAME" in *-*) args+=(--prerelease);; esac
+          case "$GITHUB_REF_NAME" in compress/klauspost/*) args+=(--latest=false);; esac
           gh release create "$GITHUB_REF_NAME" "${args[@]}" \
             --notes "See [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/CHANGELOG.md) for the curated changelog."

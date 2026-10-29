@@ -13,6 +13,8 @@
 *.prof
 coverage.txt
 coverage.html
+__pycache__/
+*.pyc
 
 # Dependencies / vendoring
 /vendor/
@@ -24,7 +26,7 @@ coverage.html
 .DS_Store
 
 # Conformance / autobahn report output
-/conformance/autobahn/reports/
+/internal/conformance/autobahn/reports/
 
 # Bench harness: compiled binary and regenerable output
 /bench/bench

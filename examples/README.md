@@ -1,5 +1,8 @@
 # maws examples
 
+Run these commands from the repository root with Go 1.27.3 or newer. The project is
+unreleased; the examples build against the checked-out source. Engine and chat require Linux.
+
 | Example | What it shows | Run | Port | Connect |
 |---------|--------------|-----|------|---------|
 | [echo](echo/) | Blocking `Upgrader` + streaming echo; bounded shutdown of hijacked connections | `go run ./examples/echo` | 9001 | `websocat ws://localhost:9001` |
@@ -47,7 +50,8 @@ websocat ws://localhost:9003   # terminal B
 ## Optional klauspost compression engine
 
 `examples/compression` uses the dependency-free stdlib default. To opt in to the
-faster `klauspost/compress` engine, add the separate
+alternative `klauspost/compress` engine, add the separate
 `github.com/null-enjoyer/maws/compress/klauspost` submodule and pass its factory:
 `maws.Upgrader{Compression: true, FlateFactory: klauspost.Factory{}}`. Keeping it a
-separate module means the root stays dependency-free.
+separate module means the root stays dependency-free. Compressed reader/writer calls stage whole
+messages; they do not provide constant-memory streaming for compressed data.
