@@ -21,6 +21,8 @@ const defaultReadBufferSize = 4096
 // Dialer establishes client-side WebSocket connections. The zero value is a
 // usable dialer, and fields left at their zero value fall back to package
 // defaults. A Dialer is safe for concurrent use once configured.
+// Response status lines and headers are limited to 64 KiB and 256 fields.
+// Extension and subprotocol lists have the same fixed limits as Upgrader.
 type Dialer struct {
 	// Subprotocols is the ordered list of subprotocols offered to the server
 	// in the Sec-WebSocket-Protocol request header, most preferred first
@@ -265,10 +267,14 @@ func (d *Dialer) handshakeOver(ctx context.Context, transport net.Conn, requestU
 	if readBufSize <= 0 {
 		readBufSize = defaultReadBufferSize
 	}
-	br := bufio.NewReaderSize(transport, readBufSize)
+	responseReader := &handshakeResponseReader{transport: transport, remaining: maxResponseHeaderBytes}
+	br := bufio.NewReaderSize(responseReader, readBufSize)
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
 	if err != nil {
 		stopWatcher()
+		if errors.Is(err, errResponseHeaderLimit) {
+			err = fmt.Errorf("%w: %w", ErrBadHandshake, err)
+		}
 		return nil, nil, ioErr(err, "ws: read handshake response: %w")
 	}
 
@@ -445,8 +451,12 @@ func (d *Dialer) finishHandshake(transport net.Conn, br *bufio.Reader, resp *htt
 		return nil, fmt.Errorf("%w: Sec-WebSocket-Accept mismatch", ErrBadHandshake)
 	}
 
+	selected, err := httphead.ParseTokenList(resp.Header.Values("Sec-WebSocket-Protocol"))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrBadHandshake, err)
+	}
 	var subprotocol string
-	if selected := httphead.ParseTokenList(resp.Header.Values("Sec-WebSocket-Protocol")); len(selected) > 0 {
+	if len(selected) > 0 {
 		// The server must pick at most one, and only from what we offered
 		if len(selected) > 1 {
 			return nil, fmt.Errorf("%w: server selected %d subprotocols, at most one allowed", ErrBadHandshake, len(selected))
@@ -459,10 +469,14 @@ func (d *Dialer) finishHandshake(transport net.Conn, br *bufio.Reader, resp *htt
 
 	var compression bool
 	if extHeaders := resp.Header.Values("Sec-WebSocket-Extensions"); len(extHeaders) > 0 {
+		exts, err := httphead.ParseExtensions(extHeaders)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrBadHandshake, err)
+		}
 		if !d.Compression {
 			return nil, fmt.Errorf("%w: server returned unsolicited Sec-WebSocket-Extensions", ErrBadHandshake)
 		}
-		if !applyDeflateResponse(extHeaders) {
+		if _, ok := httphead.AcceptDeflateResponse(exts); !ok {
 			return nil, fmt.Errorf("%w: invalid permessage-deflate response", ErrBadHandshake)
 		}
 		compression = true

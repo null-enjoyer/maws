@@ -43,9 +43,9 @@ const engineReadBufSize = 2 << 20
 const engineReadyCap = 128
 
 // Engine is the Linux epoll-based reactor. It shards WebSocket connections across
-// fixed epoll instances, each with one event-loop goroutine. All I/O, parsing and
-// dispatch for a connection run on its shard loop, so a Handler needs no locking
-// for per-connection state. It epolls the raw fd and cannot own a *tls.Conn, so it
+// fixed epoll instances, each with one event-loop goroutine. Reads, parsing and
+// callbacks run on the owning shard. Writes from other goroutines are serialized
+// separately. It epolls the raw fd and cannot own a *tls.Conn, so it
 // serves plaintext (ws://) only - Handler rejects TLS before the handshake.
 type Engine struct {
 	handler      Handler      // required per-message callback
@@ -222,7 +222,8 @@ func (e *Engine) Count() int {
 }
 
 // Close stops admitting handshakes, wakes and drains every shard loop, then closes
-// the epoll instances. Safe to call multiple times
+// the epoll instances. Safe to call multiple times. Call it outside Engine
+// callbacks because it waits for those callbacks to return.
 func (e *Engine) Close() error {
 	e.closeOnce.Do(func() {
 		e.closed.Store(true)
@@ -348,6 +349,9 @@ func (s *shard) runTasks() {
 // defaultSpinBudget is the SpinBudget used when EngineOptions leaves it unset
 const defaultSpinBudget = 128
 
+// enginePollTimeoutMs bounds idle syscall parking for stop-the-world progress
+const enginePollTimeoutMs = 100
+
 // Bounds on the read-drain loop in onReadable, so one busy connection cannot
 // starve the rest of the shard
 const (
@@ -364,7 +368,7 @@ func (s *shard) loop() {
 	budget := s.e.spinBudget
 	spin := 0
 	for {
-		timeout := -1
+		timeout := enginePollTimeoutMs
 		if spin > 0 {
 			timeout = 0
 		}

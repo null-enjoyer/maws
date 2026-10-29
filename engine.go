@@ -3,10 +3,11 @@
 package maws
 
 // Handler receives a complete WebSocket message. Calls for one connection are
-// ordered on its shard. A non-nil error tears the connection down
+// ordered on its shard. Different shards may invoke a Handler concurrently.
+// Callbacks must not block. A non-nil error tears the connection down.
 type Handler interface {
 	// Handle is invoked per message. data is Engine-owned and valid only for the
-	// call. WriteMessage copies it; other retention requires a copy
+	// call. WriteMessage does not retain it; other retention requires a copy
 	Handle(c *Conn, typ MessageType, data []byte) error
 }
 

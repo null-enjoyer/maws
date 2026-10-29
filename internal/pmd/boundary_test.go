@@ -44,26 +44,49 @@ func TestDecompressFinalBlocksKeepDictionary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = w.Write(first)
-	_ = w.Close()
+	if _, err = w.Write(first); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
 	w, err = flate.NewWriterDict(&wire, flate.BestCompression, first)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = w.Write(second)
-	_ = w.Close()
-	body := wire.Bytes()[:wire.Len()-4]
+	if _, err = w.Write(second); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Complete streams need a stripped empty stored block at the message boundary
+	body := append(wire.Bytes(), 0)
+	storedFinal, err := hex.DecodeString("ecc8b10980400c00c0557e0187d2d83c8a81c4c6ed9de3e1da8bcaeeedb833ae71ce78673e7b7d03638c31c618638c31c618638c31c618e365f80f0000ffffecc8310d00000080a0feadcde1c60bc618638c31c618638c31c618638c31c6772e")
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := append(append([]byte(nil), first...), second...)
-	for _, reader := range []interface {
-		Decompress([]byte, []byte, int) ([]byte, error)
-	}{NewReader(), NewTakeoverReader()} {
-		got, err := reader.Decompress(nil, body, len(want))
-		if err != nil || !bytes.Equal(got, want) {
-			t.Fatalf("%T: got %d bytes, err=%v", reader, len(got), err)
-		}
-		if got, err := reader.Decompress(nil, body, len(want)-1); err != ErrTooLarge || len(got) != 0 {
-			t.Fatalf("%T over limit: got %d bytes, err=%v", reader, len(got), err)
-		}
+	for _, tc := range []struct {
+		name string
+		body []byte
+	}{
+		{"complete_streams", body},
+		{"final_stored_block", storedFinal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, reader := range []interface {
+				Decompress([]byte, []byte, int) ([]byte, error)
+			}{NewReader(), NewTakeoverReader()} {
+				got, err := reader.Decompress(nil, tc.body, len(want))
+				if err != nil || !bytes.Equal(got, want) {
+					t.Fatalf("%T: got %d bytes, err=%v", reader, len(got), err)
+				}
+				if got, err := reader.Decompress(nil, tc.body, len(want)-1); err != ErrTooLarge || len(got) != 0 {
+					t.Fatalf("%T over limit: got %d bytes, err=%v", reader, len(got), err)
+				}
+			}
+		})
 	}
 }
 
@@ -149,4 +172,35 @@ func FuzzDecompressBoundary(f *testing.F) {
 			t.Fatalf("got %d bytes, err=%v", len(out), err)
 		}
 	})
+}
+
+func TestBoundaryPrefetchPreservesFinalBlockOffsets(t *testing.T) {
+	wire, err := hex.DecodeString("f348cdc9c90700f348cdc9c9070000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan := deflateBoundary{src: wire, limit: 10}
+	for _, want := range []struct {
+		end, decoded int
+		done         bool
+	}{
+		{7, 5, false}, {14, 10, false}, {15, 10, true},
+	} {
+		end, done, err := scan.stream()
+		if err != nil || end != want.end || done != want.done || scan.decoded != want.decoded {
+			t.Fatalf("boundary=(%d,%t,%v) decoded=%d want=%+v", end, done, err, scan.decoded, want)
+		}
+	}
+}
+
+func TestBoundaryTruncatedDynamicTablePreservesCorruptError(t *testing.T) {
+	wire, err := hex.DecodeString("04c05b92ab201006e0f759c5d4ffdca90205d1de0da33d89f1d206508f49")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan := deflateBoundary{src: wire, limit: 513}
+	_, _, err = scan.stream()
+	if err != flate.CorruptInputError(30) {
+		t.Fatalf("truncated dynamic table: %v", err)
+	}
 }

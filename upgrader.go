@@ -2,6 +2,7 @@ package maws
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 // performing the RFC 6455 opening handshake. The zero value is usable, and all
 // fields are optional, tuning subprotocol selection, origin checking,
 // compression, and buffer sizing.
+// Extension and subprotocol lists each allow 16 KiB of field values, with at
+// most 128 subprotocols, 32 extensions, and 128 extension parameters in total.
 type Upgrader struct {
 	// Subprotocols lists the application subprotocols this server supports, in
 	// order of preference. The first offered protocol that matches is selected
@@ -131,15 +134,23 @@ func (u *Upgrader) handshake(w http.ResponseWriter, r *http.Request) (net.Conn, 
 		return rejectErr(w, http.StatusBadRequest, "invalid or missing Sec-WebSocket-Key")
 	}
 
+	offered, err := httphead.ParseTokenList(r.Header.Values("Sec-Websocket-Protocol"))
+	if err != nil {
+		return rejectErr(w, http.StatusBadRequest, err.Error())
+	}
+	extensions, extensionErr := httphead.ParseExtensions(r.Header.Values("Sec-Websocket-Extensions"))
+	if errors.Is(extensionErr, httphead.ErrHeaderListLimit) {
+		return rejectErr(w, http.StatusBadRequest, extensionErr.Error())
+	}
 	subprotocol := ""
 	if u.Subprotocols != nil {
-		offered := httphead.ParseTokenList(r.Header.Values("Sec-Websocket-Protocol"))
 		subprotocol = httphead.SelectSubprotocol(u.Subprotocols, offered)
 	}
 
 	compressionResponse := ""
-	if u.Compression {
-		if resp, ok := negotiateCompression(r.Header.Values("Sec-WebSocket-Extensions")); ok {
+	// Malformed extension offers decline compression negotiation
+	if u.Compression && extensionErr == nil {
+		if resp, ok := negotiateCompression(extensions); ok {
 			compressionResponse = resp
 		}
 	}
