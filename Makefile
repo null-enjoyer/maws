@@ -2,7 +2,7 @@
 
 # golangci-lint is an external binary, not a go.mod dependency. Keep this in
 # sync with the pin in .github/workflows/ci.yml. Bump manually.
-GOLANGCI_VERSION := v2.12.2
+GOLANGCI_VERSION := v2.15.0
 
 build:
 	go build ./...
