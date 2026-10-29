@@ -17,14 +17,10 @@ const defaultCompressionLevel = 1
 
 var errInvalidDeflate = errors.New("ws: invalid compressed message")
 
-// negotiateCompression parses the client's permessage-deflate offer and returns the
+// negotiateCompression selects the client's permessage-deflate offer and returns the
 // response header to echo, with ok on a compatible offer. Both directions use
 // no_context_takeover, a reduced server window is declined
-func negotiateCompression(extHeaders []string) (responseValue string, ok bool) {
-	offers, err := httphead.ParseExtensions(extHeaders)
-	if err != nil {
-		return "", false
-	}
+func negotiateCompression(offers []httphead.Extension) (responseValue string, ok bool) {
 	_, resp, ok := httphead.NegotiateDeflate(offers, httphead.DeflateConfig{
 		ServerNoContextTakeover:    true,
 		ClientNoContextTakeover:    true,
@@ -40,17 +36,6 @@ func clientDeflateOffer() string {
 		ServerNoContextTakeover: true,
 		ClientNoContextTakeover: true,
 	})
-}
-
-// applyDeflateResponse parses the server's extension response and reports whether
-// permessage-deflate was accepted
-func applyDeflateResponse(extHeaders []string) bool {
-	exts, err := httphead.ParseExtensions(extHeaders)
-	if err != nil {
-		return false
-	}
-	_, ok := httphead.AcceptDeflateResponse(exts)
-	return ok
 }
 
 // enableCompression turns on permessage-deflate for reading and writing at the

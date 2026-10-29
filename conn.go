@@ -75,7 +75,8 @@ type connOpts struct {
 //
 // The write path is mutex-serialized, so control writes (close, ping, pong) are
 // safe to issue concurrently with a streaming writer. The read path is
-// single-goroutine: do not read from more than one goroutine at a time
+// single-goroutine: do not read from more than one goroutine at a time.
+// Engine connections are write-only and reject per-connection deadlines.
 type Conn struct {
 	conn        net.Conn // underlying transport
 	isServer    bool     // true on the server side, so clients mask outgoing frames
@@ -87,7 +88,8 @@ type Conn struct {
 	// closeSent is set once a close frame has been written. Atomic so the engine's
 	// off-loop bypass (queuePong / queueClose) observes it lock-free without c.mu.
 	// Every other access stays under c.mu
-	closeSent atomic.Bool
+	closeSent       atomic.Bool
+	transportClosed atomic.Bool // CloseNow was called, even if a writer still holds mu
 
 	writeBuf        []byte // staging buffer for outgoing data-message frames
 	writeBufferSize int    // configured capacity target for writeBuf
@@ -109,9 +111,11 @@ type Conn struct {
 
 	flatePool *pmd.Pool // codec pool resolved once from the configured flate factory
 
-	writeCompBuf   []byte // compression output buffer for whole-message writes
-	writerCompBuf  []byte // compression output buffer for the streaming writer
-	writerCompress bool   // whether the in-progress streamed message is being compressed
+	writeCompBuf   []byte  // compression output buffer for whole-message writes
+	writerCompBuf  []byte  // plaintext accumulated by the compressed streaming writer
+	writerCompRef  *[]byte // pooled plaintext, returned when the writer completes
+	writerCompHint int     // previous body size, capped at the mid pool maximum
+	writerCompress bool    // whether the in-progress streamed message is being compressed
 
 	writeCompRef *[]byte // pooled buffer borrowed for compression output, returned when done
 
@@ -217,7 +221,8 @@ func (c *Conn) Subprotocol() string { return c.subprotocol }
 
 // NetConn returns the underlying network connection. Reading from or writing to
 // it directly bypasses framing and corrupts the WebSocket stream. It is intended
-// for deadline control and inspection only
+// for deadline control and inspection on blocking connections. Engine connections
+// return a transport view with the same read and deadline restrictions as Conn.
 func (c *Conn) NetConn() net.Conn {
 	// c.conn may be a prefixConn wrapping buffered post-handshake bytes for the
 	// framing reader. Unwrap it so callers see the real transport
@@ -258,9 +263,10 @@ func (c *Conn) SetCompressedReadLimit(limit int64) {
 	c.compressedReadLimit.Store(limit)
 }
 
-// Close sends a close frame with the given status code and reason and returns
-// once it has been written. It is idempotent: a redundant close after one has
-// already been sent reports no error. An invalid status code is rejected with
+// Close sends a close frame with the given status code and reason. On an Engine
+// connection it returns after queue admission, without waiting for a socket flush.
+// It does not wait for the peer's reply or close the transport. Use CloseNow for
+// transport teardown. An invalid status code is rejected with
 // ErrInvalidCloseCode before anything reaches the wire. A reason longer than 123
 // bytes is truncated on a UTF-8 rune boundary so it plus the 2-byte code fits the
 // 125-byte control-frame limit
@@ -278,17 +284,28 @@ func (c *Conn) Close(code StatusCode, reason string) error {
 // CloseNow closes a blocking connection immediately without sending a close
 // frame. On an Engine connection it schedules teardown on the owning event loop
 // and returns before HandleClose runs
-func (c *Conn) CloseNow() error { return c.conn.Close() }
+func (c *Conn) CloseNow() error {
+	c.transportClosed.Store(true)
+	err := c.conn.Close()
+	// A custom compressor may still hold the write lock after transport close
+	if c.mu.TryLock() {
+		c.abortWriterLocked()
+		c.unlock()
+	}
+	return err
+}
 
 func (c *Conn) lock() { c.mu.Lock() }
 
 func (c *Conn) unlock() { c.mu.Unlock() }
 
-// checkWritable returns the sticky write error, errCloseSent, or nil. Callers
-// must hold the write mutex
+// checkWritable reports terminal write state while the write mutex is held
 func (c *Conn) checkWritable() error {
 	if c.writeErr != nil {
 		return c.writeErr
+	}
+	if c.transportClosed.Load() {
+		return net.ErrClosed
 	}
 	if c.closeSent.Load() {
 		return errCloseSent
@@ -301,6 +318,7 @@ func (c *Conn) checkWritable() error {
 func (c *Conn) write(p []byte) error {
 	if _, err := c.conn.Write(p); err != nil {
 		c.writeErr = err
+		c.abortWriterLocked()
 		return err
 	}
 	return nil
@@ -353,6 +371,7 @@ func (c *Conn) writeControlLocked(op frame.Opcode, data []byte) error {
 	// writeErr first, so a failed write is still surfaced
 	if op == frame.OpClose {
 		c.closeSent.Store(true)
+		c.abortWriterLocked()
 	}
 	if err := c.write(c.controlBuf[start : frame.MaxHeaderSize+len(data)]); err != nil {
 		return err

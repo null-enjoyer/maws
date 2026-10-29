@@ -2,6 +2,7 @@ package pmd
 
 import (
 	"compress/flate"
+	"encoding/binary"
 	"io"
 	"math/bits"
 )
@@ -11,24 +12,36 @@ import (
 type deflateBoundary struct {
 	src     []byte
 	pos     int
-	bits    uint32
+	bits    uint64
 	nbits   uint
 	err     error
 	decoded int
 	limit   int
 }
 
-func (s *deflateBoundary) take(n uint) uint32 {
-	for s.nbits < n {
-		if s.pos == len(s.src) {
-			s.err = io.ErrUnexpectedEOF
-			return 0
-		}
-		s.bits |= uint32(s.src[s.pos]) << s.nbits
+// fill prefetches wire bytes while offset discounts unread whole bytes
+func (s *deflateBoundary) fill(n uint) {
+	if s.nbits < n && len(s.src)-s.pos >= 4 {
+		s.bits |= uint64(binary.LittleEndian.Uint32(s.src[s.pos:])) << s.nbits
+		s.pos += 4
+		s.nbits += 32
+	}
+	for s.nbits < n && s.pos < len(s.src) {
+		s.bits |= uint64(s.src[s.pos]) << s.nbits
 		s.pos++
 		s.nbits += 8
 	}
-	v := s.bits & (1<<n - 1)
+}
+
+func (s *deflateBoundary) take(n uint) uint32 {
+	if s.nbits < n {
+		s.fill(n)
+		if s.nbits < n {
+			s.err = io.ErrUnexpectedEOF
+			return 0
+		}
+	}
+	v := uint32(s.bits & (1<<n - 1))
 	s.bits >>= n
 	s.nbits -= n
 	return v
@@ -225,10 +238,8 @@ func (h *boundaryCodes) init(lengths []uint8) bool {
 }
 
 func (h *boundaryCodes) read(s *deflateBoundary) int {
-	for s.nbits < 9 && s.pos < len(s.src) {
-		s.bits |= uint32(s.src[s.pos]) << s.nbits
-		s.pos++
-		s.nbits += 8
+	if s.nbits < 9 {
+		s.fill(9)
 	}
 	entry := h.lookup[s.bits&511]
 	if n := uint(entry & 15); n != 0 && n <= s.nbits {

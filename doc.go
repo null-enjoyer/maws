@@ -1,9 +1,8 @@
-// Package maws is a fast, low-allocation WebSocket library for Go implementing
-// RFC 6455 (the WebSocket protocol) and RFC 7692 (permessage-deflate
-// compression)
+// Package maws (Just Websocket Server) implements RFC 6455 WebSockets and
+// RFC 7692 permessage-deflate with blocking and Linux epoll server runtimes
 //
 // The package exposes three entry points layered over a single shared protocol
-// core, so server and client connections behave identically once established:
+// core:
 //
 //   - Upgrader promotes an incoming net/http request to a WebSocket Conn on the
 //     server side
@@ -18,14 +17,25 @@
 // and writes from its own goroutine using net-style deadlines. This is the right
 // default for most workloads
 //
+// Use one reader goroutine per connection. ReadMessage returns caller-owned
+// data, while ReadMessageInto can reuse the caller's buffer. NextReader handles
+// expire on the next message-reading call. Writes are serialized, but starting
+// a new message finalizes any open NextWriter. Applications must coordinate
+// writers that span multiple calls. An observed read error is terminal.
+//
 // For servers holding a very large number of mostly idle connections, the Engine
-// is an event-driven alternative. It uses epoll to service many connections from
-// a small worker pool, invoking a user Handler as messages arrive. Its Handler
-// runs on a shared event-loop goroutine and must not block, and the Conn it
-// receives is write-only (the loop drives reads). Writes enter a bounded queue,
-// and CloseNow schedules asynchronous teardown. Per-connection deadlines are not
-// supported. The Engine is Linux-only and serves plaintext ws:// connections;
-// the type is absent on other platforms, so referencing it there fails to compile
+// pins each connection to one epoll shard. Its callbacks run on that shard's
+// event-loop goroutine and must not block. Different shards may call the same
+// Handler concurrently. Callback data is borrowed for the duration of the call,
+// and the Conn is write-only. Writes attempt a nonblocking send and queue any
+// unsent bytes within a per-connection limit. Per-connection deadlines are not
+// supported. The Engine serves plaintext ws:// connections and is absent on
+// other platforms.
+//
+// Close sends a close frame, or admits it to an Engine queue, without waiting
+// for a peer reply. CloseNow closes a blocking transport immediately or schedules
+// Engine teardown. Engine.Close waits for its shard loops and callbacks, so call
+// it outside those callbacks.
 //
 // # Compression
 //
@@ -38,8 +48,13 @@
 // engine. Implementations may emit different interoperable RFC 1951 streams. Any
 // implementation satisfying FlateFactory may be supplied
 //
+// Compressed reads inflate a complete message before delivering its contents.
+// Compressed NextWriter calls collect plaintext until finalization. These paths
+// use memory proportional to message size. Decoded-size and compressed-input
+// limits bound inbound resources independently.
+//
 // # Allocations
 //
-// The hot read and write paths avoid per-message heap allocations, a property
-// enforced by allocation tests in the package
+// Allocation tests cover uncompressed writes, reusable read buffers and streaming
+// readers. ReadMessage allocates caller-owned storage for each nonempty message
 package maws

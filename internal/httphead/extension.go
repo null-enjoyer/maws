@@ -26,12 +26,16 @@ type ExtensionParam struct {
 }
 
 // ParseExtensions parses the Sec-WebSocket-Extensions header field values into
-// an ordered list of extensions, returning an error on malformed input
+// an ordered list of extensions, subject to the handshake list limits
 func ParseExtensions(values []string) ([]Extension, error) {
+	if err := checkHeaderListBytes(values); err != nil {
+		return nil, err
+	}
 	var exts []Extension
+	params := 0
 	for _, v := range values {
 		s := extScanner{s: v}
-		if err := s.parseInto(&exts); err != nil {
+		if err := s.parseInto(&exts, &params); err != nil {
 			return nil, err
 		}
 	}
@@ -90,7 +94,7 @@ func (p *extScanner) readQuotedString() (string, error) {
 	return "", errMalformedExtension
 }
 
-func (p *extScanner) parseInto(exts *[]Extension) error {
+func (p *extScanner) parseInto(exts *[]Extension, params *int) error {
 	for {
 		p.skipOWS()
 		if p.i >= len(p.s) {
@@ -103,6 +107,9 @@ func (p *extScanner) parseInto(exts *[]Extension) error {
 		name := p.readToken()
 		if name == "" {
 			return errMalformedExtension
+		}
+		if len(*exts) == MaxExtensions {
+			return ErrHeaderListLimit
 		}
 		ext := Extension{Name: name}
 		for {
@@ -122,6 +129,9 @@ func (p *extScanner) parseInto(exts *[]Extension) error {
 			pname := p.readToken()
 			if pname == "" {
 				return errMalformedExtension
+			}
+			if *params == MaxExtensionParams {
+				return ErrHeaderListLimit
 			}
 			param := ExtensionParam{Name: pname}
 			p.skipOWS()
@@ -145,6 +155,7 @@ func (p *extScanner) parseInto(exts *[]Extension) error {
 					param.Value, param.HasValue = val, true
 				}
 			}
+			(*params)++
 			ext.Params = append(ext.Params, param)
 		}
 		*exts = append(*exts, ext)

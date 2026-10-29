@@ -141,7 +141,10 @@ func TestParseTokenList(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := ParseTokenList(tt.values)
+			got, err := ParseTokenList(tt.values)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if len(got) != len(tt.want) {
 				t.Fatalf("ParseTokenList(%q) = %q, want %q", tt.values, got, tt.want)
 			}
@@ -198,7 +201,10 @@ func TestSelectSubprotocol(t *testing.T) {
 
 func TestSelectSubprotocolFromMultipleHeaders(t *testing.T) {
 	headerValues := []string{"chat, superchat", "v2.chat"}
-	clientOffered := ParseTokenList(headerValues)
+	clientOffered, err := ParseTokenList(headerValues)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if got := SelectSubprotocol([]string{"v2.chat", "chat"}, clientOffered); got != "v2.chat" {
 		t.Errorf("SelectSubprotocol over parsed headers = %q, want %q", got, "v2.chat")

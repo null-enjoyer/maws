@@ -7,8 +7,35 @@ import (
 	"crypto/rand"
 	"crypto/sha1"
 	"encoding/base64"
+	"errors"
 	"strings"
 )
+
+// Handshake list limits bound parsing work and retained token/parameter slices.
+// Byte accounting includes one comma between repeated field values.
+const (
+	MaxHeaderListBytes = 16 << 10
+	MaxTokenListTokens = 128
+	MaxExtensions      = 32
+	MaxExtensionParams = 128
+)
+
+// ErrHeaderListLimit reports an oversized handshake header list
+var ErrHeaderListLimit = errors.New("websocket: handshake header list exceeds resource limits")
+
+func checkHeaderListBytes(values []string) error {
+	remaining := MaxHeaderListBytes
+	for i, v := range values {
+		if i > 0 {
+			remaining--
+		}
+		if len(v) > remaining {
+			return ErrHeaderListLimit
+		}
+		remaining -= len(v)
+	}
+	return nil
+}
 
 // keyGUID is the fixed RFC 6455 magic appended to Sec-WebSocket-Key before hashing
 const keyGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -61,8 +88,11 @@ func TokenListContains(values []string, token string) bool {
 }
 
 // ParseTokenList splits comma-separated header field values into trimmed,
-// non-empty tokens in order
-func ParseTokenList(values []string) []string {
+// non-empty tokens in order, subject to the handshake list limits
+func ParseTokenList(values []string) ([]string, error) {
+	if err := checkHeaderListBytes(values); err != nil {
+		return nil, err
+	}
 	var tokens []string
 	for _, v := range values {
 		for len(v) > 0 {
@@ -73,11 +103,14 @@ func ParseTokenList(values []string) []string {
 				elem, v = v, ""
 			}
 			if elem = trimOWS(elem); elem != "" {
+				if len(tokens) == MaxTokenListTokens {
+					return nil, ErrHeaderListLimit
+				}
 				tokens = append(tokens, elem)
 			}
 		}
 	}
-	return tokens
+	return tokens, nil
 }
 
 // SelectSubprotocol returns the first server-preferred subprotocol also offered

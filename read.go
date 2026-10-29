@@ -300,7 +300,8 @@ func (c *Conn) drainValidate(n int64) error {
 // NextReader advances to the next data message and returns its type along with an
 // io.Reader that streams that message's payload (unmasked, and decompressed when
 // permessage-deflate is in use). The reader is valid only until the next call to
-// NextReader, ReadMessage, or ReadMessageInto. A superseded reader returns io.EOF
+// NextReader, ReadMessage, or ReadMessageInto. A superseded reader returns io.EOF.
+// Compressed messages are fully inflated before the reader delivers any bytes.
 //
 // Any read error is terminal for the read side and is latched: a read that fails
 // mid-frame - including a read deadline firing - leaves framing at an arbitrary
@@ -389,9 +390,8 @@ func (c *Conn) readPayload(p []byte) (int, error) {
 }
 
 // WriteTo implements io.WriterTo for one message, draining the remaining payload
-// into w without an intermediate copy so io.Copy dispatches here instead of
-// allocating its own 32 KiB scratch. A stale or finished reader reports (0, nil).
-// Buffered bytes are served from bufio, large frames stream through a pooled scratch
+// into w through pooled scratch that protects reader storage from writer reentry.
+// io.Copy avoids allocating its own scratch. A stale or finished reader reports (0, nil).
 func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 	c := r.c
 	if r.gen != c.readerGen {
