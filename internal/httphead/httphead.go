@@ -43,10 +43,29 @@ const keyGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 // ComputeAcceptKey derives the Sec-WebSocket-Accept value from the client's
 // Sec-WebSocket-Key per RFC 6455: base64(SHA1(key + keyGUID))
 func ComputeAcceptKey(key string) string {
+	var encoded [28]byte
+	return string(AppendAcceptKey(encoded[:0], key))
+}
+
+// AppendAcceptKey appends the RFC 6455 accept token to dst
+func AppendAcceptKey(dst []byte, key string) []byte {
+	sum := acceptKeySum(key)
+	return base64.StdEncoding.AppendEncode(dst, sum[:])
+}
+
+func acceptKeySum(key string) [sha1.Size]byte {
+	if len(key) == 24 {
+		var input [24 + len(keyGUID)]byte
+		copy(input[:], key)
+		copy(input[24:], keyGUID)
+		return sha1.Sum(input[:])
+	}
 	h := sha1.New()
 	h.Write([]byte(key))
 	h.Write([]byte(keyGUID))
-	return base64.StdEncoding.EncodeToString(h.Sum(nil))
+	var sum [sha1.Size]byte
+	h.Sum(sum[:0])
+	return sum
 }
 
 // GenerateKey returns a fresh base64 Sec-WebSocket-Key from 16 random bytes
@@ -64,8 +83,9 @@ func IsValidKey(key string) bool {
 	if len(key) != 24 {
 		return false
 	}
-	p, err := base64.StdEncoding.DecodeString(key)
-	return err == nil && len(p) == 16
+	var decoded [18]byte
+	n, err := base64.StdEncoding.Decode(decoded[:], []byte(key))
+	return err == nil && n == 16
 }
 
 // TokenListContains reports whether token appears (case-insensitively) across
