@@ -121,7 +121,10 @@ var lengthBases = [...]int{3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 
 
 func (s *deflateBoundary) compressed(literal, distance *boundaryCodes) {
 	for s.err == nil {
-		symbol := literal.read(s)
+		symbol := literal.readBuffered(s)
+		if symbol < 0 {
+			symbol = literal.read(s)
+		}
 		switch {
 		case symbol < 256:
 			s.output(1)
@@ -135,7 +138,10 @@ func (s *deflateBoundary) compressed(literal, distance *boundaryCodes) {
 				length += int(s.take(uint((symbol - 261) / 4)))
 			}
 			s.output(length)
-			dist := distance.read(s)
+			dist := distance.readBuffered(s)
+			if dist < 0 {
+				dist = distance.read(s)
+			}
 			if dist >= 30 {
 				s.err = flate.CorruptInputError(s.offset())
 			} else if dist >= 4 {
@@ -235,6 +241,21 @@ func (h *boundaryCodes) init(lengths []uint8) bool {
 		next[n]++
 	}
 	return true
+}
+
+// readBuffered decodes a short code from prefetched bits, or returns -1
+func (h *boundaryCodes) readBuffered(s *deflateBoundary) int {
+	if s.nbits < 9 {
+		return -1
+	}
+	entry := h.lookup[s.bits&511]
+	n := uint(entry & 15)
+	if n == 0 {
+		return -1
+	}
+	s.bits >>= n
+	s.nbits -= n
+	return int(entry >> 4)
 }
 
 func (h *boundaryCodes) read(s *deflateBoundary) int {
