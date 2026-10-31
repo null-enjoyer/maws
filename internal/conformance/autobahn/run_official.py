@@ -86,13 +86,24 @@ def run(directory):
                     time.sleep(0.05)
             with (directory / "wstest.log").open("w") as log:
                 subprocess.run([
-                    "docker", "run", "--rm", "--name", container, "--network", "host",
+                    "docker", "run", "--name", container, "--network", "host",
                     "--platform", "linux/amd64", "--user", f"{os.getuid()}:{os.getgid()}",
                     "-v", f"{config_path}:/config/fuzzingclient.json:ro",
                     "-v", f"{directory}:/reports", IMAGE,
                     "wstest", "-m", "fuzzingclient", "-s", "/config/fuzzingclient.json",
                 ], stdout=log, stderr=subprocess.STDOUT, check=True)
         finally:
+            try:
+                inspected = subprocess.run(
+                    ["docker", "inspect", "--format", "{{json .State}}", container],
+                    capture_output=True, text=True,
+                )
+                state = json.loads(inspected.stdout) if inspected.returncode == 0 else {
+                    "inspection_error": inspected.stderr.strip(),
+                }
+                (directory / "container-state.json").write_text(json.dumps(state, indent=2) + "\n")
+            except (OSError, ValueError) as error:
+                print(f"container state unavailable: {error}", flush=True)
             try:
                 subprocess.run(["docker", "rm", "-f", container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except OSError:
