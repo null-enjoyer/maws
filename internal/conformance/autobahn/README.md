@@ -66,6 +66,8 @@ python3 internal/conformance/autobahn/run_official.py /tmp/maws-autobahn-report
 The destination must not exist. The wrapper builds and starts the blocking and Engine servers,
 runs the pinned official image, validates the JSON verdicts and stops both servers. It records
 server logs, `wstest.log`, the effective config, and HTML/JSON reports under `server/`.
+Docker exit state is saved in `container-state.json` before cleanup, including its exit code
+and OOM flag, so a killed test container can be distinguished from protocol verdict failures.
 A container exit code of zero alone is not a pass: missing cases, unexpected declines and failed
 close verdicts make the wrapper fail. Existing reports can be checked again:
 
