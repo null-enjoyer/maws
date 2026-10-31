@@ -204,3 +204,34 @@ func TestBoundaryTruncatedDynamicTablePreservesCorruptError(t *testing.T) {
 		t.Fatalf("truncated dynamic table: %v", err)
 	}
 }
+
+func TestBoundaryBufferedLookupPreservesBits(t *testing.T) {
+	var longCodes boundaryCodes
+	var lengths [257]uint8
+	for i := range 15 {
+		lengths[i] = uint8(i + 1)
+	}
+	lengths[256] = 15
+	if !longCodes.init(lengths[:]) {
+		t.Fatal("invalid test tree")
+	}
+	for _, codes := range []*boundaryCodes{&fixedLiteralCodes, &fixedDistanceCodes, &longCodes} {
+		for available := uint(0); available <= 40; available++ {
+			for prefix := uint64(0); prefix < 512; prefix++ {
+				before := deflateBoundary{bits: 0xa39b156800 | prefix, nbits: available}
+				fast, reference := before, before
+				got := codes.readBuffered(&fast)
+				if got < 0 {
+					if fast.bits != before.bits || fast.nbits != before.nbits || fast.err != nil {
+						t.Fatalf("fallback mutated state: bits=%d available=%d", prefix, available)
+					}
+					continue
+				}
+				want := codes.read(&reference)
+				if got != want || fast.bits != reference.bits || fast.nbits != reference.nbits || reference.err != nil {
+					t.Fatalf("bits=%d available=%d: got=%d want=%d", prefix, available, got, want)
+				}
+			}
+		}
+	}
+}
