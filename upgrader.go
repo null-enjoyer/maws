@@ -167,7 +167,7 @@ func (u *Upgrader) handshake(w http.ResponseWriter, r *http.Request) (net.Conn, 
 	// Write the 101 by hand: after hijacking the ResponseWriter is unusable
 	var resp []byte
 	if brw != nil && brw.Writer != nil {
-		resp = brw.Writer.AvailableBuffer()
+		resp = brw.AvailableBuffer()
 	}
 	resp = append(resp, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "...)
 	resp = httphead.AppendAcceptKey(resp, challengeKey)
