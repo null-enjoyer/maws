@@ -65,14 +65,21 @@ func (p *extScanner) readToken() string {
 // its unescaped contents, enforcing the RFC 7230 quoted-pair and qdtext grammars
 func (p *extScanner) readQuotedString() (string, error) {
 	p.i++
+	start := p.i
 	var b strings.Builder
 	for p.i < len(p.s) {
 		c := p.s[p.i]
 		switch {
 		case c == '"':
+			value := p.s[start:p.i]
 			p.i++
+			if b.Len() == 0 {
+				return value, nil
+			}
+			b.WriteString(value)
 			return b.String(), nil
 		case c == '\\':
+			b.WriteString(p.s[start:p.i])
 			p.i++
 			if p.i >= len(p.s) {
 				return "", errMalformedExtension
@@ -83,9 +90,9 @@ func (p *extScanner) readQuotedString() (string, error) {
 			}
 			b.WriteByte(q)
 			p.i++
+			start = p.i
 		case c == '\t' || c == ' ' || c == 0x21 ||
 			(c >= 0x23 && c <= 0x5b) || (c >= 0x5d && c <= 0x7e) || c >= 0x80:
-			b.WriteByte(c)
 			p.i++
 		default:
 			return "", errMalformedExtension
