@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/null-enjoyer/maws/internal/httphead"
+	"github.com/null-enjoyer/maws/internal/pool"
 )
 
 // Upgrader promotes an HTTP request into a server-side WebSocket Conn by
@@ -164,11 +165,10 @@ func (u *Upgrader) handshake(w http.ResponseWriter, r *http.Request) (net.Conn, 
 		return rejectErr(w, http.StatusInternalServerError, err.Error())
 	}
 
-	// Write the 101 by hand: after hijacking the ResponseWriter is unusable
-	var resp []byte
-	if brw != nil && brw.Writer != nil {
-		resp = brw.AvailableBuffer()
-	}
+	// Use temporary scratch for the 101 response. The hijacked writer can
+	// remain live for the connection lifetime.
+	responseBuf := pool.Get(256)
+	resp := (*responseBuf)[:0]
 	resp = append(resp, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "...)
 	resp = httphead.AppendAcceptKey(resp, challengeKey)
 	resp = append(resp, "\r\n"...)
@@ -183,7 +183,9 @@ func (u *Upgrader) handshake(w http.ResponseWriter, r *http.Request) (net.Conn, 
 		resp = append(resp, "\r\n"...)
 	}
 	resp = append(resp, "\r\n"...)
-	if _, err := netConn.Write(resp); err != nil {
+	_, err = netConn.Write(resp)
+	pool.Put(responseBuf)
+	if err != nil {
 		_ = netConn.Close()
 		return nil, nil, "", false, err
 	}

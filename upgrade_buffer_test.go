@@ -65,11 +65,19 @@ func TestHandshakeHijackedBuffers(t *testing.T) {
 			if _, err := reader.Peek(11); err != nil {
 				t.Fatal(err)
 			}
+			var unusedWriterBuffer []byte
 			var writer *bufio.Writer
 			if tt.writerSize != 0 {
 				writer = bufio.NewWriterSize(conn, tt.writerSize)
 				if _, err := writer.WriteString("pending"); err != nil {
 					t.Fatal(err)
+				}
+			}
+			if writer != nil {
+				unusedWriterBuffer = writer.AvailableBuffer()
+				unusedWriterBuffer = unusedWriterBuffer[:cap(unusedWriterBuffer)]
+				for i := range unusedWriterBuffer {
+					unusedWriterBuffer[i] = 0xa5
 				}
 			}
 			hijacker := &bufferedHijacker{httptest.NewRecorder(), conn, &bufio.ReadWriter{Reader: reader, Writer: writer}}
@@ -78,6 +86,11 @@ func TestHandshakeHijackedBuffers(t *testing.T) {
 			r.Header.Set("Sec-WebSocket-Extensions", `permessage-deflate; client_max_window_bits="15"`)
 			u := &Upgrader{Subprotocols: []string{tt.protocol}, Compression: true}
 			nc, br, protocol, compressed, err := u.handshake(hijacker, r)
+			for i, value := range unusedWriterBuffer {
+				if value != 0xa5 {
+					t.Fatalf("handshake touched unused hijacked writer buffer at byte %d", i)
+				}
+			}
 			if tt.writeError {
 				if !errors.Is(err, writeErr) || !conn.closed || nc != nil {
 					t.Fatalf("write failure: conn=%v closed=%v err=%v", nc, conn.closed, err)
