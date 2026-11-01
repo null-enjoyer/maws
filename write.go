@@ -407,3 +407,25 @@ func (w *messageWriter) Close() error {
 	c.writerOpen = false
 	return c.finishWriterLocked()
 }
+
+// takeInflated moves a complete pooled message into an empty compressed writer.
+// The read side owns src exclusively. No transport or codec callbacks run here.
+func (w *messageWriter) takeInflated(src *Conn) (bool, error) {
+	c := w.c
+	c.lock()
+	defer c.unlock()
+	if !w.valid() {
+		return true, errWriteClosed
+	}
+	if !c.writerCompress || len(c.writerCompBuf) != 0 || src.readInflatedPos != 0 || src.readInflatedRef == nil {
+		return false, nil
+	}
+	if err := c.checkWritable(); err != nil {
+		c.abortWriterLocked()
+		return true, err
+	}
+	c.releaseWriterComp()
+	c.writerCompBuf, c.writerCompRef = src.readInflated, src.readInflatedRef
+	src.readInflated, src.readInflatedRef = nil, nil
+	return true, nil
+}
