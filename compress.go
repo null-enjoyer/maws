@@ -346,6 +346,25 @@ func (c *Conn) writeInflatedTo(w io.Writer, gen uint64) (int64, error) {
 		c.readInflatedPos = 0
 		c.readInflateDone = true
 	}
+	if gen != c.readerGen {
+		return 0, nil
+	}
+	if c.readInflatedPos >= len(c.readInflated) {
+		c.readMsgType = 0
+		c.endInflated()
+		return 0, nil
+	}
+	if target, ok := w.(*messageWriter); ok && c.readInflatedRef != nil {
+		n := len(c.readInflated)
+		if taken, err := target.takeInflated(c); taken {
+			if err != nil {
+				return 0, err
+			}
+			c.readMsgType = 0
+			c.endInflated()
+			return int64(n), nil
+		}
+	}
 	// w.Write is user code and may re-enter the Conn (NextReader plus a partial Read
 	// of the next message), which recycles c.readInflated's backing array. Copy each
 	// chunk into this pooled scratch and hand w the copy, never the connection-owned
