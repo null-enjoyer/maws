@@ -2,6 +2,7 @@ package proto
 
 import (
 	"encoding/binary"
+	"io"
 	"math"
 	"math/bits"
 
@@ -85,6 +86,23 @@ type Parser struct {
 // NewParser returns a push-mode Parser configured by cfg
 func NewParser(cfg Config) *Parser {
 	return &Parser{cfg: cfg, flatePool: pmd.PoolFor(cfg.FlateFactory)}
+}
+
+// Close releases retained buffers and makes further Parse calls fail.
+// Call only after Parse and its callbacks have returned.
+func (p *Parser) Close() {
+	p.releaseMsgRefs()
+	p.releaseCompRef()
+	if p.inflatedRef != nil {
+		pool.PutMid(p.inflatedRef)
+		p.inflatedRef = nil
+	}
+	p.msgBuf, p.compBuf, p.inflated = nil, nil, nil
+	p.msgType, p.remaining = 0, 0
+	p.inFrame = false
+	if p.fatalErr == nil {
+		p.fatalErr = io.ErrClosedPipe
+	}
 }
 
 // InMessage reports whether the parser is partway through a (possibly

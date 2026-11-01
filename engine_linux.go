@@ -637,11 +637,18 @@ func (s *shard) teardown(ec *engineConn, cause error) {
 	}
 	ec.wmu.Lock()
 	ec.closed = true
+	ec.wq = nil
+	ec.woff = 0
+	ec.epolloutArmed = false
 	if s.poller != nil {
 		_ = s.poller.Del(ec.fd)
 	}
 	_ = syscall.Close(ec.fd)
 	ec.wmu.Unlock()
+	if ec.parser != nil {
+		ec.parser.Close()
+		ec.parser = nil
+	}
 	atomic.AddInt64(&s.count, -1)
 	if ch := ec.shard.e.closeHandler; ch != nil {
 		if ec.closeCause != nil {
