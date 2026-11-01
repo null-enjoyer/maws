@@ -590,6 +590,18 @@ func (c *Conn) readMessageBuf(buf []byte) (MessageType, []byte, error) {
 	} else {
 		buf = buf[:0]
 	}
+	if c.readCompressed {
+		data, err := c.inflateMessageInto(buf)
+		if err != nil {
+			return mt, data, err
+		}
+		c.readMsgType = 0
+		c.endInflated()
+		if len(data) > c.readPeakHint {
+			c.readPeakHint = len(data)
+		}
+		return mt, data, nil
+	}
 	for {
 		if len(buf) == cap(buf) {
 			// The declared remaining is a meaningful final-size bound only on a single

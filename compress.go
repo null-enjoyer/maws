@@ -268,6 +268,23 @@ func (c *Conn) inflateMessage() ([]byte, error) {
 	out, err := c.decompress(comp)
 	// The compressed bytes are dead once inflation has read them
 	c.releaseComp()
+	return c.checkInflatedMessage(out, err)
+}
+
+// inflateMessageInto decodes into caller-owned storage without retaining it
+func (c *Conn) inflateMessageInto(dst []byte) ([]byte, error) {
+	comp, err := c.collectCompressed()
+	if err != nil {
+		c.releaseComp()
+		return nil, err
+	}
+	out, err := c.flatePool.Decompress(dst[:0], comp, c.decompressCap())
+	c.releaseComp()
+	return c.checkInflatedMessage(out, err)
+}
+
+// checkInflatedMessage applies the shared error and text-validation rules
+func (c *Conn) checkInflatedMessage(out []byte, err error) ([]byte, error) {
 	if err != nil {
 		if err == pmd.ErrTooLarge {
 			_ = c.writeControl(frame.OpClose, formatClose(StatusMessageTooBig, ""))
@@ -280,8 +297,7 @@ func (c *Conn) inflateMessage() ([]byte, error) {
 		c.readUTF8.Reset()
 		if !c.readUTF8.Feed(out) || !c.readUTF8.Done() {
 			_ = c.writeControl(frame.OpClose, formatClose(StatusInvalidPayload, "invalid UTF-8"))
-			// out backs the pooled inflate buffer, so hand it back before the read side
-			// latches the fatal error that stops beginMessage from ever reclaiming it
+			// Return any internal inflate buffer before latching the fatal read error
 			c.releaseInflated()
 			return nil, c.fatalReadError(errInvalidUTF8)
 		}
