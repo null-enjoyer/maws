@@ -374,6 +374,9 @@ func (s *shard) loop() {
 		}
 		n, err := s.poller.Wait(s.ready, timeout)
 		if err != nil {
+			s.regMu.Lock()
+			s.stopping.Store(true)
+			s.regMu.Unlock()
 			s.runTasks()
 			s.shutdownConns()
 			return
