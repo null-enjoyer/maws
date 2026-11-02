@@ -15,7 +15,10 @@ import (
 	"github.com/null-enjoyer/maws/internal/proto"
 )
 
-const diffReadLimit = 4096
+const (
+	diffReadLimit           = 4096
+	diffCompressedReadLimit = 8192
+)
 
 type df struct {
 	fin              bool
@@ -131,8 +134,9 @@ func (c *replayConn) SetWriteDeadline(t time.Time) error { return nil }
 func runBlocking(corpus []byte, deflate bool) diffResult {
 	tr := &replayConn{rd: bytes.NewReader(append([]byte(nil), corpus...))}
 	c := newConn(tr, bufio.NewReader(tr), true, connOpts{
-		maxMessageSize: diffReadLimit,
-		compression:    deflate,
+		maxMessageSize:           diffReadLimit,
+		maxCompressedMessageSize: diffCompressedReadLimit,
+		compression:              deflate,
 	})
 	var res diffResult
 	for {
@@ -152,8 +156,9 @@ func runBlocking(corpus []byte, deflate bool) diffResult {
 func runBlockingWriteTo(corpus []byte, deflate bool) diffResult {
 	tr := &replayConn{rd: bytes.NewReader(append([]byte(nil), corpus...))}
 	c := newConn(tr, bufio.NewReader(tr), true, connOpts{
-		maxMessageSize: diffReadLimit,
-		compression:    deflate,
+		maxMessageSize:           diffReadLimit,
+		maxCompressedMessageSize: diffCompressedReadLimit,
+		compression:              deflate,
 	})
 	var res diffResult
 	for {
@@ -216,7 +221,8 @@ func (s *recSink) Control(op proto.Opcode, data []byte) error {
 }
 
 func runProto(corpus []byte, deflate bool) diffResult {
-	p := proto.NewParser(proto.Config{IsServer: true, Deflate: deflate, ReadLimit: diffReadLimit})
+	p := proto.NewParser(proto.Config{IsServer: true, Deflate: deflate, ReadLimit: diffReadLimit, CompressedReadLimit: diffCompressedReadLimit})
+	defer p.Close()
 	sink := &recSink{}
 	_, err := p.Parse(append([]byte(nil), corpus...), sink)
 	return diffResult{
@@ -230,7 +236,8 @@ func runProto(corpus []byte, deflate bool) diffResult {
 // exercise the split-header and coalesce/MaskCopy paths a whole-corpus Parse never
 // reaches. Parse consumes all input on success, so each chunk is fresh bytes
 func runProtoChunked(corpus []byte, deflate bool, chunk func([]byte) [][]byte) diffResult {
-	p := proto.NewParser(proto.Config{IsServer: true, Deflate: deflate, ReadLimit: diffReadLimit})
+	p := proto.NewParser(proto.Config{IsServer: true, Deflate: deflate, ReadLimit: diffReadLimit, CompressedReadLimit: diffCompressedReadLimit})
+	defer p.Close()
 	sink := &recSink{}
 	var err error
 	for _, part := range chunk(append([]byte(nil), corpus...)) {
@@ -313,7 +320,7 @@ func extractServerPongs(b []byte) [][]byte {
 	return pongs
 }
 
-func deflateBody(t *testing.T, src []byte) []byte {
+func deflateBody(t testing.TB, src []byte) []byte {
 	t.Helper()
 	comp, err := pmd.PoolFor(nil).Compress(nil, src, defaultCompressionLevel)
 	if err != nil {
@@ -322,9 +329,7 @@ func deflateBody(t *testing.T, src []byte) []byte {
 	return append([]byte(nil), comp...)
 }
 
-// TestDifferentialPullVsPush pins the pull-mode reader (read.go) and the push-mode
-// parser (internal/proto) to identical behavior over a shared frame corpus
-func TestDifferentialPullVsPush(t *testing.T) {
+func differentialVectors(t testing.TB) []diffVector {
 	const (
 		opCont   = byte(frame.OpContinuation)
 		opText   = byte(frame.OpText)
@@ -339,7 +344,7 @@ func TestDifferentialPullVsPush(t *testing.T) {
 	compFrag := deflateBody(t, []byte("fragment one / fragment two / fragment three / four"))
 	half := len(compFrag) / 2
 
-	vectors := []diffVector{
+	return []diffVector{
 		{"text-hello", false, df{fin: true, opcode: opText, masked: true, payload: []byte("hello")}.bytes()},
 		{"binary", false, df{fin: true, opcode: opBinary, masked: true, payload: []byte{0x00, 0x01, 0x02, 0xff}}.bytes()},
 		{"text-empty", false, df{fin: true, opcode: opText, masked: true, payload: nil}.bytes()},
@@ -408,7 +413,11 @@ func TestDifferentialPullVsPush(t *testing.T) {
 		)},
 	}
 
-	for _, v := range vectors {
+}
+
+// TestDifferentialPullVsPush compares both drivers on the shared frame corpus
+func TestDifferentialPullVsPush(t *testing.T) {
+	for _, v := range differentialVectors(t) {
 		t.Run(v.name, func(t *testing.T) {
 			pull := runBlocking(v.frames, v.deflate)
 			push := runProto(v.frames, v.deflate)

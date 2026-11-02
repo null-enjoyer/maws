@@ -69,3 +69,15 @@ This repo uses [Conventional Commits](https://www.conventionalcommits.org/). Use
 as `feat:`, `fix:`, `test:`, `docs:`, `refactor:`, `chore:`, or `perf:`. Keep the subject line
 under 72 characters.
 
+
+For bounded pull/push protocol fuzzing, run from the repository root:
+
+```sh
+GOMAXPROCS=4 go test . -run '^$' -fuzz '^FuzzDifferentialPullVsPush$' -fuzztime=10m -parallel=4
+```
+
+The target caps wire inputs at 8 KiB, decoded messages at 4 KiB and compressed
+messages at 8 KiB. It compares messages, ping replies and terminal errors across
+whole-message reads, streaming WriteTo, and whole/chunked push-parser feeds.
+Go saves failing inputs under `testdata/fuzz/FuzzDifferentialPullVsPush/`.
+Do not fuzz concurrently with performance measurements.

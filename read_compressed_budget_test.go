@@ -12,7 +12,7 @@ import (
 	"github.com/null-enjoyer/maws/internal/proto"
 )
 
-func flushPerByte(t *testing.T, src []byte) []byte {
+func flushPerByte(t testing.TB, src []byte) []byte {
 	t.Helper()
 	var wire bytes.Buffer
 	w, err := flate.NewWriter(&wire, flate.BestSpeed)
