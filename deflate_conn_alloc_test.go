@@ -64,7 +64,8 @@ func TestDeflateCorpusRatios(t *testing.T) {
 	}
 }
 
-// TestConnDeflateReadBytesPerOp pins the bytes the pull-mode read path allocates per compressed message: both deflate buffers are presized and pooled, so anything past the caller-owned buffer means one regrew from scratch
+// TestConnDeflateReadBytesPerOp bounds allocations for compressed whole-message reads
+// to the caller-owned payload plus codec and framing overhead
 func TestConnDeflateReadBytesPerOp(t *testing.T) {
 	if raceEnabled {
 		t.Skip("bytes/op measurement is unreliable under -race (codec pool churn)")

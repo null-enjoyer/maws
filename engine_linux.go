@@ -193,11 +193,8 @@ func (e *Engine) register(netConn net.Conn, br *bufio.Reader, subprotocol string
 		deflate:     compressed,
 	}
 
-	// The shutdown recheck and the enqueue are atomic under regMu against
-	// Engine.Close, which sets s.stopping under the same lock. Either we observe
-	// stopping and drop the fd, or we enqueue before Close sets it and the
-	// loop's final runTasks drains the task (registerConn then closes the fd
-	// itself, since it re-checks stopping). Neither path can strand a duped fd
+	// The shutdown recheck and enqueue are atomic under regMu. Rejected registrations
+	// close their fd, and enqueued work is processed before shutdown completes.
 	s.regMu.Lock()
 	if e.closed.Load() || s.stopping.Load() {
 		s.regMu.Unlock()
@@ -494,9 +491,8 @@ func (s *shard) onReadable(ec *engineConn) {
 			if ec.tornDown.Load() {
 				return
 			}
-			// Short read between messages means the socket is almost certainly
-			// drained, so return without a speculative extra read. feed always built
-			// the parser - the nil check only guards future reordering
+			// A short read between messages permits yielding without another read
+			// under level-triggered epoll
 			if n < len(s.readBuf) && (ec.parser == nil || !ec.parser.InMessage()) {
 				return
 			}

@@ -460,7 +460,7 @@ profiles may differ.
 
 The `compat/*` packages cover common migration paths, not complete drop-in replacements. Validate
 the methods and behavior your application relies on before changing imports. The matrix records
-the upstream versions used for the migration-contract review. Current benchmark dependency
+the upstream versions defining each adapter's supported contract. Current benchmark dependency
 versions are recorded separately in [bench/go.mod](bench/go.mod).
 
 | upstream version | adapter | prominent limitations |

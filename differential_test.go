@@ -151,8 +151,7 @@ func runBlocking(corpus []byte, deflate bool) diffResult {
 	return res
 }
 
-// runBlockingWriteTo drains each message through messageReader.WriteTo (the
-// io.Copy path) rather than ReadMessage's Read loop
+// runBlockingWriteTo exercises messageReader.WriteTo rather than the whole-message API
 func runBlockingWriteTo(corpus []byte, deflate bool) diffResult {
 	tr := &replayConn{rd: bytes.NewReader(append([]byte(nil), corpus...))}
 	c := newConn(tr, bufio.NewReader(tr), true, connOpts{
