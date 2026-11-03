@@ -13,9 +13,8 @@ linters:
 
   settings:
     revive:
-      # golangci-lint applies revive's built-in default rule set only when no
-      # rules are listed. Listing rules replaces that set, so we enumerate the
-      # defaults and omit unused-parameter (noisy against interface signatures).
+      # Listing rules replaces revive's defaults. This list retains the defaults
+      # except unused-parameter, which conflicts with interface signatures.
       rules:
         - name: blank-imports
         - name: context-as-argument

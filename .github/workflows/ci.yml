@@ -126,10 +126,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: bench/go.sum
-      # The report's client half (assets/report.js) is asserted by driving it through
-      # node; without a JS runtime those tests skip. Installing it explicitly, plus
-      # BENCH_REQUIRE_CLIENT_TESTS below, is what makes the gate a guarantee rather than
-      # a property of whatever the runner image happens to ship.
+      # Node is required for the report client tests. BENCH_REQUIRE_CLIENT_TESTS
+      # makes a missing runtime fail instead of skipping them.
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: '26.12.1'

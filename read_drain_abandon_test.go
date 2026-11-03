@@ -16,7 +16,7 @@ func TestDrainAbandonedCompressedMessageAtLimit(t *testing.T) {
 	src := incompressible(limit)
 
 	comp := deflateBody(t, src)
-	// The bug only surfaces when the compressed wire size exceeds the plain limit yet stays within the compressed-input budget
+	// The wire size must exceed the decoded limit while remaining within the compressed-input budget
 	if int64(len(comp)) <= limit {
 		t.Fatalf("payload compressed to %d <= limit %d; test would not exercise the wire-size bound", len(comp), limit)
 	}
