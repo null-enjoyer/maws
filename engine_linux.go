@@ -696,7 +696,7 @@ type engineConn struct {
 	subprotocol string // written once before shard handoff
 	deflate     bool   // written once before shard handoff
 
-	lingering  bool // close frame queued, draining for EOF
+	lingering  bool // close frame queued, draining before teardown
 	closeCause error
 	tornDown   atomic.Bool // set once teardown has run, makes it idempotent
 	noDispatch atomic.Bool // set by Close, suppresses remaining coalesced dispatch

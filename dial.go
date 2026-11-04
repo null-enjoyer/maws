@@ -129,6 +129,8 @@ func (d *Dialer) Dial(ctx context.Context, urlStr string) (*Conn, *http.Response
 // connection nc, using urlStr only to derive the request target and Host header.
 // No dialing or TLS setup is done and the caller owns the transport. This is
 // useful for custom transports, proxies, or pre-negotiated TLS connections.
+// Handshake cleanup leaves nc open and attempts to clear its deadline.
+// Cancellation closes nc if it rejects the expired deadline used to interrupt I/O.
 func (d *Dialer) DialConn(ctx context.Context, nc net.Conn, urlStr string) (*Conn, *http.Response, error) {
 	_, _, hostHeader, requestURI, _, err := d.parseDialURL(urlStr)
 	if err != nil {
@@ -185,18 +187,19 @@ func (d *Dialer) parseDialURL(urlStr string) (addr, hostname, hostHeader, reques
 
 // handshakeOver runs the opening handshake over an established transport,
 // returning the wrapped Conn on success. ownsTransport reports whether this
-// dialer created the transport: when true it is closed on any failure, when
-// false (a caller-supplied transport) it is left open. The bufio.Reader it
-// creates is handed to the Conn so bytes already buffered past the response
-// headers are not lost
+// dialer created the transport, in which case it is closed on failure. Ordinary
+// cleanup leaves caller-supplied transports open and attempts to clear their deadline.
+// Cancellation can close either kind if it rejects an expired deadline. The
+// bufio.Reader is handed to the Conn so bytes buffered past the response headers
+// are not lost.
 func (d *Dialer) handshakeOver(ctx context.Context, transport net.Conn, requestURI, hostHeader string, deadline time.Time, hasDeadline, ownsTransport bool) (*Conn, *http.Response, error) {
 	if d.Host != "" {
 		hostHeader = d.Host
 	}
 
-	// failCleanup runs on any handshake-failure exit. An owned transport is
-	// closed. A caller-owned transport is left open but has the handshake
-	// deadline cleared so a later reuse is not tripped by a stale deadline.
+	// failCleanup closes owned transports and attempts to clear the handshake
+	// deadline on caller-owned ones. Cancellation may already have closed a
+	// transport that rejected an expired deadline.
 	failCleanup := func() {
 		if ownsTransport {
 			_ = transport.Close()
