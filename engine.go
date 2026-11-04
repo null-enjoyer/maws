@@ -19,8 +19,10 @@ type OpenHandler interface {
 
 // CloseHandler is an optional interface a Handler may implement to observe connection teardown
 type CloseHandler interface {
-	// HandleClose is called exactly once per connection. err is the teardown cause:
-	// io.EOF (clean peer close), *closeError/*protocolError (protocol close), else transport
+	// HandleClose is called exactly once per connection with the teardown cause.
+	// Peer Close frames carry a status readable with CloseStatus. Other causes
+	// include protocol, handler, transport and shutdown errors. io.EOF can report
+	// transport EOF or local teardown, including CloseNow.
 	HandleClose(c *Conn, err error)
 }
 

@@ -93,8 +93,8 @@ func TestMaskCopyZeroAllocs(t *testing.T) {
 	}
 }
 
-// BenchmarkMaskCopy measures the fused pass; BenchmarkCopyThenMask is the
-// two-pass sequence it replaces, for comparison
+// BenchmarkMaskCopy measures the fused copy-and-mask pass.
+// BenchmarkCopyThenMask measures separate copy and mask passes for comparison.
 func BenchmarkMaskCopy(b *testing.B) {
 	key := [4]byte{0x37, 0xfa, 0x21, 0x3d}
 	for _, bc := range []struct {

@@ -38,8 +38,7 @@ func (stdlibFactory) NewFlateWriter(level int) (FlateWriter, error) {
 }
 
 func (stdlibFactory) NewFlateReader() FlateReader {
-	// flate.NewReader's concrete type has the dictionary-aware Reset needed for
-	// context takeover, unlike the narrower flate.Resetter
+	// The concrete type also provides dictionary-aware Reset for context takeover
 	fr := flate.NewReader(nil)
 	r, ok := fr.(FlateReader)
 	if !ok {

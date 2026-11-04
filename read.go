@@ -335,8 +335,8 @@ func (r *messageReader) Read(p []byte) (int, error) {
 
 // readPayload reads up to len(p) payload bytes of the in-progress data message
 // into p, unmasked (and decompressed when permessage-deflate is in use),
-// returning io.EOF at the message boundary. messageReader.Read and the
-// whole-message readers funnel through here
+// returning io.EOF at the message boundary. messageReader.Read and uncompressed
+// whole-message reads funnel through here
 func (c *Conn) readPayload(p []byte) (int, error) {
 	if c.readMsgType == 0 {
 		return 0, io.EOF
@@ -566,11 +566,9 @@ func (c *Conn) readMessageBuf(buf []byte) (MessageType, []byte, error) {
 		return 0, nil, err
 	}
 	if cap(buf) == 0 {
-		// Presize from two lower bounds: readRemaining (the opening frame's announced
-		// length, unproven, capped at maxReadAheadAlloc) and readPeakHint (the largest
-		// payload actually delivered, proven, collapsing steady same-size traffic to one
-		// exact-size allocation). The hint is DoS-gated: used only when readLimit > 0 and
-		// clamped to readLimit, so the presize never exceeds the ceiling
+		// Presize from the opening frame length, capped at maxReadAheadAlloc, and
+		// the largest delivered payload. With a positive read limit, clamp that
+		// payload-size hint to the limit before adding one spare EOF byte.
 		ahead := c.readRemaining
 		if ahead > maxReadAheadAlloc {
 			ahead = maxReadAheadAlloc

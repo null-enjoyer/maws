@@ -28,7 +28,7 @@ type Poller struct {
 
 	// mu guards closed and serializes Add/Mod/Del/Wake against Close so an
 	// off-loop caller cannot act on a descriptor a concurrent Close is tearing
-	// down. Wait stays lock-free (the loop always joins before Engine.Close)
+	// down. Wait stays lock-free. The Engine joins the loop before closing its poller.
 	mu     sync.Mutex
 	closed bool
 

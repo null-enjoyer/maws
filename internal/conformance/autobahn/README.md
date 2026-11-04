@@ -6,9 +6,9 @@ entirely in-process (no Docker) and is the gate that runs in CI.
 
 ## Verdict
 
-**Server gate** - the `fuzzingclient` catalog (§1-13, 517 cases) driven
-against the `examples/echo` server, run three times, once per runtime (blocking
-`Conn`, push-mode parser, and epoll `Engine`):
+**Server gate** - the `fuzzingclient` catalog (§1-13, 517 cases) runs against
+three in-process echo harnesses: blocking `Conn`, push-mode parser and epoll
+`Engine`:
 
 > **466 OK + 36 conformant declines + 15 informational, 0 fail**
 
@@ -31,9 +31,9 @@ go test -v -run TestAutobahn ./internal/conformance/autobahn/
 go test -short -run TestAutobahn ./internal/conformance/autobahn/
 ```
 
-The harness starts an `httptest.Server` whose handler is exactly `examples/echo`
-(`maws.Upgrader{OriginPatterns: ["*"], Compression: true}`, streaming
-`NextReader` -> `NextWriter` echo, `SetReadLimit(64<<20)`). A raw client - which
+The blocking harness uses the streaming `NextReader` -> `NextWriter` echo pattern
+from `examples/echo`, with permissive origin matching, compression enabled and a
+64 MiB read limit. A raw client - which
 does not use `internal/frame` to send, so it can emit malformed frames - drives
 each case and asserts the server's exact close behaviour: echo-OK + clean 1000,
 protocol error -> 1002, invalid UTF-8 -> 1007. The test prints a per-section
