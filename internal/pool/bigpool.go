@@ -6,11 +6,9 @@ import (
 )
 
 // The big tier hands out multi-MiB reassembly buffers (up to 256 MiB) through
-// two layers per class. A sync.Pool front absorbs the full working set under
-// sustained load so free-list overflow is recycled instead of becoming garbage.
-// A bounded mutex-protected free-list (bigPerClass, bigBudget) backstops it
-// across GC cycles so sparse large-message traffic never re-faults from zero,
-// and once traffic stops the GC reclaims everything above that bound
+// two layers per class. A bounded mutex-protected free-list retains a reserve
+// across GC cycles, limited by bigPerClass and bigBudget. Overflow goes to a
+// sync.Pool for reuse and remains reclaimable by GC.
 const (
 	bigMinBits = 22 // smallest big class: 4 MiB
 	bigMaxBits = 28 // largest big class: 256 MiB
@@ -23,7 +21,7 @@ const (
 
 	bigPerClass = 4 // max buffers retained per size class
 
-	bigBudget = 384 << 20 // max total bytes held idle across all classes
+	bigBudget = 384 << 20 // max free-list bytes retained across all classes
 )
 
 // bigBucket is a fixed-size LIFO free-list of buffers for one size class
@@ -35,7 +33,7 @@ type bigBucket struct {
 var (
 	bigMu       sync.Mutex
 	bigBuckets  [bigMaxBits - bigMinBits + 1]bigBucket
-	bigRetained int64 // total bytes currently pooled, kept <= bigBudget, guarded by bigMu
+	bigRetained int64 // free-list bytes retained, kept <= bigBudget, guarded by bigMu
 
 	// per-class sync.Pool front, fed only by PutBig overflow
 	bigSyncPools [bigMaxBits - bigMinBits + 1]sync.Pool
@@ -85,9 +83,9 @@ func GetBig(n int) *[]byte {
 }
 
 // PutBig returns a buffer to the big tier. Only capacities that are an in-tier
-// power of two are accepted (the capacity encodes the class), so exactly-sized
-// buffers are rejected. The free-list retains it while the per-class cap and
-// total budget permit, overflow goes to the class sync.Pool
+// power of two are accepted (the capacity encodes the class). Non-class
+// capacities are rejected. The free-list retains it while the per-class cap
+// and total budget permit. Overflow goes to the class sync.Pool.
 func PutBig(p *[]byte) {
 	if p == nil {
 		return

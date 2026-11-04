@@ -85,7 +85,7 @@ type Conn struct {
 	mu sync.Mutex // serializes all writes to conn
 
 	writeErr error // sticky write error, once set all further writes fail
-	// closeSent is set once a close frame has been written. Atomic so the engine's
+	// closeSent blocks subsequent frames once sending a close begins. Atomic so the engine's
 	// off-loop bypass (queuePong / queueClose) observes it lock-free without c.mu.
 	// Every other access stays under c.mu
 	closeSent       atomic.Bool
@@ -283,7 +283,7 @@ func (c *Conn) Close(code StatusCode, reason string) error {
 
 // CloseNow closes a blocking connection immediately without sending a close
 // frame. On an Engine connection it schedules teardown on the owning event loop
-// and returns before HandleClose runs
+// without waiting for HandleClose
 func (c *Conn) CloseNow() error {
 	c.transportClosed.Store(true)
 	err := c.conn.Close()

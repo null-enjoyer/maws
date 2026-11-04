@@ -524,9 +524,9 @@ func (s *shard) feed(ec *engineConn, buf []byte) {
 }
 
 // handleParseErr maps a parser error to a teardown path. Protocol and close
-// errors send a close frame and then linger (letting the peer's close handshake
-// complete). Other errors tear down immediately. closeCause is recorded so
-// HandleClose reports the originating protocol error. Loop-only
+// errors attempt to flush a close frame before teardown, without waiting for the
+// peer's reply. Other errors tear down immediately. closeCause preserves the originating
+// close or protocol error for HandleClose. Loop-only
 func (s *shard) handleParseErr(ec *engineConn, err error) {
 	var ce *proto.CloseError
 	var pe *proto.ProtocolError

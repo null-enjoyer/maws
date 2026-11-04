@@ -138,7 +138,8 @@ without a goroutine apiece.
   per-connection queue. `WriteMessage` consumes the supplied data before returning and reports
   queue admission errors synchronously. Exceeding `WriteQueueLimit` schedules teardown. A successful
   call does not mean the peer has received the message.
-- `CloseNow` schedules teardown on the owning event loop and returns before `HandleClose` runs.
+- `CloseNow` schedules teardown on the owning event loop without waiting for `HandleClose`.
+  The callback may run before or after the call returns.
   `Engine.Close` waits for all shard loops and connection teardown to finish. Call it outside
   Engine callbacks so it does not wait for its own callback to return.
 - Linux only: the `Engine` is built on epoll and the type does not exist on other platforms, so

@@ -23,7 +23,7 @@ var pmdModes = []struct{ chop, frag int }{
 }
 
 // deflate compresses src as a permessage-deflate body, stripping the trailing
-// 00 00 FF FF marker that RFC 7692 removes from the wire. Empty src yields no output
+// 00 00 FF FF marker that RFC 7692 removes from the wire
 func deflate(src []byte) []byte {
 	var buf bytes.Buffer
 	fw, err := flate.NewWriter(&buf, flate.DefaultCompression)
