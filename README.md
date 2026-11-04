@@ -260,49 +260,9 @@ for {
 }
 ```
 
-Broadcast with the `Engine`. `HandleOpen` and `HandleClose` maintain the live connection set, and
-`Handle` fans each message out to every peer:
-
-```go
-type room struct {
-	mu    sync.Mutex
-	conns map[*maws.Conn]struct{}
-}
-
-func (rm *room) HandleOpen(conn *maws.Conn) {
-	rm.mu.Lock()
-	rm.conns[conn] = struct{}{}
-	rm.mu.Unlock()
-}
-
-func (rm *room) HandleClose(conn *maws.Conn, err error) {
-	rm.mu.Lock()
-	delete(rm.conns, conn)
-	rm.mu.Unlock()
-}
-
-func (rm *room) Handle(conn *maws.Conn, typ maws.MessageType, data []byte) error {
-	rm.mu.Lock()
-	peers := make([]*maws.Conn, 0, len(rm.conns))
-	for peer := range rm.conns {
-		peers = append(peers, peer)
-	}
-	rm.mu.Unlock()
-
-	// WriteMessage copies data before returning. Sequential admission preserves
-	// this sender's callback order for every peer.
-	for _, peer := range peers {
-		if err := peer.WriteMessage(typ, data); err != nil {
-			_ = peer.CloseNow()
-		}
-	}
-	return nil
-}
-```
-
-Each write either enters the peer's bounded queue or reports an admission error in the same call.
-Concurrent senders may still interleave; add application sequencing if the room requires one
-global order.
+For Engine broadcast, see [the chat example](examples/chat/main.go). It snapshots the peer set
+before writing and closes peers whose bounded queue rejects admission. Each write consumes callback
+data before returning. Concurrent senders need application sequencing for a global order.
 
 ### Client
 
@@ -352,58 +312,19 @@ are rejected even when negotiation is disabled. Server rejection happens before 
 and returns HTTP 400 with a `HandshakeError`. The HTTP server's overall request-header
 budget remains controlled by `http.Server.MaxHeaderBytes`.
 
-Reconnection is an application concern. Redial on a read error, ideally with backoff:
-
-```go
-for {
-	conn, _, err := maws.Dial(ctx, url)
-	if err != nil {
-		time.Sleep(backoff) // grow and cap between attempts
-		continue
-	}
-	serve(conn) // read and write until the connection drops
-	conn.CloseNow()
-}
-```
+Reconnection is an application concern. After the serving loop ends, close the prior transport
+with `CloseNow` and redial with bounded backoff.
 
 ### Graceful Shutdown
 
-Stop accepting new connections, wait for HTTP shutdown on the main goroutine, then tear down the
-Engine. `Engine.Close` waits for its loops and `HandleClose` callbacks:
-
-```go
-ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-defer stop()
-
-server := &http.Server{Addr: ":8080", Handler: engine.Handler()}
-serveErr := make(chan error, 1)
-go func() { serveErr <- server.ListenAndServe() }()
-
-var serveResult error
-select {
-case serveResult = <-serveErr:
-case <-ctx.Done():
-	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	if err := server.Shutdown(shutCtx); err != nil {
-		_ = server.Close()
-	}
-	cancel()
-	serveResult = <-serveErr
-}
-
-closeErr := engine.Close() // waits for all Engine teardown before main returns
-if serveResult != nil && !errors.Is(serveResult, http.ErrServerClosed) {
-	log.Fatal(serveResult)
-}
-if closeErr != nil {
-	log.Fatal(closeErr)
-}
-```
+Stop accepting new connections, wait for HTTP shutdown to finish, then tear down the Engine.
+`Engine.Close` waits for its loops and `HandleClose` callbacks, so call it outside callbacks and
+wait for it before main returns. See [the Engine example](examples/engine/main.go).
 
 For the blocking `Conn`, `http.Server.Shutdown` does not track hijacked WebSocket connections. Keep
 your own registry: stop admitting connections, send a going-away close, force `CloseNow` at a
-bounded deadline, and wait for handler cleanup. The runnable blocking and Engine examples under
-[`examples/`](examples/) show both shutdown sequences.
+bounded deadline, and wait for handler cleanup. See [the blocking example](examples/echo/main.go)
+and its [connection registry](examples/internal/graceful/conns.go).
 
 See [`examples/`](examples/) for runnable echo, engine, client, chat, compression, and compat
 programs.
