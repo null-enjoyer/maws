@@ -15,12 +15,8 @@ concurrency:
 
 jobs:
   lint:
-    name: golangci-lint (${{ matrix.module }})
+    name: golangci-lint
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        module: ['.', 'bench']
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.0.0
@@ -31,8 +27,6 @@ jobs:
         with:
           # keep in sync with the pin in Makefile (GOLANGCI_VERSION)
           version: v2.15.0
-          # each module finds the shared .golangci.yml via upward search
-          working-directory: ${{ matrix.module }}
 
   test:
     name: build · vet · test · race · autobahn
@@ -93,54 +87,6 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
         run: go build ./...
 
-  cross-build-bench:
-    name: cross-platform build (bench, darwin)
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        goarch: [amd64, arm64]
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-go@v7.0.0
-        with:
-          go-version-file: go.mod
-          cache: false
-          cache-dependency-path: bench/go.sum
-      # bench keeps a non-Linux build (rlimit_other.go, metric/proc_other.go), so a
-      # provider adapter that goes Linux-only must still leave its key in the srv
-      # registry: `libs:` and `colors:` in presets.yml validate against it on every
-      # platform. vet compiles the tests too. Windows is not a bench target
-      - name: build bench for darwin/${{ matrix.goarch }}
-        working-directory: bench
-        env:
-          GOOS: darwin
-          GOARCH: ${{ matrix.goarch }}
-        run: go build ./... && go vet ./...
-
-  bench:
-    name: benchmark module (build + unit tests)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-go@v7.0.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: bench/go.sum
-      # Node is required for the report client tests. BENCH_REQUIRE_CLIENT_TESTS
-      # makes a missing runtime fail instead of skipping them.
-      - uses: actions/setup-node@v7.1.0
-        with:
-          node-version: '26.12.1'
-      - name: build comparative benchmarks
-        working-directory: bench
-        run: go build ./... && go vet ./...
-      - name: bench harness unit tests
-        # unit tests only - perf numbers are too noisy on shared runners to gate
-        working-directory: bench
-        env:
-          BENCH_REQUIRE_CLIENT_TESTS: '1'
-        run: go test ./... && go test -race ./...
-
   portable-runtime:
     name: portable runtime (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -156,10 +102,6 @@ jobs:
           cache: false
       - name: test portable library
         run: go test ./... && go test -race ./...
-      - name: test compression adapter example
-        working-directory: bench
-        run: go test ./examples/klauspost && go test -race ./examples/klauspost
-
   official-conformance:
     name: official Autobahn (Conn and Engine)
     runs-on: ubuntu-latest

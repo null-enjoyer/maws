@@ -38,6 +38,7 @@ func mapReadErr(err error) error {
 
 // fatalReadError latches the first read error and returns the stored error
 func (c *Conn) fatalReadError(err error) error {
+	c.stopControl()
 	if c.readErr == nil {
 		c.readErr = err
 	}
@@ -144,8 +145,7 @@ func (c *Conn) advanceFrame() error {
 	return nil
 }
 
-// handleControl reads a control frame's payload and acts on it: Ping is answered
-// with an echoing Pong, Pong is ignored, Close is routed to handleClose
+// handleControl reads and dispatches a control frame
 func (c *Conn) handleControl(h frame.Header) error {
 	payload := c.readControlBuf[:h.Length]
 	if _, err := io.ReadFull(c.br, payload); err != nil {
@@ -156,9 +156,18 @@ func (c *Conn) handleControl(h frame.Header) error {
 	}
 	switch h.Opcode {
 	case frame.OpPing:
+		if h := c.pingHandler(); h != nil {
+			if err := h(payload); err != nil {
+				return c.fatalReadError(err)
+			}
+			return nil
+		}
 		_ = c.writeControl(frame.OpPong, payload)
 		return nil
 	case frame.OpPong:
+		if err := c.handlePong(payload); err != nil {
+			return c.fatalReadError(err)
+		}
 		return nil
 	default:
 		return c.handleClose(payload)

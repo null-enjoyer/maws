@@ -18,12 +18,8 @@ concurrency:
 
 jobs:
   scan:
-    name: govulncheck (${{ matrix.module }})
+    name: govulncheck
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        module: ['.', 'bench']
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.0.0
@@ -32,6 +28,5 @@ jobs:
           cache: false
       - name: install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-      - name: scan ${{ matrix.module }}
-        working-directory: ${{ matrix.module }}
+      - name: scan library
         run: govulncheck ./...

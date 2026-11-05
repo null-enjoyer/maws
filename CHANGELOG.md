@@ -16,18 +16,14 @@ The first release, v0.1.0, is in preparation. No versions have been published.
 - Optional permessage-deflate with no context takeover, decoded-message and compressed-input
   limits, and stdlib compression by default. A copyable klauspost adapter implements the
   pluggable codec interface.
-- Partial migration adapters for Gorilla, coder and gws, with documented behavioral differences.
-- Runnable echo, client, chat, compression and compatibility examples with shutdown handling.
+- Runnable echo, client, chat and compression examples with shutdown handling.
 - Go-native server and client conformance catalogs, pull/push differential checks and allocation
   regression tests.
-- A separate benchmark module with workload accounting, diagnostics and reproducible reports.
 
 ### Compatibility
 
-- All modules require Go 1.27.3 or newer.
+- The library requires Go 1.27.3 or newer.
 - The blocking API is portable. `Engine` and its handler types are available only on Linux.
 - Engine callbacks must not block. Per-connection read methods and deadline setters are unavailable
   on Engine connections.
 - Compressed reader/writer APIs stage whole messages and use memory proportional to message size.
-- Migration adapters are partial implementations. Review their package documentation before
-  replacing an upstream import.

@@ -643,6 +643,9 @@ func (s *shard) teardown(ec *engineConn, cause error) {
 	}
 	_ = syscall.Close(ec.fd)
 	ec.wmu.Unlock()
+	if ec.conn != nil {
+		ec.conn.stopControl()
+	}
 	if ec.parser != nil {
 		ec.parser.Close()
 		ec.parser = nil
@@ -766,13 +769,29 @@ func (ec *engineConn) Message(typ proto.MessageType, data []byte) error {
 	return ec.shard.e.handler.Handle(ec.connOf(), mt, data)
 }
 
-// Control is the parser callback for control frames: Ping is answered with a
-// Pong of the same payload. Close is handled via the parser's error path. Loop-only
+// Control dispatches ping/pong frames on the Engine loop
 func (ec *engineConn) Control(op proto.Opcode, data []byte) error {
-	if op != proto.Ping {
+	if ec.noDispatch.Load() {
+		return nil
+	}
+	if op == proto.Pong {
+		if h, ok := ec.shard.e.handler.(PongHandler); ok {
+			if err := h.HandlePong(ec.connOf(), data); err != nil {
+				return err
+			}
+		}
+		if ec.conn != nil {
+			return ec.conn.handlePong(data)
+		}
 		return nil
 	}
 	c := ec.connOf()
+	if h := c.pingHandler(); h != nil {
+		return h(data)
+	}
+	if h, ok := ec.shard.e.handler.(PingHandler); ok {
+		return h.HandlePing(c, data)
+	}
 	// Prefer the mutex-guarded control path, so the pong observes a concurrent
 	// close or sticky write error exactly as the blocking Conn does. TryLock
 	// keeps the shard loop from blocking behind an off-loop writer that holds
@@ -858,6 +877,7 @@ func (ec *engineConn) queueClose(c *Conn, payload []byte) error {
 		return err
 	}
 	c.closeSent.Store(true)
+	c.stopControl()
 	return nil
 }
 
@@ -903,6 +923,7 @@ func (ec *engineConn) writeLocked(p []byte) (int, error) {
 		// Mirror writeControlLocked: set before the write so no later append can
 		// observe closeSent false while a close is on its way to the wire
 		c.closeSent.Store(true)
+		c.stopControl()
 		ec.closeWritten = true
 	} else if c.closeSent.Load() {
 		return 0, errCloseSent
@@ -961,6 +982,7 @@ func (ec *engineConn) writeFrame(header, payload []byte) (int, error) {
 			return 0, errCloseSent
 		}
 		c.closeSent.Store(true)
+		c.stopControl()
 		ec.closeWritten = true
 	} else if c.closeSent.Load() {
 		return 0, errCloseSent

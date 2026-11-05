@@ -82,14 +82,3 @@ Each server runs all 517 configured cases. The expected upstream result is 478 O
 The upstream suite counts twelve timing cases as OK that the native gate classifies as
 informational; this accounts for the different totals. The 36 permitted declines remain
 limited to sections 13.3 and 13.5. Close verdicts are checked separately.
-
-Independent Gorilla and coder clients also exercise blocking ws/wss and Linux Engine ws:
-
-```bash
-cd bench
-go test -race ./internal/interop
-```
-
-These checks cover compressed and uncompressed fragmented input, text/binary integrity,
-ping/pong, normal close and rejection at the decoded-message size limit. The root module
-remains dependency-free; the external clients use the existing benchmark module's dependencies.

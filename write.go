@@ -131,6 +131,7 @@ func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool, raw
 			}
 			if _, werr := fw.writeFrame(c.wscratch[:hn], data); werr != nil {
 				c.writeErr = werr
+				c.stopControl()
 				return werr
 			}
 			return nil
@@ -153,6 +154,7 @@ func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool, raw
 				c.wvec = [2][]byte{}
 				c.wbufs = nil
 				c.writeErr = werr
+				c.stopControl()
 				return werr
 			}
 			return nil
