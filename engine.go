@@ -17,6 +17,17 @@ type OpenHandler interface {
 	HandleOpen(c *Conn)
 }
 
+// PingHandler replaces the automatic pong reply. Use Conn.Pong to reply.
+// It follows Handler's callback rules. A Conn.SetPingHandler takes precedence.
+type PingHandler interface {
+	HandlePing(c *Conn, data []byte) error
+}
+
+// PongHandler observes incoming pongs and follows Handler's callback rules
+type PongHandler interface {
+	HandlePong(c *Conn, data []byte) error
+}
+
 // CloseHandler is an optional interface a Handler may implement to observe connection teardown
 type CloseHandler interface {
 	// HandleClose is called exactly once per connection with the teardown cause.

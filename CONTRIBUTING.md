@@ -9,12 +9,10 @@ Before making structural changes, read the [Runtimes](README.md#runtimes) sectio
 
 ## Build and test
 
-Use Go 1.27.3 or newer, matching the minimum in both `go.mod` files. With
+Use Go 1.27.3 or newer, matching the minimum in `go.mod`. With
 `GOTOOLCHAIN=auto`, the Go command downloads a suitable toolchain when needed.
 
-Use the golangci-lint version pinned in `Makefile` for lint checks. Benchmark report
-client tests run with Node.js 26.12.1 in CI; set `BENCH_REQUIRE_CLIENT_TESTS=1` locally
-to fail when Node is unavailable instead of skipping those checks.
+Use the golangci-lint version pinned in `Makefile` for lint checks.
 
 All of the following gates must pass before a pull request can be merged.
 
@@ -27,23 +25,20 @@ GOOS=windows go build ./...
 # Static analysis
 go vet ./...
 gofmt -l .          # output must be empty
-make lint          # library and benchmark modules
+make lint
 
 # Tests (includes Autobahn, differential, alloc, and contract suites)
 go test ./...
 go test -race ./...
 
-# Benchmark module, including the compression adapter example
-(cd bench && go build ./... && go vet ./... && BENCH_REQUIRE_CLIENT_TESTS=1 go test ./... && go test -race ./...)
-
 # Dependency-free check - root module must have zero require lines
 grep -E '^\s*require' go.mod   # must produce no output
 ```
 
-Run the benchmark suite from its own module when touching hot paths:
+Run microbenchmarks when touching hot paths:
 
 ```sh
-cd bench && go build -o bench . && ./bench all --preset full
+go test -run=NONE -bench=. -benchmem ./...
 ```
 
 ### Differential fuzzing
@@ -64,7 +59,7 @@ Do not fuzz concurrently with performance measurements.
 
 **Dependency-free core.** The root module (`github.com/null-enjoyer/maws`) must use only the Go
 standard library and internal packages. The copyable klauspost adapter lives in
-`bench/examples/klauspost` and must never be imported by the root.
+`examples/compression/testdata/klauspost` and must never be imported by the root.
 
 **Autobahn is the gate.** Any protocol change must keep Autobahn §1-13 green on all three server
 runtimes (blocking `Conn`, push-parser, and epoll `Engine`) and the client gate (`TestAutobahnClient`).

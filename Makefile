@@ -20,7 +20,6 @@ lint:
 	@command -v golangci-lint >/dev/null 2>&1 || { \
 		echo "golangci-lint not found. Install $(GOLANGCI_VERSION): https://golangci-lint.run/welcome/install/"; exit 1; }
 	golangci-lint run
-	cd bench && golangci-lint run
 
 bench:
 	go test -run=NONE -bench=. -benchmem ./...

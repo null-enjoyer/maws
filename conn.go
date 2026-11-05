@@ -90,6 +90,7 @@ type Conn struct {
 	// Every other access stays under c.mu
 	closeSent       atomic.Bool
 	transportClosed atomic.Bool // CloseNow was called, even if a writer still holds mu
+	control         atomic.Pointer[controlState]
 
 	writeBuf        []byte // staging buffer for outgoing data-message frames
 	writeBufferSize int    // configured capacity target for writeBuf
@@ -286,6 +287,7 @@ func (c *Conn) Close(code StatusCode, reason string) error {
 // without waiting for HandleClose
 func (c *Conn) CloseNow() error {
 	c.transportClosed.Store(true)
+	c.stopControl()
 	err := c.conn.Close()
 	// A custom compressor may still hold the write lock after transport close
 	if c.mu.TryLock() {
@@ -318,6 +320,7 @@ func (c *Conn) checkWritable() error {
 func (c *Conn) write(p []byte) error {
 	if _, err := c.conn.Write(p); err != nil {
 		c.writeErr = err
+		c.stopControl()
 		c.abortWriterLocked()
 		return err
 	}
@@ -371,6 +374,7 @@ func (c *Conn) writeControlLocked(op frame.Opcode, data []byte) error {
 	// writeErr first, so a failed write is still surfaced
 	if op == frame.OpClose {
 		c.closeSent.Store(true)
+		c.stopControl()
 		c.abortWriterLocked()
 	}
 	if err := c.write(c.controlBuf[start : frame.MaxHeaderSize+len(data)]); err != nil {

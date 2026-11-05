@@ -18,7 +18,6 @@ A clear, one-sentence description of the bug.
 - [ ] Blocking `Conn` (upgrader / server-side)
 - [ ] epoll `Engine` (Linux event-loop)
 - [ ] Client `Dialer`
-- [ ] `compat` adapter (partial migration support for gorilla, coder, or gws)
 
 ## Reproduction steps
 

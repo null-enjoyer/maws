@@ -1,4 +1,4 @@
-// Package maws (Just Websocket Server) implements RFC 6455 WebSockets and
+// Package maws implements RFC 6455 WebSockets and
 // RFC 7692 permessage-deflate with blocking and Linux epoll server runtimes
 //
 // The package exposes three entry points layered over a single shared protocol

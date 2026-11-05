@@ -28,11 +28,6 @@ __pycache__/
 # Conformance / autobahn report output
 /internal/conformance/autobahn/reports/
 
-# Bench harness: compiled binary and regenerable output
-/bench/bench
-bench/bench
-/bench/results/
-
 # Go workspace / module cache noise
 go.work.sum
 
