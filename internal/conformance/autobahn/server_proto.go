@@ -72,7 +72,7 @@ func protoEchoHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleParseErr turns a parser error into the matching Close frame: a CloseError
-// echoes the peer's close payload, a ProtocolError sends its status code
+// echoes the peer's close status code, a ProtocolError sends its status code
 func handleParseErr(s *protoSink, err error) {
 	var ce *proto.CloseError
 	var pe *proto.ProtocolError

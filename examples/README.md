@@ -36,8 +36,7 @@ go run ./examples/client
 
 ## Chat broadcast
 
-Open several connections at once - every message sent by one client is
-broadcast to all others. Back-to-back messages from one sender are admitted to
+Messages are broadcast to all connected clients, including the sender. Back-to-back messages from one sender are admitted to
 every peer's bounded Engine queue in order. A peer whose queue is full is closed:
 
 ```sh

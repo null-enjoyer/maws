@@ -60,8 +60,7 @@ func TestEngineDoubleCloseRejectedAtAppendPoint(t *testing.T) {
 		t.Fatalf("first frame opcode = %v, want close", op)
 	}
 
-	// Second close at the same append point (isClose no longer bypasses the gate)
-	// must be rejected and append nothing
+	// Reject the second close without appending bytes
 	n, werr = ec.Write(closeFrame)
 	if werr != errCloseSent {
 		t.Fatalf("second close Write = (%d, %v), want (0, %v)", n, werr, errCloseSent)

@@ -443,7 +443,7 @@ func (r *messageReader) WriteTo(w io.Writer) (int64, error) {
 			}
 			continue
 		}
-		// Serve directly from bufio's buffer
+		// Copy buffered payload into scratch before calling the sink
 		if c.br.Buffered() == 0 {
 			if _, err := c.br.Peek(1); err != nil {
 				return total, c.fatalReadError(mapReadErr(err))
