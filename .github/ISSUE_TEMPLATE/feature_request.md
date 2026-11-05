@@ -6,6 +6,8 @@ labels: enhancement
 assignees: ""
 ---
 
+Comparative benchmark requests belong in [maws-bench](https://github.com/null-enjoyer/maws-bench/issues).
+
 ## Problem / motivation
 
 What are you trying to do and why does the current library not support it well?
@@ -26,7 +28,7 @@ Other approaches you thought about and why you ruled them out.
 - [ ] epoll `Engine`
 - [ ] Client `Dialer`
 - [ ] Compression (`compress.go`)
-- [ ] Benchmarks / examples
+- [ ] Microbenchmarks / examples
 - [ ] Documentation
 
 ## Additional context

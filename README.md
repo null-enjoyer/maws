@@ -24,6 +24,7 @@ Unreleased.
 
 - [Quick Start](#quick-start)
 - [Runtimes](#runtimes)
+- [Benchmarks](#benchmarks)
 - [Usage & Examples](#usage--examples)
 - [Compression](#compression)
 - [Contributing](#contributing)
@@ -129,6 +130,10 @@ The default blocking API supports `ReadMessage` / `WriteMessage`, streaming
 | **connection count** | tens of thousands, mostly idle | low to moderate |
 | **platform / transport** | Linux, plaintext `ws://` only | all, `ws://` and `wss://` |
 | **best for** | presence, pub/sub, fan-out, idle density | request/response, per-message work (DB, business logic) |
+
+## Benchmarks
+
+[Benchmark harness and methodology](https://github.com/null-enjoyer/maws-bench).
 
 ## Usage & Examples
 
