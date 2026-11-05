@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    tags: ['v*', 'compress/klauspost/v*']
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -30,6 +30,5 @@ jobs:
         run: |
           args=(--verify-tag --generate-notes)
           case "$GITHUB_REF_NAME" in *-*) args+=(--prerelease);; esac
-          case "$GITHUB_REF_NAME" in compress/klauspost/*) args+=(--latest=false);; esac
           gh release create "$GITHUB_REF_NAME" "${args[@]}" \
             --notes "See [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/CHANGELOG.md) for the curated changelog."

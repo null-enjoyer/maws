@@ -12,12 +12,6 @@ updates:
     schedule:
       interval: weekly
 
-  # Klauspost compression sub-module
-  - package-ecosystem: gomod
-    directory: /compress/klauspost
-    schedule:
-      interval: weekly
-
   # GitHub Actions
   - package-ecosystem: github-actions
     directory: /
