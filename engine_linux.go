@@ -35,8 +35,8 @@ var (
 // defaultWriteQueueLimitFloor is the min outbound backlog when WriteQueueLimit is unset
 const defaultWriteQueueLimitFloor = 4 << 20
 
-// engineReadBufSize sizes each shard's reusable read scratch. At 2 MiB a whole
-// <=~1 MiB frame arrives in one Read, taking the parser's zero-copy aliasing path
+// engineReadBufSize bounds each shard's read scratch. Coalesced complete frames
+// can use the parser's aliasing path.
 const engineReadBufSize = 2 << 20
 
 // engineReadyCap is the max number of ready FDs reaped per epoll Wait
@@ -455,8 +455,7 @@ func (s *shard) handleReady(r epoll.Ready) {
 }
 
 // onReadable drains the socket under level-triggered epoll: it coalesces the
-// available data in one pass, reading until EAGAIN, bounded by read count, spin
-// count and a wall-clock deadline so one connection cannot monopolize the shard
+// available data until EAGAIN, bounded by read count and a wall-clock deadline
 // Stopping early is safe - level-triggered epoll re-signals on the next Wait
 // while the socket stays readable. Loop-only
 func (s *shard) onReadable(ec *engineConn) {
@@ -725,11 +724,8 @@ func (ec *engineConn) ensureParser() {
 	}
 }
 
-// connOf returns the public *Conn wrapper, building it on first use, so a
-// connection that never dispatches a callback never allocates it. The cached
-// pointer keeps Conn identity stable across Open/Handle/Close for handlers that
-// key on it. Loop-only: every caller runs on the shard loop, so lazy creation
-// preserves eager publication order
+// connOf returns the stable public wrapper, creating it on the shard loop.
+// Off-loop writes reach it only after the wrapper has been published.
 func (ec *engineConn) connOf() *Conn {
 	if ec.conn == nil {
 		ec.buildConn()

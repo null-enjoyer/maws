@@ -59,7 +59,7 @@ func (r *chatRoom) Handle(c *maws.Conn, typ maws.MessageType, data []byte) error
 func (r *chatRoom) HandleClose(c *maws.Conn, err error) {
 	r.remove(c)
 
-	// A peer-initiated close carries a status code, anything else is a transport error
+	// Log the peer close status when available, otherwise the teardown cause
 	if code := maws.CloseStatus(err); code != maws.StatusNoClose {
 		log.Printf("[-] %s  close %d  (total: %d)", c.NetConn().RemoteAddr(), code, r.count())
 		return
