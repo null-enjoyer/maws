@@ -25,9 +25,6 @@ __pycache__/
 *.swp
 .DS_Store
 
-# Conformance / autobahn report output
-/internal/conformance/autobahn/reports/
-
 # Go workspace / module cache noise
 go.work.sum
 

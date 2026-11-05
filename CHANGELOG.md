@@ -1,8 +1,6 @@
 # Changelog
 
-## [Unreleased]
-
-The first release, v0.1.0, is in preparation. No versions have been published.
+## [0.1.0]
 
 ### Added
 
@@ -10,6 +8,7 @@ The first release, v0.1.0, is in preparation. No versions have been published.
   origin checks, subprotocol negotiation and TLS client connections.
 - Blocking `Conn` with message and reader/writer APIs, reusable caller-owned read buffers,
   read/write deadlines and explicit close-frame and transport-close operations.
+- Ping/pong handlers, automatic pong replies and contextual ping waits.
 - Linux epoll `Engine` with ordered per-connection callbacks, shared shard loops and bounded
   outbound queues for slow consumers. The Engine serves plaintext connections; TLS termination
   belongs at a proxy.
