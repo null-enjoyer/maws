@@ -41,6 +41,8 @@ Run microbenchmarks when touching hot paths:
 go test -run=NONE -bench=. -benchmem ./...
 ```
 
+For comparative benchmarks, see [maws-bench](https://github.com/null-enjoyer/maws-bench).
+
 ### Differential fuzzing
 
 For bounded pull/push protocol fuzzing, run from the repository root:
