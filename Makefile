@@ -21,7 +21,6 @@ lint:
 		echo "golangci-lint not found. Install $(GOLANGCI_VERSION): https://golangci-lint.run/welcome/install/"; exit 1; }
 	golangci-lint run
 	cd bench && golangci-lint run
-	cd compress/klauspost && golangci-lint run
 
 bench:
 	go test -run=NONE -bench=. -benchmem ./...

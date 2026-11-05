@@ -14,8 +14,8 @@ The first release, v0.1.0, is in preparation. No versions have been published.
   outbound queues for slow consumers. The Engine serves plaintext connections; TLS termination
   belongs at a proxy.
 - Optional permessage-deflate with no context takeover, decoded-message and compressed-input
-  limits, and stdlib compression by default. The separate `compress/klauspost` module supplies
-  an alternative codec.
+  limits, and stdlib compression by default. A copyable klauspost adapter implements the
+  pluggable codec interface.
 - Partial migration adapters for Gorilla, coder and gws, with documented behavioral differences.
 - Runnable echo, client, chat, compression and compatibility examples with shutdown handling.
 - Go-native server and client conformance catalogs, pull/push differential checks and allocation

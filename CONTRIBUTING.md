@@ -9,7 +9,7 @@ Before making structural changes, read the [Runtimes](README.md#runtimes) sectio
 
 ## Build and test
 
-Use Go 1.27.3 or newer, matching the minimum in all three `go.mod` files. With
+Use Go 1.27.3 or newer, matching the minimum in both `go.mod` files. With
 `GOTOOLCHAIN=auto`, the Go command downloads a suitable toolchain when needed.
 
 Use the golangci-lint version pinned in `Makefile` for lint checks. Benchmark report
@@ -27,14 +27,13 @@ GOOS=windows go build ./...
 # Static analysis
 go vet ./...
 gofmt -l .          # output must be empty
-make lint          # all three modules
+make lint          # library and benchmark modules
 
 # Tests (includes Autobahn, differential, alloc, and contract suites)
 go test ./...
 go test -race ./...
 
-# Separate modules
-(cd compress/klauspost && go build ./... && go vet ./... && go test ./... && go test -race ./...)
+# Benchmark module, including the compression adapter example
 (cd bench && go build ./... && go vet ./... && BENCH_REQUIRE_CLIENT_TESTS=1 go test ./... && go test -race ./...)
 
 # Dependency-free check - root module must have zero require lines
@@ -64,8 +63,8 @@ Do not fuzz concurrently with performance measurements.
 ## Hard rules
 
 **Dependency-free core.** The root module (`github.com/null-enjoyer/maws`) must use only the Go
-standard library and internal packages. The optional klauspost compression engine lives in the
-separate `compress/klauspost` submodule and must never be imported by the root.
+standard library and internal packages. The copyable klauspost adapter lives in
+`bench/examples/klauspost` and must never be imported by the root.
 
 **Autobahn is the gate.** Any protocol change must keep Autobahn §1-13 green on all three server
 runtimes (blocking `Conn`, push-parser, and epoll `Engine`) and the client gate (`TestAutobahnClient`).

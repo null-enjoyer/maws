@@ -49,8 +49,7 @@ websocat ws://localhost:9003   # terminal B
 ## Optional klauspost compression engine
 
 `examples/compression` uses the dependency-free stdlib default. To opt in to the
-alternative `klauspost/compress` engine, add the separate
-`github.com/null-enjoyer/maws/compress/klauspost` submodule and pass its factory:
-`maws.Upgrader{Compression: true, FlateFactory: klauspost.Factory{}}`. Keeping it a
-separate module means the root stays dependency-free. Compressed reader/writer calls stage whole
+alternative `klauspost/compress` engine, follow the [adapter setup](../README.md#compression).
+The [copyable adapter](../bench/examples/klauspost/klauspost.go) implements `maws.FlateFactory`.
+Compressed reader/writer calls stage whole
 messages; they do not provide constant-memory streaming for compressed data.

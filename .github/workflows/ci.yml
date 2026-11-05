@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: ['.', 'bench', 'compress/klauspost']
+        module: ['.', 'bench']
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.0.0
@@ -141,20 +141,6 @@ jobs:
           BENCH_REQUIRE_CLIENT_TESTS: '1'
         run: go test ./... && go test -race ./...
 
-  klauspost-submodule:
-    name: optional klauspost engine submodule
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-go@v7.0.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: compress/klauspost/go.sum
-      - name: build & test compress/klauspost
-        # separate module with a replace maws => ../.., builds against the working tree
-        working-directory: compress/klauspost
-        run: go build ./... && go vet ./... && go test ./... && go test -race ./...
-
   portable-runtime:
     name: portable runtime (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -170,9 +156,9 @@ jobs:
           cache: false
       - name: test portable library
         run: go test ./... && go test -race ./...
-      - name: test optional compression
-        working-directory: compress/klauspost
-        run: go test ./... && go test -race ./...
+      - name: test compression adapter example
+        working-directory: bench
+        run: go test ./examples/klauspost && go test -race ./examples/klauspost
 
   official-conformance:
     name: official Autobahn (Conn and Engine)

@@ -360,16 +360,16 @@ Writers must support `Reset(io.Writer)` and readers `Reset(io.Reader, []byte)`. 
 the returned codec objects across messages. Reuse one stable, comparable factory value (commonly a
 pointer) to share its pool. Non-comparable factory values receive an unshared pool.
 
-To use the optional [`klauspost/compress`](https://github.com/klauspost/compress) engine, add the
-separate module and supply its factory. All maws modules require Go 1.27.3+. After the first release:
+To use [`klauspost/compress`](https://github.com/klauspost/compress), copy
+[klauspost.go](bench/examples/klauspost/klauspost.go) into your application's `internal/klauspost`
+package and add its dependency:
 
 ```
-go get github.com/null-enjoyer/maws/compress/klauspost@v0.1.0
+go get github.com/klauspost/compress@v1.20.3
 ```
 
 ```go
-// maws adapter module; pulls in klauspost/compress transitively
-import "github.com/null-enjoyer/maws/compress/klauspost"
+import "your/module/internal/klauspost"
 
 upgrader := maws.Upgrader{Compression: true, FlateFactory: klauspost.Factory{}}
 dialer := &maws.Dialer{Compression: true, FlateFactory: klauspost.Factory{}}

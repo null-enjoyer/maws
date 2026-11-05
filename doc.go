@@ -43,10 +43,8 @@
 // via the Compression option on Upgrader or Dialer. It is off by default and
 // uses no context takeover in either direction. The DEFLATE codec is pluggable
 // through a FlateFactory: a nil factory selects the standard library
-// compress/flate (keeping the core dependency-free), while the separate
-// github.com/null-enjoyer/maws/compress/klauspost module supplies an alternative
-// engine. Implementations may emit different interoperable RFC 1951 streams. Any
-// implementation satisfying FlateFactory may be supplied
+// compress/flate, keeping the core dependency-free. Any implementation satisfying
+// FlateFactory may be supplied. Codecs may emit different interoperable RFC 1951 streams.
 //
 // Compressed reads inflate a complete message before delivering its contents.
 // Compressed NextWriter calls collect plaintext until finalization. These paths
