@@ -2,6 +2,8 @@
 
 > Low-allocation, zero-dependency WebSockets for Go with blocking and epoll runtimes.
 
+Developed with AI assistance.
+
 Unreleased.
 
 [![CI](https://github.com/null-enjoyer/maws/actions/workflows/ci.yml/badge.svg)](https://github.com/null-enjoyer/maws/actions/workflows/ci.yml)
