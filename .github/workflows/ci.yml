@@ -102,6 +102,7 @@ jobs:
           cache: false
       - name: test portable library
         run: go test ./... && go test -race ./...
+
   official-conformance:
     name: official Autobahn (Conn and Engine)
     runs-on: ubuntu-latest

@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Propose a new capability or improvement
+about: Propose a capability or improvement
 title: "[feat] "
 labels: enhancement
 assignees: ""
@@ -8,29 +8,10 @@ assignees: ""
 
 Comparative benchmark requests belong in [maws-bench](https://github.com/null-enjoyer/maws-bench/issues).
 
-## Problem / motivation
+## Problem
 
-What are you trying to do and why does the current library not support it well?
+What are you trying to do?
 
-## Proposed solution
+## Proposal
 
-A clear description of what you want to add or change.
-
-## Alternatives considered
-
-Other approaches you thought about and why you ruled them out.
-
-## Affected area
-
-<!-- Tick all that apply -->
-- [ ] Protocol layer (`read.go` / `write.go` / `internal/proto`)
-- [ ] Blocking `Conn`
-- [ ] epoll `Engine`
-- [ ] Client `Dialer`
-- [ ] Compression (`compress.go`)
-- [ ] Microbenchmarks / examples
-- [ ] Documentation
-
-## Additional context
-
-Relevant RFCs, prior art, benchmark numbers, or design sketches.
+What should maws support, and how would you use it?
