@@ -6,47 +6,19 @@ labels: bug
 assignees: ""
 ---
 
-<!-- For a suspected vulnerability, follow SECURITY.md instead of posting details here. -->
+For suspected vulnerabilities, follow [SECURITY.md](https://github.com/null-enjoyer/maws/blob/main/SECURITY.md).
 
-## Summary
+## Reproduction
 
-A clear, one-sentence description of the bug.
+Provide a minimal example or steps to reproduce.
 
-## Affected runtime
+## Expected and actual behaviour
 
-<!-- Tick all that apply -->
-- [ ] Blocking `Conn` (upgrader / server-side)
-- [ ] epoll `Engine` (Linux event-loop)
-- [ ] Client `Dialer`
-
-## Reproduction steps
-
-```
-# Minimal reproduction - the fewer lines the better.
-```
-
-1.
-2.
-3.
-
-## Expected behaviour
-
-What should happen.
-
-## Actual behaviour
-
-What actually happens (error message, panic trace, wrong frame, etc.).
+What should happen, and what happens instead?
 
 ## Environment
 
-| Field | Value |
-|---|---|
-| Go version (`go version`) | |
-| `GOOS` | |
-| `GOARCH` | |
-| maws version / commit | |
-| OS / kernel | |
-
-## Additional context
-
-Anything else - Autobahn case number, packet capture, benchmark profile, etc.
+- maws version / commit:
+- Go version:
+- OS / architecture:
+- Runtime (blocking `Conn`, `Engine`, or client `Dialer`):
