@@ -71,12 +71,16 @@ type connOpts struct {
 	flateFactory             pmd.FlateFactory // factory for flate readers/writers (pooled)
 }
 
-// Conn is a single full-duplex WebSocket connection over an established net.Conn
+// Conn is a full-duplex WebSocket connection
 //
-// The write path is mutex-serialized, so control writes (close, ping, pong) are
-// safe to issue concurrently with a streaming writer. The read path is
-// single-goroutine: do not read from more than one goroutine at a time.
-// Engine connections are write-only and reject per-connection deadlines.
+// Blocking connections allow one reader at a time and serialize writes.
+// Control writes may run concurrently with a streaming writer. Coordinate
+// [Conn.NextWriter] lifetimes with other message writes.
+// Keep reading to process ping, pong and close frames. An observed read error
+// is terminal. Use [Conn.CloseNow] to release the transport when finished.
+//
+// [Engine] connections deliver messages through [Handler] instead of read
+// methods. They are write-only and reject per-connection deadlines.
 type Conn struct {
 	conn        net.Conn // underlying transport
 	isServer    bool     // true on the server side, so clients mask outgoing frames
@@ -266,9 +270,9 @@ func (c *Conn) SetCompressedReadLimit(limit int64) {
 
 // Close sends a close frame with the given status code and reason. On an Engine
 // connection it returns after queue admission, without waiting for a socket flush.
-// It does not wait for the peer's reply or close the transport. Use CloseNow for
+// It does not wait for the peer's reply or close the transport. Use [Conn.CloseNow] for
 // transport teardown. An invalid status code is rejected with
-// ErrInvalidCloseCode before anything reaches the wire. A reason longer than 123
+// [ErrInvalidCloseCode] before anything reaches the wire. A reason longer than 123
 // bytes is truncated on a UTF-8 rune boundary so it plus the 2-byte code fits the
 // 125-byte control-frame limit
 func (c *Conn) Close(code StatusCode, reason string) error {

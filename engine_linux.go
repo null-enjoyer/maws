@@ -42,11 +42,9 @@ const engineReadBufSize = 2 << 20
 // engineReadyCap is the max number of ready FDs reaped per epoll Wait
 const engineReadyCap = 128
 
-// Engine is the Linux epoll-based reactor. It shards WebSocket connections across
-// fixed epoll instances, each with one event-loop goroutine. Reads, parsing and
-// callbacks run on the owning shard. Writes from other goroutines are serialized
-// separately. It epolls the raw fd and cannot own a *tls.Conn, so it
-// serves plaintext (ws://) only - Handler rejects TLS before the handshake.
+// Engine serves plaintext ws:// connections on Linux using epoll.
+// It delivers messages through [Handler]. Callbacks must not block and may run
+// concurrently across connections. Use a proxy to terminate TLS.
 type Engine struct {
 	handler      Handler      // required per-message callback
 	openHandler  OpenHandler  // optional, nil if unimplemented

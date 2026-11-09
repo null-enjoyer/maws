@@ -1,58 +1,33 @@
-// Package maws implements RFC 6455 WebSockets and
-// RFC 7692 permessage-deflate with blocking and Linux epoll server runtimes
+// Package maws provides WebSocket clients and servers for RFC 6455 and RFC 7692
 //
-// The package exposes three entry points layered over a single shared protocol
-// core:
+// Use [Upgrader.Upgrade] to accept a connection and [Dial] or [Dialer] to connect
+// to a server. [NewEngine] provides an event-driven server on Linux.
 //
-//   - Upgrader promotes an incoming net/http request to a WebSocket Conn on the
-//     server side
-//   - Dialer (and the package-level Dial helper) establishes a client Conn to a
-//     ws:// or wss:// endpoint
-//   - Engine is an opt-in, event-driven server that multiplexes many
-//     connections over epoll (Linux only)
+// # Connections
 //
-// # Connection model
+// Blocking connections support one reader at a time and serialize writes.
+// Keep reading to process ping, pong and close frames. Coordinate the lifetime
+// of writers returned by [Conn.NextWriter] with other message writes.
+// An observed read error is terminal.
 //
-// A Conn is a blocking, goroutine-per-connection handle: the caller drives reads
-// and writes from its own goroutine using net-style deadlines. This is the right
-// default for most workloads
+// [Conn.ReadMessage] returns caller-owned data. [Conn.ReadMessageInto] reuses
+// a caller's buffer. Readers from [Conn.NextReader] expire on the next message read.
+// [Conn.Ping] sends without waiting. [Conn.PingContext] waits for a matching pong.
+// [Conn.Close] sends a close frame. Use [Conn.CloseNow] to close the transport.
 //
-// Use one reader goroutine per connection. ReadMessage returns caller-owned
-// data, while ReadMessageInto can reuse the caller's buffer. NextReader handles
-// expire on the next message-reading call. Writes are serialized, but starting
-// a new message finalizes any open NextWriter. Applications must coordinate
-// writers that span multiple calls. An observed read error is terminal.
+// # Engine
 //
-// For servers holding a very large number of mostly idle connections, the Engine
-// pins each connection to one epoll shard. Its callbacks run on that shard's
-// event-loop goroutine and must not block. Different shards may call the same
-// Handler concurrently. Callback data is borrowed for the duration of the call,
-// and the Conn is write-only. Writes attempt a nonblocking send and queue any
-// unsent bytes within a per-connection limit. Per-connection deadlines are not
-// supported. The Engine serves plaintext ws:// connections and is absent on
-// other platforms.
-//
-// Close sends a close frame, or admits it to an Engine queue, without waiting
-// for a peer reply. CloseNow closes a blocking transport immediately or schedules
-// Engine teardown. Engine.Close waits for its shard loops and callbacks, so call
-// it outside those callbacks.
+// [Engine] serves plaintext ws:// connections on Linux. Its connections are
+// write-only and do not support per-connection deadlines. [Handler] callbacks
+// must not block, may run concurrently across connections, and receive borrowed
+// data valid only during the call. Call [Engine.Close] outside callbacks.
 //
 // # Compression
 //
-// permessage-deflate (RFC 7692) is negotiated during the handshake when enabled
-// via the Compression option on Upgrader or Dialer. It is off by default and
-// uses no context takeover in either direction. The DEFLATE codec is pluggable
-// through a FlateFactory: a nil factory selects the standard library
-// compress/flate, keeping the core dependency-free. Any implementation satisfying
-// FlateFactory may be supplied. Codecs may emit different interoperable RFC 1951 streams.
+// Compression is disabled by default. When enabled on [Upgrader] or [Dialer],
+// it uses permessage-deflate without context takeover. [FlateFactory] selects
+// an alternative codec. A nil factory uses [compress/flate].
 //
-// Compressed reads inflate a complete message before delivering its contents.
-// Compressed NextWriter calls collect plaintext until finalization. These paths
-// use memory proportional to message size. Decoded-size and compressed-input
-// limits bound inbound resources independently.
-//
-// # Allocations
-//
-// Allocation tests cover uncompressed writes, reusable read buffers and streaming
-// readers. ReadMessage allocates caller-owned storage for each nonempty message
+// Compressed reads and writes buffer whole messages, including the streaming
+// APIs. Decoded-size and compressed-input limits apply independently.
 package maws
