@@ -69,8 +69,8 @@ func (c *Conn) SetPingHandler(h func([]byte) error) {
 	s.mu.Unlock()
 }
 
-// SetPongHandler observes incoming pongs, including PingContext replies.
-// The handler follows SetPingHandler's execution and payload rules. Nil disables it.
+// SetPongHandler observes incoming pongs, including [Conn.PingContext] replies.
+// The handler follows [Conn.SetPingHandler]'s execution and payload rules. Nil disables it.
 func (c *Conn) SetPongHandler(h func([]byte) error) {
 	s := c.controlState()
 	if s == closedControl {
@@ -122,7 +122,7 @@ func (c *Conn) Pong(data []byte) error {
 }
 
 // PingContext sends a unique ping and waits for its matching pong. A blocking
-// Conn needs a concurrent reader. Do not call this from a reader or Engine callback.
+// [Conn] needs a concurrent reader. Do not call this from a reader or Engine callback.
 // Cancellation during a transport write closes the connection to interrupt I/O.
 // Cancellation while waiting for the write lock or pong leaves it open.
 func (c *Conn) PingContext(ctx context.Context) error {

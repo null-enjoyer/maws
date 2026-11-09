@@ -307,16 +307,14 @@ func (c *Conn) drainValidate(n int64) error {
 }
 
 // NextReader advances to the next data message and returns its type along with an
-// io.Reader that streams that message's payload (unmasked, and decompressed when
+// [io.Reader] that streams that message's payload (unmasked, and decompressed when
 // permessage-deflate is in use). The reader is valid only until the next call to
-// NextReader, ReadMessage, or ReadMessageInto. A superseded reader returns io.EOF.
+// NextReader, [Conn.ReadMessage], or [Conn.ReadMessageInto]. A superseded reader
+// returns [io.EOF].
 // Compressed messages are fully inflated before the reader delivers any bytes.
 //
-// Any read error is terminal for the read side and is latched: a read that fails
-// mid-frame - including a read deadline firing - leaves framing at an arbitrary
-// offset that cannot be resumed, so the same error is returned by every later
-// read. Use a read deadline only to bound the wait for a whole message, not to
-// pause and retry a partial read
+// Any read error, including a timeout, is terminal and returned by later reads.
+// A read deadline cannot be used to pause and resume a partial message.
 func (c *Conn) NextReader() (MessageType, io.Reader, error) {
 	mt, err := c.beginMessage()
 	if err != nil {
@@ -544,7 +542,7 @@ const maxReadAheadAlloc = 64 << 10
 
 // ReadMessage reads the next data message in full and returns its type and
 // payload in a newly allocated slice. It is the whole-message counterpart of
-// NextReader and inherits its terminal-error semantics: a read timeout or any
+// [Conn.NextReader] and inherits its terminal-error semantics: a read timeout or any
 // other read error is latched and not resumable
 func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	return c.readMessageBuf(nil)
@@ -561,8 +559,8 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 // same backing array may overwrite them. On error the returned slice is
 // undefined; the supplied buffer remains caller-owned, though its contents may
 // have changed. It inherits
-// ReadMessage's terminal-error semantics and, like every read method, fails on
-// an Engine connection, whose messages are delivered to Handler.Handle
+// [Conn.ReadMessage]'s terminal-error semantics and, like every read method, fails
+// on an [Engine] connection, whose messages are delivered to [Handler.Handle].
 func (c *Conn) ReadMessageInto(buf []byte) (MessageType, []byte, error) {
 	return c.readMessageBuf(buf)
 }
