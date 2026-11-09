@@ -14,30 +14,27 @@ import (
 	"github.com/null-enjoyer/maws/internal/pool"
 )
 
-// Upgrader promotes an HTTP request into a server-side WebSocket Conn by
-// performing the RFC 6455 opening handshake. The zero value is usable, and all
-// fields are optional, tuning subprotocol selection, origin checking,
-// compression, and buffer sizing.
+// Upgrader accepts WebSocket connections from HTTP requests. Its zero value is
+// usable. Configure its fields before calling [Upgrader.Upgrade].
 // Extension and subprotocol lists each allow 16 KiB of field values, with at
 // most 128 subprotocols, 32 extensions, and 128 extension parameters in total.
 type Upgrader struct {
-	// Subprotocols lists the application subprotocols this server supports, in
-	// order of preference. The first offered protocol that matches is selected
-	// If nil, no subprotocol is negotiated
+	// Subprotocols lists supported protocols in server preference order.
+	// The first entry also offered by the client is selected.
+	// If nil, no subprotocol is negotiated.
 	Subprotocols []string
 
-	// OriginPatterns lists allowed Origin host patterns (path.Match syntax, "*"
-	// matches any). A same-origin request is always allowed. Cross-origin
-	// requests are rejected unless they match a pattern, and if nil only
-	// same-origin requests are permitted.
+	// OriginPatterns lists allowed Origin host patterns using [path.Match].
+	// Requests without Origin and same-origin requests are always allowed.
+	// Other origins must match a pattern. "*" allows any origin.
 	OriginPatterns []string
 
 	// Compression enables negotiation of the permessage-deflate extension when
 	// the client offers it
 	Compression bool
 
-	// FlateFactory supplies the flate codec used for permessage-deflate. If nil,
-	// the package default is used
+	// FlateFactory supplies the codec used for permessage-deflate.
+	// Nil selects [compress/flate]. See [FlateFactory] for the adapter contract.
 	FlateFactory FlateFactory
 
 	// MaxMessageSize is the maximum decoded inbound message size in bytes.
@@ -50,10 +47,10 @@ type Upgrader struct {
 	MaxCompressedMessageSize int64
 
 	// ReadBufferSize sets the size of the connection read buffer in bytes. If
-	// zero, the buffer from the hijacked connection is reused as-is
+	// <= 0, the buffer from the hijacked connection is reused as-is
 	ReadBufferSize int
 	// WriteBufferSize sets the size of the connection write buffer in bytes. If
-	// zero, defaultWriteBufferSize is used
+	// <= 0, the default is 4096 bytes
 	WriteBufferSize int
 }
 
@@ -73,8 +70,8 @@ func rejectErr(w http.ResponseWriter, status int, reason string) (net.Conn, *buf
 }
 
 // Upgrade performs the server-side WebSocket handshake on r, hijacks the
-// underlying connection, and returns an established Conn. On failure it writes
-// an HTTP error response and returns a non-nil error (a *HandshakeError for
+// underlying connection, and returns an established [Conn]. On failure it writes
+// an HTTP error response and returns a non-nil error (a [*HandshakeError] for
 // protocol-level rejections)
 func (u *Upgrader) Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error) {
 	netConn, br, subprotocol, compressed, err := u.handshake(w, r)

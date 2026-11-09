@@ -184,9 +184,10 @@ func (c *Conn) writeDataFrameLocked(op frame.Opcode, data []byte, rsv1 bool, raw
 }
 
 // NextWriter begins a streaming message of the given type and returns an
-// io.WriteCloser whose writes are appended to it. Close finalizes the message.
-// NextWriter or WriteMessage finalizes any previous writer and invalidates its
-// handle. With compression enabled, plaintext is buffered until finalization.
+// [io.WriteCloser] whose writes are appended to it. Closing the writer finalizes
+// the message. NextWriter or [Conn.WriteMessage] finalizes any previous writer
+// and invalidates its handle. With compression enabled, plaintext is buffered
+// until finalization.
 func (c *Conn) NextWriter(typ MessageType) (io.WriteCloser, error) {
 	op, err := dataOpcode(typ)
 	if err != nil {
@@ -216,7 +217,7 @@ func (c *Conn) NextWriter(typ MessageType) (io.WriteCloser, error) {
 }
 
 // Ping sends a ping control frame with the given application data, which must
-// not exceed 125 bytes. It does not wait for a pong.
+// not exceed 125 bytes. It does not wait for a pong. Use [Conn.PingContext] to wait.
 func (c *Conn) Ping(data []byte) error {
 	return c.writeControl(frame.OpPing, data)
 }

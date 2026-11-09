@@ -19,10 +19,9 @@ import (
 const defaultReadBufferSize = 4096
 
 // Dialer establishes client-side WebSocket connections. The zero value is a
-// usable dialer, and fields left at their zero value fall back to package
-// defaults. A Dialer is safe for concurrent use once configured.
+// usable dialer. A Dialer is safe for concurrent use once configured.
 // Response status lines and headers are limited to 64 KiB and 256 fields.
-// Extension and subprotocol lists have the same fixed limits as Upgrader.
+// Extension and subprotocol lists have the same fixed limits as [Upgrader].
 type Dialer struct {
 	// Subprotocols is the ordered list of subprotocols offered to the server
 	// in the Sec-WebSocket-Protocol request header, most preferred first
@@ -33,7 +32,8 @@ type Dialer struct {
 	Compression bool
 
 	// FlateFactory supplies the flate compressor/decompressor used when
-	// permessage-deflate is negotiated. Nil selects the default factory
+	// permessage-deflate is negotiated. Nil selects [compress/flate].
+	// See [FlateFactory] for the adapter contract.
 	FlateFactory FlateFactory
 
 	// MaxMessageSize is the maximum decoded inbound message size in bytes.
@@ -46,10 +46,10 @@ type Dialer struct {
 	MaxCompressedMessageSize int64
 
 	// ReadBufferSize is the size of the connection's read buffer in bytes
-	// Values <= 0 select the default
+	// Values <= 0 select 4096 bytes
 	ReadBufferSize int
 	// WriteBufferSize is the size of the connection's write buffer in bytes
-	// Values <= 0 select the default
+	// Values <= 0 select 4096 bytes
 	WriteBufferSize int
 
 	// TLSConfig is used for wss connections. It is cloned before use so the
@@ -60,13 +60,14 @@ type Dialer struct {
 	// When nil, a zero-value net.Dialer is used
 	NetDial func(ctx context.Context, network, addr string) (net.Conn, error)
 
-	// HandshakeTimeout bounds the whole handshake. It is applied only when the
-	// supplied context carries no deadline of its own
+	// HandshakeTimeout bounds dialing and the handshake when the context has no
+	// deadline. Values <= 0 add no timeout.
 	HandshakeTimeout time.Duration
 
-	// Header carries extra HTTP headers to send with the upgrade request
-	// Headers reserved for the WebSocket handshake (see mandatoryRequestHeaders)
-	// are ignored and cannot be overridden
+	// Header carries extra HTTP headers for the upgrade request. Host, Upgrade,
+	// Connection, Sec-WebSocket-Version, Sec-WebSocket-Key, Sec-WebSocket-Protocol
+	// and Sec-WebSocket-Extensions are ignored. Use Host, Subprotocols and
+	// Compression to configure the corresponding handshake fields.
 	Header http.Header
 
 	// Host, when non-empty, overrides the Host header sent with the upgrade
@@ -74,11 +75,11 @@ type Dialer struct {
 	Host string
 }
 
-// DefaultDialer is the zero-value Dialer used by the package-level Dial
+// DefaultDialer is the zero-value [Dialer] used by [Dial]
 var DefaultDialer = &Dialer{}
 
 // ErrBadHandshake is returned (wrapped) when the server's upgrade response is
-// not a valid WebSocket handshake. Callers may test for it with errors.Is
+// not a valid WebSocket handshake. Callers may test for it with [errors.Is].
 var ErrBadHandshake = errors.New("ws: bad handshake")
 
 // mandatoryRequestHeaders are the canonical header names the handshake controls
@@ -93,8 +94,7 @@ var mandatoryRequestHeaders = map[string]struct{}{
 	"Sec-Websocket-Extensions": {},
 }
 
-// Dial connects to the WebSocket server at urlStr using DefaultDialer
-// It is shorthand for DefaultDialer.Dial
+// Dial connects to urlStr using [DefaultDialer]. See [Dialer.Dial] for response handling.
 func Dial(ctx context.Context, urlStr string) (*Conn, *http.Response, error) {
 	return DefaultDialer.Dial(ctx, urlStr)
 }
