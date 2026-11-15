@@ -1,5 +1,7 @@
 # maws
 
+Multi-Architecture WebSocket Server.
+
 > Low-allocation, zero-dependency WebSockets for Go with blocking and epoll runtimes.
 
 Developed with AI assistance.
