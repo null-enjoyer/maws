@@ -21,7 +21,7 @@
 
 ### Compatibility
 
-- The library requires Go 1.27.3 or newer.
+- The library requires Go 1.27.4 or newer.
 - The blocking API is portable. `Engine` and its handler types are available only on Linux.
 - Engine callbacks must not block. Per-connection read methods and deadline setters are unavailable
   on Engine connections.

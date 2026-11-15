@@ -36,7 +36,7 @@ Unreleased.
 
 ## Quick Start
 
-Requires Go 1.27.3+. While the project is unreleased, run the [examples](examples/) from a checkout.
+Requires Go 1.27.4+. While the project is unreleased, run the [examples](examples/) from a checkout.
 After v0.1.0 is published, install it in your application with:
 
 ```sh
