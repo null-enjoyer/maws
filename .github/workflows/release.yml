@@ -11,14 +11,12 @@ jobs:
   ci:
     name: full gate on the tagged commit
     uses: ./.github/workflows/ci.yml
-
-  vulnerabilities:
-    name: vulnerability gate on the tagged commit
-    uses: ./.github/workflows/govulncheck.yml
+    with:
+      full: true
 
   release:
     name: create GitHub release
-    needs: [ci, vulnerabilities]
+    needs: ci
     runs-on: ubuntu-latest
     permissions:
       contents: write
