@@ -31,7 +31,7 @@ Comparative benchmarks: [maws-bench](https://github.com/null-enjoyer/maws-bench)
 ## Rules
 
 - Keep `go.mod` free of `require` directives.
-- Protocol changes must pass [conformance](internal/conformance/autobahn/README.md) for all three
+- Protocol changes must pass [conformance](internal/conformance/autobahn/README.md) for all
   server runtimes and the client.
 - Apply protocol fixes to both `read.go` and `internal/proto`. Keep
   `TestDifferentialPullVsPush` passing.
