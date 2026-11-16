@@ -1,9 +1,7 @@
 name: govulncheck
 
 on:
-  push:
-    branches: [master, main]
-  pull_request:
+  workflow_dispatch:
   workflow_call:
   schedule:
     # weekly, so new CVE disclosures surface without a code change

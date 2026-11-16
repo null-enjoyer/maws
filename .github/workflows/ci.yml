@@ -1,10 +1,14 @@
 name: CI
 
 on:
-  push:
-    branches: [master, main]
   pull_request:
+    branches: [main]
+  workflow_dispatch:
   workflow_call:
+    inputs:
+      full:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -14,7 +18,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: change scope
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: verify change selection
+        run: python3 -m unittest discover -s .github/scripts -p '*_test.py'
+      - name: select checks
+        id: scope
+        env:
+          FORCE_FULL: ${{ inputs.full || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 .github/scripts/ci_scope.py
+
   lint:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     name: golangci-lint
     runs-on: ubuntu-latest
     steps:
@@ -29,6 +54,8 @@ jobs:
           version: v2.15.0
 
   test:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     name: build · vet · test · race · autobahn
     runs-on: ubuntu-latest
     steps:
@@ -65,6 +92,8 @@ jobs:
           fi
 
   cross-build:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     name: cross-platform build
     runs-on: ubuntu-latest
     strategy:
@@ -88,6 +117,8 @@ jobs:
         run: go build ./...
 
   portable-runtime:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     name: portable runtime (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -104,6 +135,8 @@ jobs:
         run: go test ./... && go test -race ./...
 
   official-conformance:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     name: official Autobahn (Conn and Engine)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -122,3 +155,32 @@ jobs:
           name: official-autobahn
           path: ${{ runner.temp }}/maws-autobahn-report
           retention-days: 14
+
+  vulnerabilities:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    uses: ./.github/workflows/govulncheck.yml
+
+  result:
+    name: CI result
+    if: always()
+    needs: [changes, lint, test, cross-build, portable-runtime, official-conformance, vulnerabilities]
+    runs-on: ubuntu-latest
+    steps:
+      - name: require selected checks to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          jobs = json.loads(os.environ["RESULTS"])
+          required = ["changes"]
+          selection = jobs["changes"].get("outputs", {}).get("run")
+          if selection not in {"true", "false"}:
+              raise SystemExit("Missing or invalid change selection")
+          if selection == "true":
+              required = list(jobs)
+          failed = [name for name in required if jobs[name]["result"] != "success"]
+          if failed:
+              raise SystemExit("Required checks did not pass: " + ", ".join(failed))
+          PY
