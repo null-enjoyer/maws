@@ -57,8 +57,10 @@ type Engine struct {
 	nShards    int
 	spinBudget int // post-activity zero-timeout poll cycles before parking
 
-	closed    atomic.Bool // set once Close begins, rejects new handshakes
-	closeOnce sync.Once   // guards the shutdown sequence
+	closed     atomic.Bool // set once Close begins, rejects new handshakes
+	closeOnce  sync.Once   // guards the shutdown sequence
+	listenerMu sync.Mutex
+	listeners  map[*engineListener]struct{}
 }
 
 // NewEngine starts opts.Workers epoll shards and returns an Engine ready to serve.
@@ -222,6 +224,7 @@ func (e *Engine) Count() int {
 func (e *Engine) Close() error {
 	e.closeOnce.Do(func() {
 		e.closed.Store(true)
+		e.closeListeners()
 		// Signal stop and wake every loop first so they drain in parallel.
 		// stopping is set under regMu so it is ordered against a concurrent
 		// register: a register that already enqueued its task runs before the

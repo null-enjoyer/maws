@@ -112,6 +112,8 @@ of `Engine`.
 
 ### epoll
 
+Use `Engine.Handler()` with `net/http`, or `Engine.Serve(listener)` for a dedicated plaintext TCP listener.
+
 - Linux and plaintext `ws://` only. Terminate TLS at a proxy.
 - Callbacks must not block and may run concurrently for different connections. Copy message data
   before retaining it beyond the callback.
@@ -242,7 +244,8 @@ For reconnection, close the prior connection with `CloseNow` and redial with bou
 
 ### Graceful Shutdown
 
-For Engine, stop admission, await HTTP shutdown, then await `Engine.Close` outside callbacks.
+For Engine with `net/http`, stop admission, await HTTP shutdown, then await `Engine.Close` outside callbacks.
+With `Engine.Serve`, `Engine.Close` also closes listeners and pending handshakes.
 See [the Engine example](examples/engine/main.go).
 
 For blocking connections, `http.Server.Shutdown` does not close WebSockets. Track them, stop
