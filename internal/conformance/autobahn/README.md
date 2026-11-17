@@ -7,8 +7,8 @@ entirely in-process (no Docker) and is the gate that runs in CI.
 ## Verdict
 
 **Server gate** - the `fuzzingclient` catalog (§1-13, 517 cases) runs against
-four in-process echo harnesses: blocking `Conn`, push-mode parser, and epoll
-`Engine` through its HTTP handler and direct TCP listener:
+five in-process echo harnesses: blocking `Conn`, push-mode parser, and epoll
+`Engine` through its HTTP handler, direct TCP listener and native TCP listener:
 
 > **466 OK + 36 conformant declines + 15 informational, 0 fail**
 

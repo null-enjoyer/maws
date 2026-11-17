@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -77,10 +78,13 @@ func directTestReadFrame(t *testing.T, br *bufio.Reader) []byte {
 }
 
 func TestEngineServePipelinedFrameAndDeadline(t *testing.T) {
-	_, addr, _ := directTestServer(t, Upgrader{Subprotocols: []string{"chat"}, Compression: true}, 512, 100*time.Millisecond)
+	const limit = 512
+	_, addr, _ := directTestServer(t, Upgrader{Subprotocols: []string{"chat"}, Compression: true}, limit, 100*time.Millisecond)
 	c := directTestDial(t, addr)
 	payload := bytes.Repeat([]byte("x"), 2048)
-	req := directTestRequest(addr, "Sec-WebSocket-Protocol: other, chat\r\n")
+	fields := "Sec-WebSocket-Protocol: other, chat\r\nX-Pad: "
+	padding := limit - len(directTestRequest(addr, fields+"\r\n"))
+	req := directTestRequest(addr, fields+strings.Repeat("x", padding)+"\r\n")
 	packet := append([]byte(req), frameBytes(true, frame.OpBinary, true, payload)...)
 	if _, err := c.Write(packet); err != nil {
 		t.Fatal(err)
@@ -106,8 +110,10 @@ func TestEngineServePipelinedFrameAndDeadline(t *testing.T) {
 }
 
 func TestEngineServeRejectsRequests(t *testing.T) {
-	_, addr, _ := directTestServer(t, Upgrader{}, 1024, time.Second)
+	const limit = 1024
+	_, addr, _ := directTestServer(t, Upgrader{}, limit, time.Second)
 	valid := directTestRequest(addr, "")
+	oversizePadding := limit + 1 - len(directTestRequest(addr, "X-Pad: \r\n"))
 	for _, tc := range []struct {
 		name, request string
 		status        int
@@ -127,7 +133,7 @@ func TestEngineServeRejectsRequests(t *testing.T) {
 		{"chunked", directTestRequest(addr, "Transfer-Encoding: chunked\r\n") + "0\r\n\r\n", 400},
 		{"http10", strings.Replace(valid, "HTTP/1.1", "HTTP/1.0", 1), 400},
 		{"absolute-form", strings.Replace(valid, "GET /", "GET http://example.org/", 1), 400},
-		{"header-limit", directTestRequest(addr, "X-Large: "+strings.Repeat("x", 1024)+"\r\n"), 431},
+		{"header-limit", directTestRequest(addr, "X-Pad: "+strings.Repeat("x", oversizePadding)+"\r\n"), 431},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := directTestDial(t, addr)
@@ -225,7 +231,7 @@ func TestEngineServeRejectsTLSListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Close()
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,12 +243,66 @@ func TestEngineServeRejectsTLSListener(t *testing.T) {
 	} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
 		t.Fatal("TLS transport was not rejected before deadline")
 	}
-	_ = e.Close()
 	select {
-	case <-done:
+	case err := <-done:
+		if !errors.Is(err, errors.ErrUnsupported) {
+			t.Fatalf("Serve returned %v, want unsupported transport", err)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("Serve did not return")
 	}
+	if err = ln.SetDeadline(time.Now()); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("listener after Serve: %v", err)
+	}
+}
+
+func TestEngineServeAcceptError(t *testing.T) {
+	e, err := NewEngine(echoEngineHandler{}, EngineOptions{Workers: 1, SpinBudget: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- e.Serve(ln) }()
+	addr := ln.Addr().String()
+	pending := directTestDial(t, addr)
+	conn := dialRawWS(t, "ws://"+addr)
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	echo := func(msg string) {
+		t.Helper()
+		if _, err := conn.Write(frameBytes(true, frame.OpBinary, true, []byte(msg))); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(directTestReadFrame(t, br)); got != msg {
+			t.Fatalf("echo = %q, want %q", got, msg)
+		}
+	}
+	echo("before")
+	if err := ln.SetDeadline(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("Serve returned %v, want Accept timeout", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Serve blocked on pending handshake after Accept failed")
+	}
+	if _, err := ln.Accept(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("listener after Serve: %v", err)
+	}
+	if _, err := pending.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("pending connection after Serve: %v", err)
+	}
+	echo("after")
 }
 
 func TestEngineServeAfterClose(t *testing.T) {
