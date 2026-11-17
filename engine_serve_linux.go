@@ -4,6 +4,7 @@ package maws
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -22,10 +23,15 @@ var engineHandshakeReaders = sync.Pool{New: func() any {
 	return bufio.NewReaderSize(nil, 4096)
 }}
 
-// Serve accepts plaintext TCP WebSocket connections and owns ln until it returns.
-// Requests have a 64 KiB header limit and a five-second handshake deadline.
-// Only bodyless HTTP/1.1 origin-form requests are accepted.
-// Close stops the listener and pending handshakes.
+// Serve accepts WebSocket upgrades on any path of a dedicated plaintext TCP listener.
+// It accepts bodyless HTTP/1.1 origin-form requests with a 64 KiB header limit
+// and a five-second handshake deadline from admission.
+//
+// Serve always closes ln and its pending handshakes before returning. Established
+// WebSockets stay with the Engine until they or the Engine close. [Engine.Close]
+// stops Serve with an error matching [net.ErrClosed]. If Accept returns a
+// connection other than *net.TCPConn, Serve returns an error matching
+// [errors.ErrUnsupported].
 func (e *Engine) Serve(ln net.Listener) error {
 	return e.serveListener(ln, engineHeaderLimit, engineHandshakeTimeout)
 }
@@ -34,21 +40,30 @@ type engineListener struct {
 	listener    net.Listener
 	engine      *Engine
 	headerLimit int64
-	timeout     time.Duration
 	mu          sync.Mutex
-	closed      bool
-	pending     map[net.Conn]struct{}
+	closeOnce   sync.Once
+	pending     map[net.Conn]struct{} // nil once admission stops
 	wg          sync.WaitGroup
 	done        chan struct{}
 }
 
 func (e *Engine) serveListener(ln net.Listener, headerLimit int64, timeout time.Duration) error {
 	s := &engineListener{listener: ln, engine: e, headerLimit: headerLimit,
-		timeout: timeout, pending: make(map[net.Conn]struct{}), done: make(chan struct{})}
+		pending: make(map[net.Conn]struct{}), done: make(chan struct{})}
+	defer func() {
+		s.close()
+		s.wg.Wait()
+		if native, ok := ln.(*nativeTCPListener); ok {
+			_ = native.poller.Close()
+		}
+		e.listenerMu.Lock()
+		delete(e.listeners, s)
+		close(s.done)
+		e.listenerMu.Unlock()
+	}()
 	e.listenerMu.Lock()
 	if e.closed.Load() {
 		e.listenerMu.Unlock()
-		_ = ln.Close()
 		return net.ErrClosed
 	}
 	if e.listeners == nil {
@@ -56,25 +71,23 @@ func (e *Engine) serveListener(ln net.Listener, headerLimit int64, timeout time.
 	}
 	e.listeners[s] = struct{}{}
 	e.listenerMu.Unlock()
-	defer func() {
-		s.close()
-		s.wg.Wait()
-		e.listenerMu.Lock()
-		delete(e.listeners, s)
-		e.listenerMu.Unlock()
-		close(s.done)
-	}()
 	for {
 		c, err := ln.Accept()
 		if err != nil {
+			if e.closed.Load() {
+				return net.ErrClosed
+			}
 			return err
 		}
-		if _, ok := c.(*net.TCPConn); !ok {
+		switch c.(type) {
+		case *net.TCPConn, *nativeHandshakeConn:
+		default:
 			_ = c.Close()
-			continue
+			return fmt.Errorf("maws: Engine.Serve requires *net.TCPConn, got %T: %w", c, errors.ErrUnsupported)
 		}
+		deadline := time.Now().Add(timeout)
 		s.mu.Lock()
-		if s.closed {
+		if s.pending == nil {
 			s.mu.Unlock()
 			_ = c.Close()
 			return net.ErrClosed
@@ -82,7 +95,7 @@ func (e *Engine) serveListener(ln net.Listener, headerLimit int64, timeout time.
 		s.pending[c] = struct{}{}
 		s.wg.Add(1)
 		s.mu.Unlock()
-		go s.handshake(c)
+		go s.handshake(c, deadline)
 	}
 }
 
@@ -102,24 +115,19 @@ func (e *Engine) closeListeners() {
 }
 
 func (s *engineListener) close() {
-	s.mu.Lock()
-	if s.closed {
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		pending := s.pending
+		s.pending = nil
 		s.mu.Unlock()
-		return
-	}
-	s.closed = true
-	conns := make([]net.Conn, 0, len(s.pending))
-	for c := range s.pending {
-		conns = append(conns, c)
-	}
-	s.mu.Unlock()
-	_ = s.listener.Close()
-	for _, c := range conns {
-		_ = c.Close()
-	}
+		_ = s.listener.Close()
+		for c := range pending {
+			_ = c.Close()
+		}
+	})
 }
 
-func (s *engineListener) handshake(c net.Conn) {
+func (s *engineListener) handshake(c net.Conn, deadline time.Time) {
 	defer func() {
 		_ = c.Close()
 		s.mu.Lock()
@@ -127,7 +135,7 @@ func (s *engineListener) handshake(c net.Conn) {
 		s.mu.Unlock()
 		s.wg.Done()
 	}()
-	if err := c.SetDeadline(time.Now().Add(s.timeout)); err != nil {
+	if err := c.SetDeadline(deadline); err != nil {
 		return
 	}
 	limited := &io.LimitedReader{R: c, N: s.headerLimit + 1}

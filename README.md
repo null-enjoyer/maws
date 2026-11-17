@@ -112,7 +112,14 @@ of `Engine`.
 
 ### epoll
 
-Use `Engine.Handler()` with `net/http`, or `Engine.Serve(listener)` for a dedicated plaintext TCP listener.
+Use `Engine.Handler()` for `net/http` routing and middleware. `Engine.Serve(listener)` dedicates
+a plaintext TCP listener to WebSocket upgrades on any path. It accepts bodyless HTTP/1.1
+origin-form requests with a 64 KiB header limit and a five-second handshake deadline.
+
+`Engine.ServeNative(tcpListener)` is an experimental Linux `accept4` variant with the same
+handshake policy. Use a `*net.TCPListener` without an accept deadline. `Engine.Close` wakes a
+native acceptor immediately. Closing the listener directly may take up to 100 ms to interrupt
+an idle acceptor.
 
 - Linux and plaintext `ws://` only. Terminate TLS at a proxy.
 - Callbacks must not block and may run concurrently for different connections. Copy message data
@@ -245,7 +252,7 @@ For reconnection, close the prior connection with `CloseNow` and redial with bou
 ### Graceful Shutdown
 
 For Engine with `net/http`, stop admission, await HTTP shutdown, then await `Engine.Close` outside callbacks.
-With `Engine.Serve`, `Engine.Close` also closes listeners and pending handshakes.
+With `Engine.Serve` or `Engine.ServeNative`, `Engine.Close` also closes listeners and pending handshakes.
 See [the Engine example](examples/engine/main.go).
 
 For blocking connections, `http.Server.Shutdown` does not close WebSockets. Track them, stop

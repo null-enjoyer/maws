@@ -155,15 +155,20 @@ func (e *Engine) Handler() http.Handler {
 	})
 }
 
-// register takes ownership of an upgraded connection: dups the fd, captures bytes
-// buffered past the handshake, and schedules registration on its shard. netConn is
-// closed once duped
+// register takes ownership of an upgraded connection, captures bytes buffered
+// past the handshake, and schedules registration on its shard.
 func (e *Engine) register(netConn net.Conn, br *bufio.Reader, subprotocol string, compressed bool) error {
-	// Capture addresses before closing netConn - the dup'd fd carries none
+	// Capture the addresses before handing the socket to its shard
 	raddr := netConn.RemoteAddr()
 	laddr := netConn.LocalAddr()
 
-	fd, err := epoll.DupConnFD(netConn)
+	var fd int
+	var err error
+	if native, ok := netConn.(*nativeHandshakeConn); ok {
+		fd, err = native.releaseFD()
+	} else {
+		fd, err = epoll.DupConnFD(netConn)
+	}
 	if err != nil {
 		_ = netConn.Close()
 		return err
