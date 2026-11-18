@@ -552,8 +552,8 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 // payload, writing the payload into buf's backing array starting at index 0
 // (buf's length is ignored). When buf is nil or its capacity is too small a
 // larger buffer is allocated and returned instead, so callers reusing a buffer
-// across calls should keep the returned slice. Capacity equal to the message
-// size suffices without reallocation. The returned bytes are
+// across calls should keep the returned slice. A positive capacity that fits
+// the message avoids reallocation. The returned bytes are
 // caller-owned and never alias connection-internal state. A later call using the
 // same backing array may overwrite them. On error the returned slice is
 // undefined; the supplied buffer remains caller-owned, though its contents may
