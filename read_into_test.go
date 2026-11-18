@@ -208,13 +208,17 @@ func TestReadMessageIntoExactCap(t *testing.T) {
 	payload := makePayload(size)
 	writeFrame(t, client, true, frame.OpBinary, true, payload)
 
-	// cap == message size: the EOF probe grows once, the payload must survive it
-	mt, data, err := server.ReadMessageInto(make([]byte, 0, size))
+	// Exact capacity preserves caller storage through the message boundary
+	buf := make([]byte, 0, size)
+	mt, data, err := server.ReadMessageInto(buf)
 	if err != nil {
 		t.Fatalf("ReadMessageInto: %v", err)
 	}
 	if mt != Binary || !bytes.Equal(data, payload) {
 		t.Fatalf("got (%d, %d bytes), want (Binary, %d)", mt, len(data), size)
+	}
+	if backingPtr(data) != backingPtr(buf) {
+		t.Fatal("exact-capacity read replaced caller storage")
 	}
 }
 
@@ -384,8 +388,7 @@ func TestReadMessageIntoAllocs(t *testing.T) {
 	for _, size := range []int{64, 1024, 16384, 262144} {
 		stream := frameBytes(true, frame.OpBinary, true, makePayload(size))
 		c := newReadConn(stream)
-		// +1 spare so the terminating EOF read never trips the growth check
-		buf := make([]byte, 0, size+1)
+		buf := make([]byte, 0, size)
 		assertAllocs(t, "ReadMessageInto/"+itoa(size), 0, func() {
 			_, data, err := c.ReadMessageInto(buf)
 			if err != nil {
