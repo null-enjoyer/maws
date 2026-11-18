@@ -324,11 +324,6 @@ func (p *Parser) beginFrame(hdr []byte) error {
 			p.compRef = pool.GetMid(size)
 			p.compBuf = (*p.compRef)[:0]
 		}
-		// Pre-grow msgBuf to the exact length as a fallback for when the frame
-		// arrives split across reads and disables aliasing
-		if p.canAlias && int64(cap(p.msgBuf)) < h.Length && h.Length <= presizeCap {
-			p.msgBuf = make([]byte, 0, h.Length)
-		}
 	}
 	return nil
 }
@@ -389,8 +384,14 @@ func (p *Parser) consumeData(src []byte, avail int64, sink Sink) (int, error) {
 		p.endMessage()
 		return int(take), sink.Message(mt, payload)
 	}
+	if take == 0 && p.remaining > 0 {
+		return 0, nil
+	}
 
 	// Frame split across reads (or a message already buffered): coalesce
+	if p.canAlias && int64(cap(p.msgBuf)) < p.remaining && p.remaining <= presizeCap {
+		p.msgBuf = make([]byte, 0, p.remaining)
+	}
 	p.canAlias = false
 	start := len(p.msgBuf)
 	need := start + int(take)
@@ -742,7 +743,7 @@ func (p *Parser) endFrame() {
 	p.hdrNeed = 0
 }
 
-// presizeCap bounds eager exact-length pre-allocation of msgBuf in beginFrame
+// presizeCap bounds exact-length reservation on the first partial frame body
 const presizeCap = 64 << 10
 
 // peakBufThreshold / compressedPeakBufThreshold are the capacities above which a
