@@ -53,9 +53,6 @@ func (e *Engine) serveListener(ln net.Listener, headerLimit int64, timeout time.
 	defer func() {
 		s.close()
 		s.wg.Wait()
-		if native, ok := ln.(*nativeTCPListener); ok {
-			_ = native.poller.Close()
-		}
 		e.listenerMu.Lock()
 		delete(e.listeners, s)
 		close(s.done)
@@ -79,9 +76,7 @@ func (e *Engine) serveListener(ln net.Listener, headerLimit int64, timeout time.
 			}
 			return err
 		}
-		switch c.(type) {
-		case *net.TCPConn, *nativeHandshakeConn:
-		default:
+		if _, ok := c.(*net.TCPConn); !ok {
 			_ = c.Close()
 			return fmt.Errorf("maws: Engine.Serve requires *net.TCPConn, got %T: %w", c, errors.ErrUnsupported)
 		}

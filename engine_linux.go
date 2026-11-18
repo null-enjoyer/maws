@@ -162,13 +162,7 @@ func (e *Engine) register(netConn net.Conn, br *bufio.Reader, subprotocol string
 	raddr := netConn.RemoteAddr()
 	laddr := netConn.LocalAddr()
 
-	var fd int
-	var err error
-	if native, ok := netConn.(*nativeHandshakeConn); ok {
-		fd, err = native.releaseFD()
-	} else {
-		fd, err = epoll.DupConnFD(netConn)
-	}
+	fd, err := epoll.DupConnFD(netConn)
 	if err != nil {
 		_ = netConn.Close()
 		return err
