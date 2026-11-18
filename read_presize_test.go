@@ -52,7 +52,7 @@ func TestReadMessagePresizeCollapsesAllocs(t *testing.T) {
 	}
 }
 
-// TestReadMessagePresizeNoRealloc: on the 2nd+ identical message capacity is exactly the learned size plus one spare EOF byte, proving one presize alloc served the whole message with no growReadBuf realloc
+// TestReadMessagePresizeNoRealloc: on the 2nd+ identical message capacity is exactly the learned size, proving one presize alloc served the whole message with no growReadBuf realloc
 func TestReadMessagePresizeNoRealloc(t *testing.T) {
 	const total, chunk = 256 << 10, 4 << 10
 	c := newReadConnLimit(fragmentedStream(total, chunk), defaultMaxMessageSize)
@@ -67,8 +67,8 @@ func TestReadMessagePresizeNoRealloc(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cap(buf) != total+1 {
-		t.Errorf("cap(buf) = %d on steady-state message, want %d (presize+1 spare, i.e. no reallocation)", cap(buf), total+1)
+	if cap(buf) != total {
+		t.Errorf("cap(buf) = %d on steady-state message, want %d (presize without reallocation)", cap(buf), total)
 	}
 }
 
@@ -91,7 +91,7 @@ func TestReadMessageUnlimitedIgnoresHint(t *testing.T) {
 	}
 }
 
-// TestReadMessagePresizeBoundedByReadLimit: the hint presize is clamped to readLimit, so the buffer never exceeds the ceiling (plus the one spare EOF byte)
+// TestReadMessagePresizeBoundedByReadLimit: the hint presize is clamped to readLimit, so the buffer never exceeds the ceiling
 func TestReadMessagePresizeBoundedByReadLimit(t *testing.T) {
 	const limit = 8 << 10
 	c := newReadConnLimit(fragmentedStream(limit, 1<<10), limit)
@@ -102,8 +102,8 @@ func TestReadMessagePresizeBoundedByReadLimit(t *testing.T) {
 			t.Fatalf("message %d: %v", i, err)
 		}
 		// The first message has no hint and climbs the ladder - the bound applies from the second message on
-		if i > 0 && cap(buf) > limit+1 {
-			t.Errorf("message %d: cap(buf) = %d, want <= %d (presize must stay within readLimit)", i, cap(buf), limit+1)
+		if i > 0 && cap(buf) > limit {
+			t.Errorf("message %d: cap(buf) = %d, want <= %d (presize must stay within readLimit)", i, cap(buf), limit)
 		}
 	}
 	if int64(c.readPeakHint) > limit {
@@ -119,5 +119,28 @@ func TestReadMessageHugeAnnouncedFrameRejected(t *testing.T) {
 
 	if _, _, err := c.ReadMessage(); err != errReadLimit {
 		t.Fatalf("ReadMessage err = %v, want errReadLimit (over-limit announced frame must be rejected, not presized)", err)
+	}
+}
+
+func TestReadMessagePresizeChangedLimit(t *testing.T) {
+	for _, limit := range []int64{0, 128, 1024} {
+		t.Run(itoa(int(limit)), func(t *testing.T) {
+			stream := append(fragmentedStream(256<<10, 4<<10), fragmentedStream(64, 32)...)
+			c := newReadConnLimit(stream, defaultMaxMessageSize)
+			if _, _, err := c.ReadMessage(); err != nil {
+				t.Fatal(err)
+			}
+			c.SetReadLimit(limit)
+			_, got, err := c.ReadMessage()
+			if err != nil || len(got) != 64 {
+				t.Fatalf("got (%d bytes, %v)", len(got), err)
+			}
+			if limit > 0 && int64(cap(got)) > limit {
+				t.Fatalf("capacity %d exceeds changed limit %d", cap(got), limit)
+			}
+			if limit == 0 && cap(got) > 512 {
+				t.Fatalf("unlimited read used historical hint: capacity %d", cap(got))
+			}
+		})
 	}
 }

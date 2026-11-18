@@ -19,8 +19,8 @@ func TestGrowReadBufClampsDownOnly(t *testing.T) {
 		// Huge declared remainder, little delivered: growth stays at doubling, not the declared length (the memory-pinning amplification this guards)
 		{"huge-declared-small-buf", 512, 512, 32 << 20, 1024},
 		{"huge-declared-64k-buf", 64 << 10, 64 << 10, 32 << 20, 128 << 10},
-		// Declared remainder below the doubling target clamps to the exact final size plus the one spare EOF byte
-		{"small-declared-clamps-down", 4096, 4096, 100, 4096 + 100 + 1},
+		// Declared remainder below the doubling target clamps to the exact final size
+		{"small-declared-clamps-down", 4096, 4096, 100, 4096 + 100},
 		// No declared remainder: speculative doubling, floored at 512
 		{"speculative-doubling", 4096, 4096, 0, 8192},
 		{"floor-512-from-zero", 0, 0, 0, 512},

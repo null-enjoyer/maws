@@ -552,9 +552,8 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 // payload, writing the payload into buf's backing array starting at index 0
 // (buf's length is ignored). When buf is nil or its capacity is too small a
 // larger buffer is allocated and returned instead, so callers reusing a buffer
-// across calls should keep the returned slice. For a realloc-free steady state
-// size the capacity at least one byte past the expected message, leaving room
-// for the read that observes end of message. The returned bytes are
+// across calls should keep the returned slice. Capacity equal to the message
+// size suffices without reallocation. The returned bytes are
 // caller-owned and never alias connection-internal state. A later call using the
 // same backing array may overwrite them. On error the returned slice is
 // undefined; the supplied buffer remains caller-owned, though its contents may
@@ -575,7 +574,7 @@ func (c *Conn) readMessageBuf(buf []byte) (MessageType, []byte, error) {
 	if cap(buf) == 0 {
 		// Presize from the opening frame length, capped at maxReadAheadAlloc, and
 		// the largest delivered payload. With a positive read limit, clamp that
-		// payload-size hint to the limit before adding one spare EOF byte.
+		// payload-size hint to the limit and the current plaintext FIN frame.
 		ahead := c.readRemaining
 		if ahead > maxReadAheadAlloc {
 			ahead = maxReadAheadAlloc
@@ -585,10 +584,11 @@ func (c *Conn) readMessageBuf(buf []byte) (MessageType, []byte, error) {
 			if hint > limit {
 				hint = limit
 			}
-			// +1 spare so the terminating EOF read goes via readPayload instead of tripping
-			// the len==cap growth check and forcing a reallocation
-			if hint+1 > ahead {
-				ahead = hint + 1
+			if c.readFinal && !c.readCompressed && hint > c.readRemaining {
+				hint = c.readRemaining
+			}
+			if hint > ahead {
+				ahead = hint
 			}
 		}
 		buf = make([]byte, 0, ahead)
@@ -608,12 +608,10 @@ func (c *Conn) readMessageBuf(buf []byte) (MessageType, []byte, error) {
 		return mt, data, nil
 	}
 	for {
-		if len(buf) == cap(buf) {
-			// The declared remaining is a meaningful final-size bound only on a single
-			// uncompressed final frame, so pass it there for growReadBuf to clamp the
-			// doubling down to the true size (it never grows toward it)
+		if len(buf) == cap(buf) && c.readRemaining > 0 {
+			// A final frame bounds growth without increasing the doubling target
 			var knownRemaining int64
-			if c.readFinal && !c.readCompressed {
+			if c.readFinal {
 				knownRemaining = c.readRemaining
 			}
 			buf = growReadBuf(buf, knownRemaining)
@@ -636,7 +634,7 @@ func (c *Conn) readMessageBuf(buf []byte) (MessageType, []byte, error) {
 
 // growReadBuf returns a copy of buf with larger capacity. Capacity doubles (floored
 // at 512). knownRemaining, when > 0, only clamps that doubling down to the exact
-// final size (len(buf) plus the declared remainder plus one spare EOF byte).
+// final size (len(buf) plus the declared remainder).
 // knownRemaining is the peer's unverified byte count, so it never raises the target:
 // growth tracks bytes actually delivered, stopping a peer that announces an enormous
 // frame but sends little from forcing a matching allocation, while the clamp keeps a
@@ -648,7 +646,7 @@ func growReadBuf(buf []byte, knownRemaining int64) []byte {
 	}
 	if knownRemaining > 0 {
 		// Compute in int64 and clamp to platform int max for 32-bit builds
-		exact := int64(len(buf)) + knownRemaining + 1
+		exact := int64(len(buf)) + knownRemaining
 		if exact > maxReadBufCap {
 			exact = maxReadBufCap
 		}
