@@ -12,7 +12,7 @@
 - Linux epoll `Engine` with ordered per-connection callbacks, shared shard loops and bounded
   outbound queues for slow consumers. The Engine serves plaintext connections; TLS termination
   belongs at a proxy.
-- Direct TCP serving through `Engine.Serve` and `Engine.ServeNative`, with bounded HTTP
+- Direct TCP serving through `Engine.Serve`, with bounded HTTP
   handshakes and listener shutdown.
 - Optional permessage-deflate with no context takeover, decoded-message and compressed-input
   limits, and stdlib compression by default. A copyable klauspost adapter implements the
