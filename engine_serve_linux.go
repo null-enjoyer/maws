@@ -123,8 +123,11 @@ func (s *engineListener) close() {
 }
 
 func (s *engineListener) handshake(c net.Conn, deadline time.Time) {
+	transferred := false
 	defer func() {
-		_ = c.Close()
+		if !transferred {
+			_ = c.Close()
+		}
 		s.mu.Lock()
 		delete(s.pending, c)
 		s.mu.Unlock()
@@ -159,7 +162,6 @@ func (s *engineListener) handshake(c net.Conn, deadline time.Time) {
 		http.Error(w, "expectations are unsupported", http.StatusExpectationFailed)
 		return
 	}
-	r.RemoteAddr = c.RemoteAddr().String()
 	if s.engine.closed.Load() {
 		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
 		return
@@ -168,10 +170,8 @@ func (s *engineListener) handshake(c net.Conn, deadline time.Time) {
 	if err != nil {
 		return
 	}
-	if err := nc.SetDeadline(time.Time{}); err != nil {
-		return
-	}
 	_ = s.engine.register(nc, reader, subprotocol, compressed)
+	transferred = true
 }
 
 func validEngineRequestHeaders(r *http.Request) bool {
