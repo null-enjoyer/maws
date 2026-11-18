@@ -594,12 +594,9 @@ func (s *shard) onWritable(ec *engineConn) {
 			ec.woff += n
 		}
 		if failed == nil {
-			// Reclaim the sent prefix on every writable event, not only a full
-			// drain: a persistently backpressured queue never reaches
-			// woff==len(wq), so compacting only then lets the backing array grow
-			// with every byte ever sent. Sliding the unsent tail down keeps it
-			// bounded by the unsent bytes, and thus by WriteQueueLimit
-			ec.compactLocked()
+			if ec.woff == len(ec.wq) {
+				ec.compactLocked()
+			}
 			if len(ec.wq) == 0 {
 				drained = true
 				if ec.epolloutArmed {
@@ -956,6 +953,7 @@ func (ec *engineConn) writeLocked(p []byte) (int, error) {
 	if lim > 0 && len(ec.wq)-ec.woff+len(tail) > lim {
 		return 0, ec.overLimitLocked()
 	}
+	ec.reserveQueueLocked(len(tail))
 	ec.wq = append(ec.wq, tail...)
 	ec.armEpolloutLocked()
 	return total, nil
@@ -1020,6 +1018,7 @@ func (ec *engineConn) writeFrame(header, payload []byte) (int, error) {
 	if lim > 0 && len(ec.wq)-ec.woff+(len(header)-hoff)+(len(payload)-poff) > lim {
 		return 0, ec.overLimitLocked()
 	}
+	ec.reserveQueueLocked(len(header) - hoff + len(payload) - poff)
 	ec.wq = append(ec.wq, header[hoff:]...)
 	ec.wq = append(ec.wq, payload[poff:]...)
 	ec.armEpolloutLocked()
@@ -1039,9 +1038,38 @@ func (ec *engineConn) overLimitLocked() error {
 	return errEngineSlowConsumer
 }
 
-// compactLocked drops the already-sent prefix [0:woff] from the outbound queue,
-// sliding any unsent tail to the front so the backing array tracks only the
-// unsent bytes rather than every byte ever queued. Must hold wmu
+// reserveQueueLocked reclaims sent bytes only when an append needs space.
+// Callers check the unsent byte limit before reserving. Must hold wmu
+func (ec *engineConn) reserveQueueLocked(extra int) {
+	if extra <= cap(ec.wq)-len(ec.wq) {
+		return
+	}
+	pending := len(ec.wq) - ec.woff
+	required := pending + extra
+	if required <= cap(ec.wq) {
+		ec.compactLocked()
+		return
+	}
+	capacity := cap(ec.wq)
+	if capacity <= math.MaxInt/2 {
+		capacity *= 2
+	} else {
+		capacity = math.MaxInt
+	}
+	if capacity < required {
+		capacity = required
+	}
+	if limit := ec.shard.e.wqLimit; limit > 0 && capacity > limit {
+		capacity = limit
+	}
+	next := make([]byte, pending, capacity)
+	copy(next, ec.wq[ec.woff:])
+	ec.wq = next
+	ec.woff = 0
+}
+
+// compactLocked removes the sent prefix when an append needs space or the
+// queue has fully drained. Must hold wmu
 func (ec *engineConn) compactLocked() {
 	if ec.woff == 0 {
 		return
