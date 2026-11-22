@@ -768,4 +768,10 @@ func TestStrictInflateNamesStreamError(t *testing.T) {
 			}
 		}
 	}
+	// Naming reuses the reader's buffers once they exist
+	dst := make([]byte, 0, 1<<16)
+	wire := cases["incomplete_code_next_stream"]
+	if n := strictAllocPer(func() { _, _ = r.Decompress(dst, wire, 0) }); n > 64 {
+		t.Errorf("named rejection allocated %d bytes per message", n)
+	}
 }
