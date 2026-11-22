@@ -268,10 +268,6 @@ func (f *blockingStreamFactory) NewFlateWriter(level int) (FlateWriter, error) {
 	return &blockingStreamCompressor{FlateWriter: w, factory: f}, err
 }
 
-func (*blockingStreamFactory) NewFlateReader() FlateReader {
-	return flate.NewReader(nil).(FlateReader)
-}
-
 type blockingStreamCompressor struct {
 	FlateWriter
 	factory *blockingStreamFactory

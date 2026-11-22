@@ -68,7 +68,7 @@ type connOpts struct {
 	maxMessageSize           int64            // decoded message limit in bytes
 	maxCompressedMessageSize int64            // compressed payload budget in bytes
 	compression              bool             // whether permessage-deflate was negotiated
-	flateFactory             pmd.FlateFactory // factory for flate readers/writers (pooled)
+	flateFactory             pmd.FlateFactory // factory for pooled flate writers
 }
 
 // Conn is a full-duplex WebSocket connection

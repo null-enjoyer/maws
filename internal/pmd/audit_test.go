@@ -15,11 +15,6 @@ type zeroFlateReader struct{}
 func (zeroFlateReader) Read([]byte) (int, error)      { return 0, nil }
 func (zeroFlateReader) Reset(io.Reader, []byte) error { return nil }
 
-type zeroFactory struct{}
-
-func (zeroFactory) NewFlateWriter(int) (FlateWriter, error) { return nil, nil }
-func (zeroFactory) NewFlateReader() FlateReader             { return zeroFlateReader{} }
-
 func TestInflateLoopZeroProgressTerminates(t *testing.T) {
 	cases := []struct {
 		name string
@@ -30,10 +25,12 @@ func TestInflateLoopZeroProgressTerminates(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newReader(zeroFactory{})
+			r := &Reader{inflater: inflater{fr: zeroFlateReader{}}}
 			done := make(chan error, 1)
 			go func() {
-				_, err := r.Decompress(tc.dst, []byte{0x00}, 1<<20)
+				// The one-pass decoder never consults the flate reader, so drive
+				// the scan path that does
+				_, err := r.inflateScanned(tc.dst, []byte{0x00}, nil, 1<<20)
 				done <- err
 			}()
 			select {

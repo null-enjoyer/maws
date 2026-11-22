@@ -73,20 +73,10 @@ type TakeoverReader struct {
 	dict []byte
 }
 
-func newTakeoverReader(f FlateFactory) *TakeoverReader {
-	return &TakeoverReader{inflater: inflater{fr: f.NewFlateReader()}}
-}
-
 // NewTakeoverReader returns a context-takeover reader backed by the stdlib
 // flate engine
 func NewTakeoverReader() *TakeoverReader {
-	return newTakeoverReader(stdlibFactory{})
-}
-
-// NewTakeoverReader returns a context-takeover reader backed by the pool's
-// flate factory
-func (p *Pool) NewTakeoverReader() *TakeoverReader {
-	return newTakeoverReader(p.f)
+	return &TakeoverReader{}
 }
 
 // Reset drops the carried dictionary so the reader can be reused on a fresh

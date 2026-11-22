@@ -26,7 +26,8 @@
 //
 // Compression is disabled by default. When enabled on [Upgrader] or [Dialer],
 // it uses permessage-deflate without context takeover. [FlateFactory] selects
-// an alternative codec. A nil factory uses [compress/flate].
+// the compressor for outgoing messages, and a nil factory uses
+// [compress/flate]. Incoming messages always use the built-in strict inflater.
 //
 // Compressed reads and writes buffer whole messages, including the streaming
 // APIs. Decoded-size and compressed-input limits apply independently.

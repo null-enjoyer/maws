@@ -263,19 +263,20 @@ permessage-deflate (RFC 7692) is off by default. Enable it with `Upgrader.Compre
 - `MaxMessageSize` limits decoded data. `MaxCompressedMessageSize` limits compressed input.
 - Compressed reads and writes buffer whole messages, using memory proportional to message size.
   Close a compressed `NextWriter` to send its message.
-- A nil `FlateFactory` selects stdlib `compress/flate`. Set it on `Upgrader` or `Dialer` to use
-  another codec. Engine uses `EngineOptions.Upgrader.FlateFactory`.
+- Incoming messages are always decoded by the built-in strict inflater.
+- `FlateFactory` selects the compressor for outgoing messages. A nil factory selects stdlib
+  `compress/flate`. Set it on `Upgrader` or `Dialer`. Engine uses
+  `EngineOptions.Upgrader.FlateFactory`.
 
-`FlateFactory` has these methods:
+`FlateFactory` has one method:
 
 ```go
 NewFlateWriter(level int) (maws.FlateWriter, error)
-NewFlateReader() maws.FlateReader
 ```
 
-Writers must support `Reset(io.Writer)` and readers `Reset(io.Reader, []byte)`.
+Writers must support `Reset(io.Writer)`, `Write` and a `Flush` that emits a sync-flush marker.
 
-To use [`klauspost/compress`](https://github.com/klauspost/compress), copy
+To compress with [`klauspost/compress`](https://github.com/klauspost/compress), copy
 [klauspost.go](examples/compression/testdata/klauspost/klauspost.go) into your application's `internal/klauspost`
 package and add its dependency:
 

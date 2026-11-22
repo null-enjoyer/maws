@@ -1,6 +1,7 @@
 // Package pmd implements the permessage-deflate (RFC 7692) payload codec:
-// per-message DEFLATE compression with and without context takeover, plus a
-// pluggable FlateFactory seam and sharded codec pools
+// per-message DEFLATE compression with and without context takeover, a strict
+// built-in inflater, a FlateFactory seam for the compressor and sharded codec
+// pools
 package pmd
 
 import (
@@ -135,28 +136,78 @@ type Reader struct {
 }
 
 type inflater struct {
-	fr      FlateReader
+	fr      flateReader // built on first use by the scan path
 	tr      tailReader
 	scratch [1]byte
 	carry   []byte
+	strict  strictInflater
 }
 
-func newReader(f FlateFactory) *Reader {
-	return &Reader{inflater: inflater{fr: f.NewFlateReader()}}
+func newReader() *Reader {
+	return &Reader{}
 }
 
-// NewReader returns a Reader backed by the stdlib flate engine
+// NewReader returns a Reader
 func NewReader() *Reader {
-	return newReader(stdlibFactory{})
+	return newReader()
 }
 
 // Decompress appends the inflated form of src to dst and returns the result,
-// failing if the output would exceed maxSize
+// failing if the output would exceed maxSize. On error the result has dst's
+// length but may not share its array, and dst's spare capacity may have been
+// overwritten.
 func (r *Reader) Decompress(dst, src []byte, maxSize int) ([]byte, error) {
 	return r.inflate(dst, src, nil, maxSize)
 }
 
 func (r *inflater) inflate(dst, src, dict []byte, maxSize int) ([]byte, error) {
+	if len(dict) == 0 {
+		out, err := r.strict.decode(dst, src, maxSize)
+		if err == errRescan {
+			err = r.streamError()
+		}
+		r.strict.release()
+		if err != errRescan {
+			return out, err
+		}
+	}
+	return r.inflateScanned(dst, src, dict, maxSize)
+}
+
+// streamError names a one-pass rejection from the stream that failed, whose
+// predecessors decoded. The scan path reports the first error its boundary
+// scan finds from the failing block on, else what compress/flate reports for
+// that stream. It returns errRescan if the stream decodes after all.
+func (r *inflater) streamError() error {
+	s := &r.strict
+	scan := s.block
+	scan.decoded = s.blockW - s.start
+	end, _, err := scan.stream()
+	if err != nil {
+		return err
+	}
+	if r.fr == nil {
+		r.fr = newFlateReader()
+	}
+	r.tr.reset(s.src[s.streamPos:end])
+	if err = r.fr.Reset(&r.tr, s.out[max(s.start, s.streamW-maxFlateWindow):s.streamW]); err != nil {
+		return err
+	}
+	var buf [4096]byte
+	for {
+		if _, err = r.fr.Read(buf[:]); err != nil {
+			if err == io.EOF {
+				return errRescan
+			}
+			return err
+		}
+	}
+}
+
+// inflateScanned validates boundaries before each compress/flate stream. It
+// runs for takeover dictionaries and to report why the one-pass decoder
+// rejected a message.
+func (r *inflater) inflateScanned(dst, src, dict []byte, maxSize int) ([]byte, error) {
 	start := len(dst)
 	scanner := deflateBoundary{src: src, limit: maxSize}
 	streamStart := 0
@@ -165,6 +216,9 @@ func (r *inflater) inflate(dst, src, dict []byte, maxSize int) ([]byte, error) {
 		end, done, err := scanner.stream()
 		if err != nil {
 			return dst[:start], err
+		}
+		if r.fr == nil {
+			r.fr = newFlateReader()
 		}
 		r.tr.reset(src[streamStart:end])
 		if err = r.fr.Reset(&r.tr, streamDict); err != nil {
