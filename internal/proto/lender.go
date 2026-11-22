@@ -19,8 +19,9 @@ const (
 // The quota is the sum of each live parser's heap reassembly capacity, at most
 // 64 KiB per parser. A parser borrows only within its own share, so free plus
 // lent capacity never exceeds the quota. Consecutive idle polls release free
-// buffers. A split frame is backed by a power-of-two buffer clamped to the read
-// limit, under 2x its exact size (heap about 1.6x above 32 KiB, as Go rounds).
+// buffers. A split frame is backed by a power-of-two buffer of at least 512 B,
+// clamped to the read limit, so from 256 B up it stays under 2x its exact size
+// (heap about 1.6x above 32 KiB, as Go rounds).
 // It is not safe for concurrent use. The zero value is ready.
 type Lender struct {
 	free      [lendClasses][][]byte // by floor power-of-two class of capacity
