@@ -64,6 +64,7 @@ type Parser struct {
 	msgType    MessageType
 	compressed bool
 	canAlias   bool  // current frame is eligible for the zero-copy fast path
+	lent       bool  // msgBuf came from cfg.Lender
 	msgCount   int64 // total payload bytes counted toward the read limit
 	msgBuf     []byte
 	compBuf    []byte
@@ -73,6 +74,11 @@ type Parser struct {
 	midRef   *[]byte // pooled mid buffer backing msgBuf, if any
 	bigRef   *[]byte // pooled big buffer backing msgBuf, if any
 	peakHint int     // largest message seen, presizes future reassembly buffers
+	// lendQuota is the heap msgBuf capacity this parser would keep without
+	// cfg.Lender, charged to the Lender's quota. It uses the heap tier's
+	// power-of-two sizes, so it can exceed the private buffer by that rounding.
+	// It never exceeds 64 KiB.
+	lendQuota int
 
 	compRef      *[]byte // pooled mid buffer backing compBuf, if any
 	inflatedRef  *[]byte // pooled mid buffer backing inflated, if any
@@ -92,6 +98,7 @@ func NewParser(cfg Config) *Parser {
 // Call only after Parse and its callbacks have returned.
 func (p *Parser) Close() {
 	p.releaseMsgRefs()
+	p.setLendQuota(0)
 	p.releaseCompRef()
 	if p.inflatedRef != nil {
 		pool.PutMid(p.inflatedRef)
@@ -390,7 +397,20 @@ func (p *Parser) consumeData(src []byte, avail int64, sink Sink) (int, error) {
 
 	// Frame split across reads (or a message already buffered): coalesce
 	if p.canAlias && int64(cap(p.msgBuf)) < p.remaining && p.remaining <= presizeCap {
-		p.msgBuf = make([]byte, 0, p.remaining)
+		if l := p.cfg.Lender; l != nil {
+			// Round to the heap tier's power-of-two classes so free buffers
+			// are interchangeable across sizes
+			n := max(nextPow2(int(p.remaining)), 512)
+			if limit := satReadLimit(p.cfg.ReadLimit); limit > 0 && n > limit {
+				n = limit
+			}
+			p.releaseMsgRefs()
+			p.setLendQuota(max(p.lendQuota, n))
+			p.msgBuf = l.get(n)
+			p.lent = true
+		} else {
+			p.msgBuf = make([]byte, 0, p.remaining)
+		}
 	}
 	p.canAlias = false
 	start := len(p.msgBuf)
@@ -424,6 +444,14 @@ func (p *Parser) consumeData(src []byte, avail int64, sink Sink) (int, error) {
 	data := p.msgBuf
 	midRef := p.midRef
 	bigRef := p.bigRef
+	// A lent buffer's loan ends before the sink runs, so a handler panic
+	// cannot leave it accounted as lent. It is offered back afterwards.
+	lent := p.lent
+	if lent {
+		p.msgBuf = nil
+		p.lent = false
+		p.cfg.Lender.release(data)
+	}
 	p.endFrame()
 	// Record sizes above the heap-retain threshold so the next pooled reassembly
 	// can be presized in one shot
@@ -442,6 +470,9 @@ func (p *Parser) consumeData(src []byte, avail int64, sink Sink) (int, error) {
 	if bigRef != nil {
 		pool.PutBig(bigRef)
 	}
+	if lent {
+		p.cfg.Lender.keep(data)
+	}
 	return int(take), err
 }
 
@@ -458,7 +489,7 @@ func nextPow2(n int) int {
 // known, the exact length, then routes to one of three tiers:
 //
 //   - target <= peakBufThreshold (64 KiB): heap, powers of two floored at 512,
-//     retained by shrinkPeak so never pooled
+//     borrowed from cfg.Lender when set, otherwise retained by shrinkPeak
 //   - target <= pool.MaxMid (2 MiB): mid pool, tracked in p.midRef
 //   - target > pool.MaxMid: big pool, tracked in p.bigRef
 //
@@ -484,7 +515,7 @@ func (p *Parser) growMsgBuf(start, need int) {
 	}
 
 	if target <= peakBufThreshold {
-		// Heap tier: retained by shrinkPeak, so never pooled
+		// Heap tier: lent, or retained by shrinkPeak
 		newcap := nextPow2(target)
 		if newcap < 512 {
 			newcap = 512
@@ -494,6 +525,15 @@ func (p *Parser) growMsgBuf(start, need int) {
 		}
 		if limit > 0 && newcap > limit {
 			newcap = limit
+		}
+		if l := p.cfg.Lender; l != nil {
+			p.setLendQuota(max(p.lendQuota, newcap))
+			grown := l.get(newcap)[:start]
+			copy(grown, p.msgBuf)
+			p.releaseMsgRefs()
+			p.msgBuf = grown
+			p.lent = true
+			return
 		}
 		grown := make([]byte, start, newcap)
 		copy(grown, p.msgBuf)
@@ -514,6 +554,7 @@ func (p *Parser) growMsgBuf(start, need int) {
 		nb := pool.GetMid(target)
 		copy((*nb)[:start], p.msgBuf[:start])
 		p.releaseMsgRefs()
+		p.setLendQuota(0)
 		p.midRef = nb
 		p.msgBuf = (*nb)[:start]
 		return
@@ -546,6 +587,7 @@ func (p *Parser) growMsgBuf(start, need int) {
 	nb := pool.GetBig(target)
 	copy((*nb)[:start], p.msgBuf[:start])
 	p.releaseMsgRefs()
+	p.setLendQuota(0)
 	p.bigRef = nb
 	p.msgBuf = (*nb)[:start]
 }
@@ -554,6 +596,7 @@ func (p *Parser) growMsgBufExact(start, capacity int) {
 	grown := make([]byte, start, capacity)
 	copy(grown, p.msgBuf[:start])
 	p.releaseMsgRefs()
+	p.setLendQuota(0)
 	p.msgBuf = grown
 }
 
@@ -564,9 +607,14 @@ func satAddRemaining(start int, remaining int64) int {
 	return start + int(remaining)
 }
 
-// releaseMsgRefs returns whichever pooled buffer backs msgBuf (at most one of
-// mid/big is ever set) to its tier and clears the field
+// releaseMsgRefs returns whichever lent or pooled buffer backs msgBuf (at most
+// one is ever set) and clears the field
 func (p *Parser) releaseMsgRefs() {
+	if p.lent {
+		p.cfg.Lender.put(p.msgBuf)
+		p.msgBuf = nil
+		p.lent = false
+	}
 	if p.midRef != nil {
 		pool.PutMid(p.midRef)
 		p.midRef = nil
@@ -574,6 +622,14 @@ func (p *Parser) releaseMsgRefs() {
 	if p.bigRef != nil {
 		pool.PutBig(p.bigRef)
 		p.bigRef = nil
+	}
+}
+
+// setLendQuota charges n bytes of would-be per-parser retention to cfg.Lender
+func (p *Parser) setLendQuota(n int) {
+	if l := p.cfg.Lender; l != nil && n != p.lendQuota {
+		l.adjust(n - p.lendQuota)
+		p.lendQuota = n
 	}
 }
 
