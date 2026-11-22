@@ -53,7 +53,11 @@ func lenderStream(r *rand.Rand) []byte {
 }
 
 func TestLenderSharedAcrossParsersMatchesPrivate(t *testing.T) {
-	for seed := uint64(1); seed <= 300; seed++ {
+	seeds := uint64(300)
+	if raceEnabled {
+		seeds = 20
+	}
+	for seed := uint64(1); seed <= seeds; seed++ {
 		r := rand.New(rand.NewPCG(seed, 7))
 		const n = 4
 		lender := &Lender{}
@@ -137,7 +141,7 @@ func TestLenderReturnsBufferAfterDelivery(t *testing.T) {
 // auditLender checks l against every parser that shares it: each lent buffer
 // is held by exactly one parser, free buffers are distinct, sit in their class
 // and are not lent, the counters match, and free plus lent capacity fits the
-// quota while anything is free. detached buffers are being delivered and must
+// quota. detached buffers are being delivered and must
 // be neither lent nor free.
 func auditLender(t testing.TB, l *Lender, ps []*Parser, detached ...[]byte) {
 	t.Helper()
@@ -186,7 +190,7 @@ func auditLender(t testing.TB, l *Lender, ps []*Parser, detached ...[]byte) {
 	if lent != l.lentBytes || free != l.freeBytes || quota != l.quota {
 		t.Fatalf("lender counters: lent %d/%d free %d/%d quota %d/%d", l.lentBytes, lent, l.freeBytes, free, l.quota, quota)
 	}
-	if free > 0 && free+lent > quota {
+	if free+lent > quota {
 		t.Fatalf("lender over quota: free=%d lent=%d quota=%d", free, lent, quota)
 	}
 }
@@ -620,7 +624,11 @@ func parseRecover(p *Parser, in []byte, s Sink) (panicked bool, err error) {
 // every step and inside every delivery, and output must match private parsers.
 func TestLenderRandomOwnership(t *testing.T) {
 	limits := []int64{0, 1000, 33000, 70000, 16 << 20}
-	for seed := uint64(1); seed <= 16; seed++ {
+	seeds, steps := uint64(16), 2000
+	if raceEnabled {
+		seeds, steps = 2, 1000
+	}
+	for seed := uint64(1); seed <= seeds; seed++ {
 		r := rand.New(rand.NewPCG(seed, 11))
 		lender := &Lender{}
 		// all holds the live parser of each slot. Closed parsers hold nothing,
@@ -656,7 +664,7 @@ func TestLenderRandomOwnership(t *testing.T) {
 			auditLender(t, lender, all)
 			conns[i] = newConn(i)
 		}
-		for step := 0; step < 2000; step++ {
+		for step := 0; step < steps; step++ {
 			switch r.IntN(40) {
 			case 0:
 				lender.Idle()
@@ -704,4 +712,79 @@ func TestLenderRandomOwnership(t *testing.T) {
 		}
 		checkLenderEmpty(t, lender, all)
 	}
+}
+
+// A message that outgrows the heap tier moves to the mid pool and its parser
+// no longer charges heap retention to the quota
+func TestLenderMidPromotionDropsQuota(t *testing.T) {
+	lender := &Lender{}
+	cfg := srv
+	cfg.Lender = lender
+	p := NewParser(cfg)
+	ps := []*Parser{p}
+	body := bytes.Repeat([]byte("m"), 100<<10)
+	first := mc(false, opBinary, body[:20<<10]).encode()
+	if _, err := p.Parse(first, &nopSink{}); err != nil {
+		t.Fatal(err)
+	}
+	if !p.lent || lender.quota == 0 {
+		t.Fatalf("heap fragment not lent: lent=%v quota=%d", p.lent, lender.quota)
+	}
+	// park past 64 KiB so the message has moved to the mid pool
+	rest := mc(true, opCont, body[20<<10:]).encode()
+	park := len(rest) * 3 / 4
+	if _, err := p.Parse(rest[:park], &nopSink{}); err != nil {
+		t.Fatal(err)
+	}
+	auditLender(t, lender, ps)
+	if p.lent || p.midRef == nil || lender.quota != 0 || lender.lentBytes != 0 {
+		t.Fatalf("after mid promotion: lent=%v mid=%v quota=%d lentBytes=%d", p.lent, p.midRef != nil, lender.quota, lender.lentBytes)
+	}
+	sink := &recSink{}
+	if _, err := p.Parse(rest[park:], sink); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.events) != 1 || !bytes.Equal(sink.events[0].data, body) || lender.quota != 0 {
+		t.Fatalf("delivery: events=%d quota=%d", len(sink.events), lender.quota)
+	}
+	p.Close()
+	checkLenderEmpty(t, lender, ps)
+}
+
+// A small partial message must not hold a larger free buffer funded by other
+// parsers' quota
+func TestLenderBorrowWithinOwnQuota(t *testing.T) {
+	lender := &Lender{}
+	newPs := func(n int) []*Parser {
+		ps := make([]*Parser, n)
+		for i := range ps {
+			cfg := srv
+			cfg.Lender = lender
+			ps[i] = NewParser(cfg)
+		}
+		return ps
+	}
+	big, small := newPs(16), newPs(16)
+	all := append(append([]*Parser(nil), big...), small...)
+	bigMsg := mc(true, opBinary, bytes.Repeat([]byte("b"), 64<<10)).encode()
+	smallMsg := mc(true, opBinary, bytes.Repeat([]byte("s"), 600)).encode()
+	lenderRound(t, big, bigMsg[:100], bigMsg[100:], &nopSink{})
+	for _, p := range small {
+		if _, err := p.Parse(append([]byte(nil), smallMsg[:50]...), &nopSink{}); err != nil {
+			t.Fatal(err)
+		}
+		if cap(p.msgBuf) > 1024 {
+			t.Fatalf("600 B partial holds %d B", cap(p.msgBuf))
+		}
+	}
+	for _, p := range big {
+		if _, err := p.Parse(append([]byte(nil), bigMsg[:100]...), &nopSink{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	auditLender(t, lender, all)
+	for _, p := range all {
+		p.Close()
+	}
+	checkLenderEmpty(t, lender, all)
 }

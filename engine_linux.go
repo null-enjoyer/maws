@@ -330,11 +330,11 @@ func (s *shard) enqueue(f func()) {
 }
 
 // runTasks drains and executes the queued cross-goroutine tasks. Loop-only
-func (s *shard) runTasks() {
+func (s *shard) runTasks() (ran bool) {
 	s.taskMu.Lock()
 	if len(s.tasks) == 0 {
 		s.taskMu.Unlock()
-		return
+		return false
 	}
 	// Detach under the lock, run unlocked, so a task may enqueue more work
 	// without deadlocking
@@ -344,6 +344,7 @@ func (s *shard) runTasks() {
 	for _, f := range tasks {
 		f()
 	}
+	return true
 }
 
 // defaultSpinBudget is the SpinBudget used when EngineOptions leaves it unset
@@ -351,6 +352,14 @@ const defaultSpinBudget = 128
 
 // enginePollTimeoutMs bounds idle syscall parking for stop-the-world progress
 const enginePollTimeoutMs = 100
+
+// idlePoll reports whether a poll was idle: it waited the full idle tick
+// (within timer slack) and neither returned events nor ran tasks. Shorter
+// timeouts, wake-ups and EINTR returns are not idle.
+func idlePoll(timeoutMs int, parked time.Time, n int, ran bool) bool {
+	const tick = enginePollTimeoutMs * time.Millisecond
+	return timeoutMs == enginePollTimeoutMs && n == 0 && !ran && time.Since(parked) >= tick*9/10
+}
 
 // Bounds on the read-drain loop in onReadable, so one busy connection cannot
 // starve the rest of the shard
@@ -372,6 +381,10 @@ func (s *shard) loop() {
 		if spin > 0 {
 			timeout = 0
 		}
+		var parked time.Time
+		if timeout == enginePollTimeoutMs {
+			parked = time.Now()
+		}
 		n, err := s.poller.Wait(s.ready, timeout)
 		if err != nil {
 			s.regMu.Lock()
@@ -381,7 +394,7 @@ func (s *shard) loop() {
 			s.shutdownConns()
 			return
 		}
-		s.runTasks()
+		ran := s.runTasks()
 		if s.stopping.Load() {
 			// Final drain: a registerConn task enqueued just before stopping was
 			// set may still be queued. Run it so it closes its duped fd (it
@@ -397,11 +410,11 @@ func (s *shard) loop() {
 		} else if n > 0 {
 			spin = budget
 		}
-		if n > 0 {
-			s.lender.Active()
-		} else if timeout != 0 {
-			// An idle poll timeout releases unused reassembly buffers
+		// Consecutive idle polls release unused reassembly buffers
+		if idlePoll(timeout, parked, n, ran) {
 			s.lender.Idle()
+		} else {
+			s.lender.Active()
 		}
 		for i := 0; i < n; i++ {
 			s.handleReady(s.ready[i])
