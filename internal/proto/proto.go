@@ -42,6 +42,10 @@ type Config struct {
 	ReadLimit           int64
 	CompressedReadLimit int64 // compressed payload budget, <= 0 disables the check
 	FlateFactory        pmd.FlateFactory
+	// Lender, when set, supplies heap-tier reassembly buffers and takes them
+	// back once each message is delivered. It must be used only by the
+	// goroutine that drives the parser.
+	Lender *Lender
 }
 
 // Sink receives completed messages and control frames from a Parser

@@ -259,6 +259,9 @@ type shard struct {
 	readBuf []byte
 	ready   []epoll.Ready
 
+	// lender recycles reassembly buffers across the shard's parsers. Loop-owned.
+	lender proto.Lender
+
 	// ctrlBuf encodes a bypassed control frame (auto-pong or close) on the loop
 	// when c.mu is contended (see engineConn.Control / handleParseErr). Loop-owned,
 	// so one scratch is reused across the shard
@@ -393,6 +396,12 @@ func (s *shard) loop() {
 			spin--
 		} else if n > 0 {
 			spin = budget
+		}
+		if n > 0 {
+			s.lender.Active()
+		} else if timeout != 0 {
+			// An idle poll timeout releases unused reassembly buffers
+			s.lender.Idle()
 		}
 		for i := 0; i < n; i++ {
 			s.handleReady(s.ready[i])
@@ -720,6 +729,7 @@ func (ec *engineConn) ensureParser() {
 			ReadLimit:           e.readLimit,
 			CompressedReadLimit: e.upgrader.maxCompressedMessageSize(),
 			FlateFactory:        e.upgrader.FlateFactory,
+			Lender:              &ec.shard.lender,
 		})
 	}
 }
