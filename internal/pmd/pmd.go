@@ -137,6 +137,7 @@ type Reader struct {
 
 type inflater struct {
 	fr      flateReader // built on first use by the scan path
+	frBuf   *[4096]byte // streamError's read buffer, built with fr
 	tr      tailReader
 	scratch [1]byte
 	carry   []byte
@@ -189,13 +190,15 @@ func (r *inflater) streamError() error {
 	if r.fr == nil {
 		r.fr = newFlateReader()
 	}
+	if r.frBuf == nil {
+		r.frBuf = new([4096]byte)
+	}
 	r.tr.reset(s.src[s.streamPos:end])
 	if err = r.fr.Reset(&r.tr, s.out[max(s.start, s.streamW-maxFlateWindow):s.streamW]); err != nil {
 		return err
 	}
-	var buf [4096]byte
 	for {
-		if _, err = r.fr.Read(buf[:]); err != nil {
+		if _, err = r.fr.Read(r.frBuf[:]); err != nil {
 			if err == io.EOF {
 				return errRescan
 			}

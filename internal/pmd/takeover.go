@@ -73,8 +73,8 @@ type TakeoverReader struct {
 	dict []byte
 }
 
-// NewTakeoverReader returns a context-takeover reader backed by the stdlib
-// flate engine
+// NewTakeoverReader returns a context-takeover reader. Messages after the first
+// decode through the scan path with compress/flate.
 func NewTakeoverReader() *TakeoverReader {
 	return &TakeoverReader{}
 }
