@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,6 +33,15 @@ var engineHandshakeReaders = sync.Pool{New: func() any {
 // stops Serve with an error matching [net.ErrClosed]. If Accept returns a
 // connection other than *net.TCPConn, Serve returns an error matching
 // [errors.ErrUnsupported].
+//
+// When ln is a *net.TCPListener, Serve also accepts queued connections directly
+// and performs handshakes on the Engine loops. A listener deadline or error is
+// then observed after at most 64 further accepts, and handshakes still pending
+// when Serve stops are closed without upgrading. Accepted sockets get the
+// TCP_NODELAY and keepalive settings of [net.TCPListener.Accept]. Keepalive
+// values left at the OS default are fixed when Serve accepts its first
+// connection. Serve returns only after the Engine loops close its pending
+// handshakes, so callbacks must not block waiting for Serve to return.
 func (e *Engine) Serve(ln net.Listener) error {
 	return e.serveListener(ln, engineHeaderLimit, engineHandshakeTimeout)
 }
@@ -40,18 +50,25 @@ type engineListener struct {
 	listener    net.Listener
 	engine      *Engine
 	headerLimit int64
+	timeout     time.Duration
 	mu          sync.Mutex
 	closeOnce   sync.Once
 	pending     map[net.Conn]struct{} // nil once admission stops
 	wg          sync.WaitGroup
 	done        chan struct{}
+
+	// stopped is set once admission ends. Loops never promote its handshakes after that.
+	stopped     atomic.Bool
+	loopPending atomic.Int64 // handshakes owned by Engine loops
+	admit       *nativeAcceptor
 }
 
 func (e *Engine) serveListener(ln net.Listener, headerLimit int64, timeout time.Duration) error {
-	s := &engineListener{listener: ln, engine: e, headerLimit: headerLimit,
+	s := &engineListener{listener: ln, engine: e, headerLimit: headerLimit, timeout: timeout,
 		pending: make(map[net.Conn]struct{}), done: make(chan struct{})}
 	defer func() {
 		s.close()
+		s.dropLoopHandshakes()
 		s.wg.Wait()
 		e.listenerMu.Lock()
 		delete(e.listeners, s)
@@ -68,17 +85,29 @@ func (e *Engine) serveListener(ln net.Listener, headerLimit int64, timeout time.
 	}
 	e.listeners[s] = struct{}{}
 	e.listenerMu.Unlock()
+	s.admit = newNativeAcceptor(s)
 	for {
 		c, err := ln.Accept()
 		if err != nil {
+			s.stopped.Store(true)
 			if e.closed.Load() {
 				return net.ErrClosed
 			}
 			return err
 		}
-		if _, ok := c.(*net.TCPConn); !ok {
+		tc, ok := c.(*net.TCPConn)
+		if !ok {
 			_ = c.Close()
 			return fmt.Errorf("maws: Engine.Serve requires *net.TCPConn, got %T: %w", c, errors.ErrUnsupported)
+		}
+		if s.admit != nil {
+			if s.stopped.Load() {
+				_ = c.Close()
+				return net.ErrClosed
+			}
+			s.admit.acceptedConn(tc, nanotime()+int64(timeout))
+			s.admit.drain()
+			continue
 		}
 		deadline := time.Now().Add(timeout)
 		s.mu.Lock()
@@ -111,6 +140,7 @@ func (e *Engine) closeListeners() {
 
 func (s *engineListener) close() {
 	s.closeOnce.Do(func() {
+		s.stopped.Store(true)
 		s.mu.Lock()
 		pending := s.pending
 		s.pending = nil
@@ -147,31 +177,46 @@ func (s *engineListener) handshake(c net.Conn, deadline time.Time) {
 	r, err := http.ReadRequest(br)
 	consumed := s.headerLimit + 1 - limited.N - int64(br.Buffered())
 	if consumed > s.headerLimit || (err != nil && limited.N == 0) {
-		http.Error(w, "request headers too large", http.StatusRequestHeaderFieldsTooLarge)
+		rejectHeadersTooLarge(w)
 		return
 	}
 	if err != nil {
-		http.Error(w, "invalid HTTP request", http.StatusBadRequest)
+		rejectInvalidRequest(w)
 		return
 	}
-	if r.ProtoMajor != 1 || r.ProtoMinor != 1 || !strings.HasPrefix(r.RequestURI, "/") || r.URL.IsAbs() || r.ContentLength != 0 || len(r.TransferEncoding) != 0 || !validEngineRequestHeaders(r) {
-		http.Error(w, "expected bodyless HTTP/1.1 request", http.StatusBadRequest)
-		return
-	}
-	if len(r.Header.Values("Expect")) != 0 {
-		http.Error(w, "expectations are unsupported", http.StatusExpectationFailed)
-		return
-	}
-	if s.engine.closed.Load() {
-		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
-		return
-	}
-	nc, reader, subprotocol, compressed, err := s.engine.upgrader.handshake(w, r)
+	nc, reader, subprotocol, compressed, err := s.engine.answerHandshake(w, r)
 	if err != nil {
 		return
 	}
 	_ = s.engine.register(nc, reader, subprotocol, compressed)
 	transferred = true
+}
+
+var errEngineHandshakeRejected = errors.New("ws: engine handshake rejected")
+
+func rejectHeadersTooLarge(w http.ResponseWriter) {
+	http.Error(w, "request headers too large", http.StatusRequestHeaderFieldsTooLarge)
+}
+
+func rejectInvalidRequest(w http.ResponseWriter) {
+	http.Error(w, "invalid HTTP request", http.StatusBadRequest)
+}
+
+// answerHandshake validates a parsed request and writes the response through w
+func (e *Engine) answerHandshake(w *engineHandshakeResponse, r *http.Request) (net.Conn, *bufio.Reader, string, bool, error) {
+	if r.ProtoMajor != 1 || r.ProtoMinor != 1 || !strings.HasPrefix(r.RequestURI, "/") || r.URL.IsAbs() || r.ContentLength != 0 || len(r.TransferEncoding) != 0 || !validEngineRequestHeaders(r) {
+		http.Error(w, "expected bodyless HTTP/1.1 request", http.StatusBadRequest)
+		return nil, nil, "", false, errEngineHandshakeRejected
+	}
+	if len(r.Header.Values("Expect")) != 0 {
+		http.Error(w, "expectations are unsupported", http.StatusExpectationFailed)
+		return nil, nil, "", false, errEngineHandshakeRejected
+	}
+	if e.closed.Load() {
+		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
+		return nil, nil, "", false, errEngineHandshakeRejected
+	}
+	return e.upgrader.handshake(w, r)
 }
 
 func validEngineRequestHeaders(r *http.Request) bool {

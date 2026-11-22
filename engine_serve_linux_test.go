@@ -19,21 +19,111 @@ import (
 	"github.com/null-enjoyer/maws/internal/frame"
 )
 
-func directTestServer(t *testing.T, up Upgrader, limit int64, timeout time.Duration) (*Engine, string, <-chan error) {
+// admitMode selects the Serve admission path a test exercises
+type admitMode int
+
+const (
+	admitDirect  admitMode = iota // *net.TCPListener, accept4 and loop handshake
+	admitWrapped                  // wrapper listener, ln.Accept and goroutine handshake
+)
+
+var admitModes = []admitMode{admitDirect, admitWrapped}
+
+func (m admitMode) String() string {
+	if m == admitDirect {
+		return "direct"
+	}
+	return "wrapped"
+}
+
+// wrappedListener hides the *net.TCPListener type from Serve
+type wrappedListener struct{ *net.TCPListener }
+
+func forAdmitModes(t *testing.T, f func(t *testing.T, m admitMode)) {
+	for _, m := range admitModes {
+		t.Run(m.String(), func(t *testing.T) { f(t, m) })
+	}
+}
+
+type admitTest struct {
+	e       *Engine
+	ln      *net.TCPListener
+	addr    string
+	done    <-chan error
+	clients []net.Conn
+	mode    admitMode
+}
+
+// newAdmitTest starts Serve with n clients already queued on the listener. In
+// direct mode a first warm-up connection is accepted through ln.Accept, so the
+// queued clients are accepted with accept4.
+func newAdmitTest(t *testing.T, m admitMode, h Handler, up Upgrader, limit int64, timeout time.Duration, n int) *admitTest {
 	t.Helper()
-	e, err := NewEngine(echoEngineHandler{}, EngineOptions{Upgrader: up, Workers: 1, SpinBudget: -1})
+	if h == nil {
+		h = echoEngineHandler{}
+	}
+	e, err := NewEngine(h, EngineOptions{Upgrader: up, Workers: 1, SpinBudget: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	t.Cleanup(func() { _ = e.Close() })
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
-		_ = e.Close()
 		t.Fatal(err)
+	}
+	a := &admitTest{e: e, ln: ln, addr: ln.Addr().String(), mode: m}
+	var warm net.Conn
+	if m == admitDirect {
+		warm = directTestDial(t, a.addr)
+	}
+	for i := 0; i < n; i++ {
+		a.clients = append(a.clients, directTestDial(t, a.addr))
 	}
 	done := make(chan error, 1)
-	go func() { done <- e.serveListener(ln, limit, timeout) }()
-	t.Cleanup(func() { _ = e.Close() })
-	return e, ln.Addr().String(), done
+	a.done = done
+	var l net.Listener = ln
+	if m == admitWrapped {
+		l = wrappedListener{ln}
+	}
+	go func() { done <- e.serveListener(l, limit, timeout) }()
+	if m == admitDirect {
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			listener, direct, _ := admitCounts(e)
+			if listener >= 1 && direct >= uint64(n) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("queued clients not accepted directly: listener %d direct %d want %d", listener, direct, n)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		_ = warm.Close()
+	}
+	return a
+}
+
+// client returns the next queued client
+func (a *admitTest) client(t *testing.T) net.Conn {
+	t.Helper()
+	if len(a.clients) == 0 {
+		t.Fatal("no queued client left")
+	}
+	c := a.clients[0]
+	a.clients = a.clients[1:]
+	if err := c.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func admitCounts(e *Engine) (listener, direct, empty uint64) {
+	for _, s := range e.shards {
+		listener += s.admit.listenerAccepts.Load()
+		direct += s.admit.directAccepts.Load()
+		empty += s.admit.emptyDrains.Load()
+	}
+	return listener, direct, empty
 }
 
 func directTestRequest(host, extra string) string {
@@ -78,9 +168,14 @@ func directTestReadFrame(t *testing.T, br *bufio.Reader) []byte {
 }
 
 func TestEngineServePipelinedFrameAndDeadline(t *testing.T) {
+	forAdmitModes(t, testEngineServePipelinedFrameAndDeadline)
+}
+
+func testEngineServePipelinedFrameAndDeadline(t *testing.T, m admitMode) {
 	const limit = 512
-	_, addr, _ := directTestServer(t, Upgrader{Subprotocols: []string{"chat"}, Compression: true}, limit, 100*time.Millisecond)
-	c := directTestDial(t, addr)
+	a := newAdmitTest(t, m, nil, Upgrader{Subprotocols: []string{"chat"}, Compression: true}, limit, 300*time.Millisecond, 1)
+	addr := a.addr
+	c := a.client(t)
 	payload := bytes.Repeat([]byte("x"), 2048)
 	fields := "Sec-WebSocket-Protocol: other, chat\r\nX-Pad: "
 	padding := limit - len(directTestRequest(addr, fields+"\r\n"))
@@ -100,7 +195,7 @@ func TestEngineServePipelinedFrameAndDeadline(t *testing.T) {
 	if got := directTestReadFrame(t, br); !bytes.Equal(got, payload) {
 		t.Fatalf("pipelined payload: %q", got)
 	}
-	time.Sleep(150 * time.Millisecond)
+	time.Sleep(350 * time.Millisecond)
 	if _, err := c.Write(frameBytes(true, frame.OpBinary, true, []byte("next"))); err != nil {
 		t.Fatal(err)
 	}
@@ -110,8 +205,13 @@ func TestEngineServePipelinedFrameAndDeadline(t *testing.T) {
 }
 
 func TestEngineServeRejectsRequests(t *testing.T) {
+	forAdmitModes(t, testEngineServeRejectsRequests)
+}
+
+func testEngineServeRejectsRequests(t *testing.T, m admitMode) {
 	const limit = 1024
-	_, addr, _ := directTestServer(t, Upgrader{}, limit, time.Second)
+	a := newAdmitTest(t, m, nil, Upgrader{}, limit, 5*time.Second, 16)
+	addr := a.addr
 	valid := directTestRequest(addr, "")
 	oversizePadding := limit + 1 - len(directTestRequest(addr, "X-Pad: \r\n"))
 	for _, tc := range []struct {
@@ -136,7 +236,7 @@ func TestEngineServeRejectsRequests(t *testing.T) {
 		{"header-limit", directTestRequest(addr, "X-Pad: "+strings.Repeat("x", oversizePadding)+"\r\n"), 431},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := directTestDial(t, addr)
+			c := a.client(t)
 			if _, err := io.WriteString(c, tc.request); err != nil {
 				t.Fatal(err)
 			}
@@ -156,10 +256,15 @@ func TestEngineServeRejectsRequests(t *testing.T) {
 }
 
 func TestEngineServeTimeoutAndClose(t *testing.T) {
+	forAdmitModes(t, testEngineServeTimeoutAndClose)
+}
+
+func testEngineServeTimeoutAndClose(t *testing.T, m admitMode) {
 	for _, closeEngine := range []bool{false, true} {
 		t.Run(fmt.Sprint(closeEngine), func(t *testing.T) {
-			e, addr, done := directTestServer(t, Upgrader{}, 1024, 40*time.Millisecond)
-			c := directTestDial(t, addr)
+			a := newAdmitTest(t, m, nil, Upgrader{}, 1024, 40*time.Millisecond, 1)
+			e, done := a.e, a.done
+			c := a.client(t)
 			if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: "); err != nil {
 				t.Fatal(err)
 			}
@@ -193,8 +298,13 @@ func TestEngineServeTimeoutAndClose(t *testing.T) {
 }
 
 func TestEngineServeCloseOwnsUpgradedConnections(t *testing.T) {
-	e, addr, done := directTestServer(t, Upgrader{}, 1024, time.Second)
-	c := directTestDial(t, addr)
+	forAdmitModes(t, testEngineServeCloseOwnsUpgradedConnections)
+}
+
+func testEngineServeCloseOwnsUpgradedConnections(t *testing.T, m admitMode) {
+	a := newAdmitTest(t, m, nil, Upgrader{}, 1024, time.Second, 1)
+	e, addr, done := a.e, a.addr, a.done
+	c := a.client(t)
 	if _, err := io.WriteString(c, directTestRequest(addr, "")); err != nil {
 		t.Fatal(err)
 	}
@@ -257,24 +367,18 @@ func TestEngineServeRejectsTLSListener(t *testing.T) {
 }
 
 func TestEngineServeAcceptError(t *testing.T) {
-	e, err := NewEngine(echoEngineHandler{}, EngineOptions{Workers: 1, SpinBudget: -1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer e.Close()
-	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- e.Serve(ln) }()
-	addr := ln.Addr().String()
-	pending := directTestDial(t, addr)
-	conn := dialRawWS(t, "ws://"+addr)
+	forAdmitModes(t, testEngineServeAcceptError)
+}
+
+func testEngineServeAcceptError(t *testing.T, m admitMode) {
+	a := newAdmitTest(t, m, nil, Upgrader{}, engineHeaderLimit, engineHandshakeTimeout, 2)
+	ln, done := a.ln, a.done
+	pending := a.client(t)
+	conn := a.client(t)
 	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	br := bufio.NewReader(conn)
+	br := upgradeTestClient(t, conn, a.addr)
 	echo := func(msg string) {
 		t.Helper()
 		if _, err := conn.Write(frameBytes(true, frame.OpBinary, true, []byte(msg))); err != nil {
@@ -305,6 +409,20 @@ func TestEngineServeAcceptError(t *testing.T) {
 	echo("after")
 }
 
+// upgradeTestClient performs the opening handshake on c
+func upgradeTestClient(t *testing.T, c net.Conn, addr string) *bufio.Reader {
+	t.Helper()
+	if _, err := io.WriteString(c, directTestRequest(addr, "")); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(c)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("handshake: %v %v", resp, err)
+	}
+	return br
+}
+
 func TestEngineServeAfterClose(t *testing.T) {
 	e, err := NewEngine(echoEngineHandler{}, EngineOptions{Workers: 1, SpinBudget: -1})
 	if err != nil {
@@ -324,8 +442,13 @@ func TestEngineServeAfterClose(t *testing.T) {
 }
 
 func TestEngineServeNegotiatesCompression(t *testing.T) {
-	_, addr, _ := directTestServer(t, Upgrader{Compression: true}, 1024, time.Second)
-	c := directTestDial(t, addr)
+	forAdmitModes(t, testEngineServeNegotiatesCompression)
+}
+
+func testEngineServeNegotiatesCompression(t *testing.T, m admitMode) {
+	a := newAdmitTest(t, m, nil, Upgrader{Compression: true}, 1024, time.Second, 1)
+	addr := a.addr
+	c := a.client(t)
 	if _, err := io.WriteString(c, directTestRequest(addr, "Sec-WebSocket-Extensions: permessage-deflate\r\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -339,27 +462,27 @@ func TestEngineServeNegotiatesCompression(t *testing.T) {
 }
 
 func TestEngineServeCloseRace(t *testing.T) {
+	forAdmitModes(t, testEngineServeCloseRace)
+}
+
+func testEngineServeCloseRace(t *testing.T, m admitMode) {
 	for i := 0; i < 12; i++ {
-		e, addr, done := directTestServer(t, Upgrader{}, 1024, time.Second)
+		a := newAdmitTest(t, m, nil, Upgrader{}, 1024, time.Second, 4)
+		e, addr, done := a.e, a.addr, a.done
 		ready := make(chan error, 4)
 		release := make(chan struct{})
 		clients := make(chan struct{}, 4)
 		for j := 0; j < 4; j++ {
+			c := a.client(t)
 			go func() {
 				defer func() { clients <- struct{}{} }()
-				c, err := net.DialTimeout("tcp", addr, time.Second)
-				if err != nil {
-					ready <- err
-					return
-				}
-				defer c.Close()
-				_ = c.SetDeadline(time.Now().Add(time.Second))
 				request := directTestRequest(addr, "")
-				_, err = io.WriteString(c, request[:len(request)-2])
+				_, err := io.WriteString(c, request[:len(request)-2])
 				ready <- err
 				<-release
 				_, _ = io.WriteString(c, request[len(request)-2:])
 				_, _ = http.ReadResponse(bufio.NewReader(c), &http.Request{Method: "GET"})
+				_ = c.Close()
 			}()
 		}
 		for j := 0; j < 4; j++ {
@@ -404,6 +527,7 @@ func directTestPending(e *Engine) int {
 		s.mu.Lock()
 		total += len(s.pending)
 		s.mu.Unlock()
+		total += int(s.loopPending.Load())
 	}
 	return total
 }

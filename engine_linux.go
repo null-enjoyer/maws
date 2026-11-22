@@ -277,6 +277,15 @@ type shard struct {
 	count    int64         // atomic, summed by Count
 	stopping atomic.Bool   // set to request loop shutdown
 	done     chan struct{} // closed by loop on exit
+
+	// Pending loop-side handshakes (engine_admit_linux.go). Loop-owned
+	hs             []*engineHandshake // indexed by fd/nShards
+	hsHead, hsTail *engineHandshake   // admission order
+	hsCount        int
+	hsBudget       int
+	hsOut          handshakeBuffer
+	hsResp         engineHandshakeResponse
+	admit          admitStats
 }
 
 // newShard allocates a shard bound to poller p
@@ -361,6 +370,24 @@ func idlePoll(timeoutMs int, parked time.Time, n int, ran bool) bool {
 	return timeoutMs == enginePollTimeoutMs && n == 0 && !ran && time.Since(parked) >= tick*9/10
 }
 
+const (
+	lenderActive = iota
+	lenderIdle
+	lenderNeither
+)
+
+// lenderPoll classifies a poll for the lender. An empty poll shortened by a
+// handshake deadline is neither idle nor activity.
+func lenderPoll(timeoutMs int, parked time.Time, n int, ran bool) int {
+	switch {
+	case idlePoll(timeoutMs, parked, n, ran):
+		return lenderIdle
+	case timeoutMs > 0 && timeoutMs < enginePollTimeoutMs && n == 0 && !ran:
+		return lenderNeither
+	}
+	return lenderActive
+}
+
 // Bounds on the read-drain loop in onReadable, so one busy connection cannot
 // starve the rest of the shard
 const (
@@ -377,10 +404,7 @@ func (s *shard) loop() {
 	budget := s.e.spinBudget
 	spin := 0
 	for {
-		timeout := enginePollTimeoutMs
-		if spin > 0 {
-			timeout = 0
-		}
+		timeout := s.pollTimeout(spin)
 		var parked time.Time
 		if timeout == enginePollTimeoutMs {
 			parked = time.Now()
@@ -403,6 +427,7 @@ func (s *shard) loop() {
 			s.shutdownConns()
 			return
 		}
+		s.admitTick()
 		// Non-blocking poll spends a credit. Activity on a blocking poll refills the
 		// budget to keep the loop hot during bursts
 		if timeout == 0 {
@@ -411,9 +436,10 @@ func (s *shard) loop() {
 			spin = budget
 		}
 		// Consecutive idle polls release unused reassembly buffers
-		if idlePoll(timeout, parked, n, ran) {
+		switch lenderPoll(timeout, parked, n, ran) {
+		case lenderIdle:
 			s.lender.Idle()
-		} else {
+		case lenderActive:
 			s.lender.Active()
 		}
 		for i := 0; i < n; i++ {
@@ -457,6 +483,9 @@ func (s *shard) registerConn(ec *engineConn, pipelined []byte) {
 func (s *shard) handleReady(r epoll.Ready) {
 	ec := s.connFor(r.FD)
 	if ec == nil {
+		if s.hsCount != 0 {
+			s.handshakeReady(r)
+		}
 		return
 	}
 	defer func() {
@@ -692,6 +721,7 @@ func safeHandleClose(ch CloseHandler, c *Conn, cause error) {
 // shutdownConns tears down every connection still registered, as the loop exits
 // Loop-only
 func (s *shard) shutdownConns() {
+	s.dropHandshakes(nil)
 	for _, ec := range s.conns {
 		if ec == nil {
 			continue
