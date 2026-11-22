@@ -17,18 +17,10 @@ type FlateWriter interface {
 	Flush() error
 }
 
-// FlateReader is the deflate decompressor pmd drives. Reset takes a dictionary
-// to support permessage-deflate context takeover.
-type FlateReader interface {
-	io.Reader
-	Reset(r io.Reader, dict []byte) error
-}
-
-// FlateFactory builds the flate writers and readers a Pool reuses, letting
-// callers swap in an alternative deflate engine
+// FlateFactory builds the flate writers a Pool reuses for outgoing messages.
+// Incoming messages always use the built-in inflater.
 type FlateFactory interface {
 	NewFlateWriter(level int) (FlateWriter, error)
-	NewFlateReader() FlateReader
 }
 
 type stdlibFactory struct{}
@@ -37,14 +29,15 @@ func (stdlibFactory) NewFlateWriter(level int) (FlateWriter, error) {
 	return flate.NewWriter(io.Discard, level)
 }
 
-func (stdlibFactory) NewFlateReader() FlateReader {
-	// The concrete type also provides dictionary-aware Reset for context takeover
-	fr := flate.NewReader(nil)
-	r, ok := fr.(FlateReader)
-	if !ok {
-		panic("pmd: flate.NewReader did not return a FlateReader (no dictionary-aware Reset)")
-	}
-	return r
+// flateReader is the compress/flate decompressor behind the scan path. Reset
+// takes a dictionary for context takeover.
+type flateReader interface {
+	io.Reader
+	Reset(r io.Reader, dict []byte) error
+}
+
+func newFlateReader() flateReader {
+	return flate.NewReader(nil).(flateReader)
 }
 
 const (
@@ -99,12 +92,14 @@ func (p *codecPool[T]) put(v T) {
 	}
 }
 
-// Pool reuses flate writers and readers across messages for one FlateFactory
+// Pool reuses flate writers across messages for one FlateFactory
 type Pool struct {
 	f           FlateFactory
 	writerPools [maxLevel - minLevel + 1]codecPool[*Writer]
-	readerPool  codecPool[*Reader]
 }
+
+// readerPool is shared by every Pool because readers do not depend on the factory
+var readerPool codecPool[*Reader]
 
 func newPool(f FlateFactory) *Pool { return &Pool{f: f} }
 
@@ -167,16 +162,16 @@ func (p *Pool) putWriter(w *Writer) {
 	p.writerPools[w.level-minLevel].put(w)
 }
 
-func (p *Pool) getReader() *Reader {
-	if r, ok := p.readerPool.get(); ok {
+func getReader() *Reader {
+	if r, ok := readerPool.get(); ok {
 		return r
 	}
-	return newReader(p.f)
+	return newReader()
 }
 
-func (p *Pool) putReader(r *Reader) {
+func putReader(r *Reader) {
 	r.tr.reset(nil)
-	p.readerPool.put(r)
+	readerPool.put(r)
 }
 
 // Compress appends the deflated form of src to dst and returns the result
@@ -190,11 +185,13 @@ func (p *Pool) Compress(dst, src []byte, level int) ([]byte, error) {
 	return out, nil
 }
 
-// Decompress appends the inflated form of src to dst and returns the result, failing if the output would exceed maxSize
+// Decompress appends the inflated form of src to dst and returns the result,
+// failing if the output would exceed maxSize. It uses the built-in inflater
+// whatever the factory.
 func (p *Pool) Decompress(dst, src []byte, maxSize int) ([]byte, error) {
-	r := p.getReader()
+	r := getReader()
 	out, err := r.Decompress(dst, src, maxSize)
-	p.putReader(r)
+	putReader(r)
 	return out, err
 }
 
@@ -203,8 +200,8 @@ func Compress(dst, src []byte, level int) ([]byte, error) {
 	return defaultPool.Compress(dst, src, level)
 }
 
-// Decompress inflates src into dst using the stdlib-backed default pool,
-// capping the output at maxSize
+// Decompress inflates src into dst with a pooled Reader, capping the output at
+// maxSize
 func Decompress(dst, src []byte, maxSize int) ([]byte, error) {
 	return defaultPool.Decompress(dst, src, maxSize)
 }

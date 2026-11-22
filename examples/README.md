@@ -47,8 +47,9 @@ websocat ws://localhost:9003   # terminal B
 
 ## Optional klauspost compression engine
 
-`examples/compression` uses the dependency-free stdlib default. To opt in to the
-alternative `klauspost/compress` engine, follow the [adapter setup](../README.md#compression).
+`examples/compression` uses the dependency-free stdlib default. To compress outgoing messages
+with `klauspost/compress`, follow the [adapter setup](../README.md#compression).
 The [copyable adapter](compression/testdata/klauspost/klauspost.go) implements `maws.FlateFactory`.
+Incoming messages always use the built-in inflater.
 Compressed reader/writer calls stage whole
 messages; they do not provide constant-memory streaming for compressed data.

@@ -117,6 +117,21 @@ func (s *deflateBoundary) stream() (end int, done bool, err error) {
 	return 0, false, s.err
 }
 
+// finish scans the rest of a compressed block and of its stream
+func (s *deflateBoundary) finish(literal, distance *boundaryCodes, final bool) {
+	s.compressed(literal, distance)
+	if s.err != nil {
+		return
+	}
+	if !final {
+		_, _, s.err = s.stream()
+		return
+	}
+	if s.take(s.nbits&7) != 0 {
+		s.err = flate.CorruptInputError(s.offset())
+	}
+}
+
 var lengthBases = [...]int{3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258}
 
 func (s *deflateBoundary) compressed(literal, distance *boundaryCodes) {

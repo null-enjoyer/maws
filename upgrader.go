@@ -33,8 +33,9 @@ type Upgrader struct {
 	// the client offers it
 	Compression bool
 
-	// FlateFactory supplies the codec used for permessage-deflate.
-	// Nil selects [compress/flate]. See [FlateFactory] for the adapter contract.
+	// FlateFactory supplies the compressor for outgoing permessage-deflate
+	// messages. Nil selects [compress/flate]. Incoming messages always use the
+	// built-in inflater. See [FlateFactory] for the adapter contract.
 	FlateFactory FlateFactory
 
 	// MaxMessageSize is the maximum decoded inbound message size in bytes.

@@ -31,9 +31,9 @@ type Dialer struct {
 	// When false, no Sec-WebSocket-Extensions offer is sent
 	Compression bool
 
-	// FlateFactory supplies the flate compressor/decompressor used when
-	// permessage-deflate is negotiated. Nil selects [compress/flate].
-	// See [FlateFactory] for the adapter contract.
+	// FlateFactory supplies the compressor for outgoing permessage-deflate
+	// messages. Nil selects [compress/flate]. Incoming messages always use the
+	// built-in inflater. See [FlateFactory] for the adapter contract.
 	FlateFactory FlateFactory
 
 	// MaxMessageSize is the maximum decoded inbound message size in bytes.

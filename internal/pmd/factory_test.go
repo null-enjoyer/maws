@@ -20,10 +20,6 @@ func (f noncomparableFactory) NewFlateWriter(level int) (FlateWriter, error) {
 	return f.make(level)
 }
 
-func (noncomparableFactory) NewFlateReader() FlateReader {
-	return flate.NewReader(nil).(FlateReader)
-}
-
 func TestPoolForNonComparableFactoryNoPanic(t *testing.T) {
 	f := noncomparableFactory{
 		tag:  []byte("engine"),

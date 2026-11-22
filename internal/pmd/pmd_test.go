@@ -390,7 +390,7 @@ func TestCodecPoolSurvivesGC(t *testing.T) {
 	}
 
 	var rp codecPool[*Reader]
-	r := newReader(stdlibFactory{})
+	r := newReader()
 	rp.put(r)
 	runtime.GC()
 	if got, ok := rp.get(); !ok || got != r {
@@ -405,7 +405,7 @@ func TestCodecPoolCapAndMiss(t *testing.T) {
 	}
 	total := codecShards * codecSlotsPerCell
 	for i := 0; i < total+10; i++ {
-		p.put(newReader(stdlibFactory{}))
+		p.put(newReader())
 	}
 	got := 0
 	for {
@@ -433,10 +433,6 @@ type fakeFactory struct{}
 
 func (fakeFactory) NewFlateWriter(level int) (FlateWriter, error) {
 	return flate.NewWriter(io.Discard, level)
-}
-
-func (fakeFactory) NewFlateReader() FlateReader {
-	return flate.NewReader(nil).(FlateReader)
 }
 
 func TestPoolForSuppliedFactory(t *testing.T) {
