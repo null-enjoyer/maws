@@ -406,7 +406,7 @@ func (p *Parser) consumeData(src []byte, avail int64, sink Sink) (int, error) {
 			}
 			p.releaseMsgRefs()
 			p.setLendQuota(max(p.lendQuota, n))
-			p.msgBuf = l.get(n)
+			p.msgBuf = l.get(n, p.lendQuota)
 			p.lent = true
 		} else {
 			p.msgBuf = make([]byte, 0, p.remaining)
@@ -528,7 +528,7 @@ func (p *Parser) growMsgBuf(start, need int) {
 		}
 		if l := p.cfg.Lender; l != nil {
 			p.setLendQuota(max(p.lendQuota, newcap))
-			grown := l.get(newcap)[:start]
+			grown := l.get(newcap, p.lendQuota)[:start]
 			copy(grown, p.msgBuf)
 			p.releaseMsgRefs()
 			p.msgBuf = grown

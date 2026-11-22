@@ -17,10 +17,10 @@ const (
 // loop, so a buffer is held only while its message is incomplete.
 //
 // The quota is the sum of each live parser's heap reassembly capacity, at most
-// 64 KiB per parser. Free buffers are kept only while free plus lent capacity
-// fits the quota, and consecutive idle polls release them. Split frames borrow
-// power-of-two sizes, so a non-power-of-two partial message can hold up to about
-// 2x its exact size in flight, within the read limit and the 64 KiB tier.
+// 64 KiB per parser. A parser borrows only within its own share, so free plus
+// lent capacity never exceeds the quota. Consecutive idle polls release free
+// buffers. A split frame is backed by a power-of-two buffer clamped to the read
+// limit, under 2x its exact size (heap about 1.6x above 32 KiB, as Go rounds).
 // It is not safe for concurrent use. The zero value is ready.
 type Lender struct {
 	free      [lendClasses][][]byte // by floor power-of-two class of capacity
@@ -38,19 +38,20 @@ func lendClass(n int) int {
 	return k
 }
 
-// get returns an empty buffer with capacity of at least n, n <= 64 KiB. It
-// tries the floor class of n, then one buffer of each larger class. A miss
-// allocates exactly n and drops free buffers that no longer fit the quota.
-func (l *Lender) get(n int) []byte {
+// get returns an empty buffer with capacity of at least n and at most most,
+// n <= most <= 64 KiB. It tries the floor class of n, then one buffer of each
+// larger class up to most. A miss allocates exactly n and drops free buffers
+// that no longer fit the quota.
+func (l *Lender) get(n, most int) []byte {
 	k := lendClass(n)
 	s := l.free[k]
 	for i := len(s) - 1; i >= 0 && i >= len(s)-lendScan; i-- {
-		if cap(s[i]) >= n {
+		if c := cap(s[i]); c >= n && c <= most {
 			return l.take(k, i)
 		}
 	}
-	for j := k + 1; j < lendClasses; j++ {
-		if s := l.free[j]; len(s) > 0 {
+	for j := k + 1; j < lendClasses && 1<<(j+lendMinShift) <= most; j++ {
+		if s := l.free[j]; len(s) > 0 && cap(s[len(s)-1]) <= most {
 			return l.take(j, len(s)-1)
 		}
 	}
@@ -129,3 +130,6 @@ func (l *Lender) trim(keep int) {
 		l.free[k] = s
 	}
 }
+
+// Retained reports the free bytes held for reuse
+func (l *Lender) Retained() int { return l.freeBytes }
