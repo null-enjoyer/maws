@@ -6,6 +6,8 @@ import "github.com/null-enjoyer/maws/internal/pmd"
 // messages. Incoming messages are always decoded by maws's built-in strict
 // inflater, whatever the factory.
 // Its methods may be called concurrently and must return independent codecs.
+// Compression must finish in memory without blocking and must not write to
+// connections: a [PreparedMessage] compresses once while other connections wait.
 // maws resets and pools the codecs, using each instance exclusively, and does
 // not call Close on them. A nil factory selects [compress/flate].
 //
