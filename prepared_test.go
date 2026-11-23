@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -74,6 +75,7 @@ type countFactory struct {
 	failNew    atomic.Bool
 	failWrite  atomic.Bool
 	panicWrite atomic.Bool
+	delay      time.Duration // stretches each compression so concurrent callers overlap
 }
 
 var errInjected = errors.New("injected compressor failure")
@@ -101,6 +103,7 @@ func (w *countWriter) Reset(dst io.Writer) { w.fw.Reset(dst) }
 func (w *countWriter) Flush() error        { return w.fw.Flush() }
 func (w *countWriter) Write(p []byte) (int, error) {
 	w.f.writes.Add(1)
+	time.Sleep(w.f.delay)
 	if w.f.panicWrite.Load() {
 		panic(errInjected)
 	}
@@ -627,6 +630,7 @@ func TestPreparedConcurrentFirstUse(t *testing.T) {
 	want := writeMessageBytes(t, true, f, defaultCompressionLevel, Binary, data)
 	wantRaw := writeMessageBytes(t, false, nil, defaultCompressionLevel, Binary, data)
 	f.writes.Store(0)
+	f.delay = 20 * time.Millisecond
 	m := mustPrepare(t, Binary, data)
 	const n = 32
 	start := make(chan struct{})
@@ -687,5 +691,60 @@ func TestPreparedWireConditionFixed(t *testing.T) {
 	exts, _ := httphead.ParseExtensions([]string{"permessage-deflate; server_max_window_bits=10"})
 	if _, ok := negotiateCompression(exts); ok {
 		t.Fatal("a reduced server window was accepted")
+	}
+}
+
+// TestPreparedAllocs pins the cached write to zero allocations and a first use
+// to the message, its compressed frame and the cache entry
+func TestPreparedAllocs(t *testing.T) {
+	data := preparedText(64 << 10)
+	for _, compression := range []bool{false, true} {
+		c, cc := newCaptureServer(compression, nil)
+		m := mustPrepare(t, Text, data)
+		_ = c.WritePreparedMessage(m)
+		assertAllocs(t, fmt.Sprintf("cached/compression=%v", compression), 0, func() {
+			cc.mu.Lock()
+			cc.buf.Reset()
+			cc.mu.Unlock()
+			if err := c.WritePreparedMessage(m); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	// Each round prepares a new message, so the pooled compression scratch
+	// must go back for the next round to reuse
+	data = preparedText(256 << 10)
+	c, cc := newCaptureServer(true, nil)
+	assertAllocs(t, "first-use", 4, func() {
+		cc.mu.Lock()
+		cc.buf.Reset()
+		cc.mu.Unlock()
+		m, err := NewPreparedMessage(Text, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.WritePreparedMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// TestPreparedCloseNowDuringCompression closes the transport while the first
+// compression runs. Nothing may be written after the close
+func TestPreparedCloseNowDuringCompression(t *testing.T) {
+	f := &countFactory{delay: 50 * time.Millisecond}
+	c, cc := newCaptureServer(true, f)
+	m := mustPrepare(t, Text, preparedText(4096))
+	done := make(chan error, 1)
+	go func() { done <- c.WritePreparedMessage(m) }()
+	for f.writes.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	_ = c.CloseNow()
+	if err := <-done; !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("err = %v, want net.ErrClosed", err)
+	}
+	if n := len(cc.bytes()); n != 0 {
+		t.Fatalf("%d bytes written after CloseNow", n)
 	}
 }
