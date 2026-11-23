@@ -201,23 +201,27 @@ func TestEnginePreparedPartialWriteOwned(t *testing.T) {
 	if err := sc.WritePreparedMessage(m); err != nil {
 		t.Fatal(err)
 	}
-	if err := sc.WritePreparedMessage(second); err != nil {
-		t.Fatal(err)
-	}
-	if err := sc.WriteMessage(Binary, []byte("plain")); err != nil {
-		t.Fatal(err)
-	}
+	// Destroy the frame while its tail is queued, before a later append could
+	// move the queue to new storage
 	ec.wmu.Lock()
 	queued := len(ec.wq) - ec.woff
+	for i := range m.frame {
+		m.frame[i] = 0xEE
+	}
 	ec.wmu.Unlock()
 	if queued == 0 {
 		t.Fatal("expected a partial write with queued bytes")
 	}
-	for i := range m.frame {
-		m.frame[i] = 0xEE
+	if err := sc.WritePreparedMessage(second); err != nil {
+		t.Fatal(err)
 	}
+	ec.wmu.Lock()
 	for i := range second.frame {
 		second.frame[i] = 0xEE
+	}
+	ec.wmu.Unlock()
+	if err := sc.WriteMessage(Binary, []byte("plain")); err != nil {
+		t.Fatal(err)
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	_, op, got := readMessageFrame(t, br)
