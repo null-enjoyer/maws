@@ -711,7 +711,12 @@ func (s *deferralSink) Message(_ MessageType, out []byte) error {
 func (s *deferralSink) Control(Opcode, []byte) error { return nil }
 
 func TestDeflateInflatedDeferredRecycle(t *testing.T) {
-	const size = 128 << 10
+	for _, size := range []int{64<<10 + 1, 96 << 10, 128 << 10} {
+		testDeflateInflatedDeferredRecycle(t, size)
+	}
+}
+
+func testDeflateInflatedDeferredRecycle(t *testing.T, size int) {
 	payload := randPayload(size)
 	frame := compressedFrame(payload)
 	p := NewParser(Config{IsServer: true, Deflate: true})
@@ -723,18 +728,20 @@ func TestDeflateInflatedDeferredRecycle(t *testing.T) {
 		}
 	}
 
-	meas := &deferralSink{t: t, want: payload, probeLen: size}
+	// Band sizes are served from the MinMid class
+	class := max(size, pool.MinMid)
+	meas := &deferralSink{t: t, want: payload, probeLen: class}
 	if _, err := p.Parse(append([]byte(nil), frame...), meas); err != nil {
 		t.Fatalf("measured parse: %v", err)
 	}
 	if !bytes.Equal(meas.snapshot, payload) {
 		t.Errorf("snapshot taken during delivery does not match payload (bytes corrupted)")
 	}
-	got := pool.GetMid(size)
+	got := pool.GetMid(class)
 	if &(*got)[0] != meas.backing {
 		t.Errorf("delivered inflated buffer was not returned to the pool (no reuse / leaked)")
 	}
-	got2 := pool.GetMid(size)
+	got2 := pool.GetMid(class)
 	if &(*got2)[0] == meas.backing {
 		t.Errorf("inflated buffer double-Put: same backing handed out twice")
 	}
@@ -1104,3 +1111,59 @@ func TestFragmentedMidReassemblyAllocs(t *testing.T) {
 		t.Fatalf("fragmented 256 KiB reassembly %.2f allocs/op: mid pool not engaged for steady-state reuse (want ~0)", fragAllocs)
 	}
 }
+
+// Inflated sizes between the heap retention threshold and MinMid reuse the
+// mid pool instead of regrowing on every message, unless the limit is below
+// the pooled class
+func TestDeflateInflateBandAllocs(t *testing.T) {
+	if raceEnabled {
+		t.Skip("allocation measurement is unreliable under -race")
+	}
+	for _, tc := range []struct {
+		size, limit int
+		pooled      bool
+	}{
+		{64 << 10, 0, false},
+		{64<<10 + 1, 0, true},
+		{96 << 10, 0, true},
+		{128<<10 - 1, 0, true},
+		{96 << 10, 100 << 10, false},
+	} {
+		payload := randPayload(tc.size)
+		fr := compressedFrame(payload)
+		scratch := make([]byte, len(fr))
+		p := NewParser(Config{IsServer: true, Deflate: true, ReadLimit: int64(tc.limit)})
+		sink := &equalSink{t: t, want: payload}
+		step := func() {
+			copy(scratch, fr)
+			if _, err := p.Parse(scratch, sink); err != nil {
+				t.Fatal(err)
+			}
+		}
+		step()
+		step()
+		allocs := testing.AllocsPerRun(20, step)
+		if tc.pooled && allocs != 0 {
+			t.Errorf("size=%d limit=%d: %.1f allocs/message, want 0", tc.size, tc.limit, allocs)
+		}
+		if !tc.pooled && tc.size > peakBufThreshold && allocs == 0 {
+			t.Errorf("size=%d limit=%d: pooled despite a limit below MinMid", tc.size, tc.limit)
+		}
+		if tc.pooled && (p.inflated != nil || p.inflatedRef != nil) {
+			t.Errorf("size=%d limit=%d: inflate output retained after delivery", tc.size, tc.limit)
+		}
+	}
+}
+
+type equalSink struct {
+	t    *testing.T
+	want []byte
+}
+
+func (s *equalSink) Message(_ MessageType, out []byte) error {
+	if !bytes.Equal(out, s.want) {
+		s.t.Errorf("delivered len=%d, want %d bytes", len(out), len(s.want))
+	}
+	return nil
+}
+func (s *equalSink) Control(Opcode, []byte) error { return nil }

@@ -24,7 +24,7 @@ func TestConnDeflateStreamBytesPerOp(t *testing.T) {
 	old := debug.SetGCPercent(-1)
 	defer debug.SetGCPercent(old)
 	for _, corpus := range deflateCorpora {
-		for _, size := range []int{64 << 10, 1 << 20} {
+		for _, size := range []int{64 << 10, 64<<10 + 1, 96 << 10, 1 << 20} {
 			t.Run(corpus.name+"/"+itoa(size), func(t *testing.T) {
 				c := newDeflateReadEchoConn(compressedClientFrame(corpus.gen(size)))
 				step := func() {

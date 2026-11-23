@@ -694,8 +694,8 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 	// by the previous message's inflated length
 	p.compHint = len(p.compBuf)
 	dst := p.inflated[:0]
-	if p.inflatedHint >= pool.MinMid && p.inflatedHint <= pool.MaxMid {
-		p.inflatedRef = pool.GetMid(p.inflatedHint)
+	if size := midInflateSize(p.inflatedHint, p.decompressCap()); size > 0 {
+		p.inflatedRef = pool.GetMid(size)
 		dst = (*p.inflatedRef)[:0]
 	}
 	out, derr := p.flatePool.Decompress(dst, p.compBuf, p.decompressCap())
@@ -748,6 +748,21 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 		pool.PutMid(ref)
 	}
 	return int(take), err
+}
+
+// midInflateSize returns the mid-pool request for an inflate output hint, or 0.
+// Hints above the heap retention threshold are floored to MinMid so that sizes
+// shrinkPeak would drop still reuse a pooled buffer. The floored request must fit
+// the limit.
+func midInflateSize(hint, limit int) int {
+	if hint <= peakBufThreshold || hint > pool.MaxMid {
+		return 0
+	}
+	size := max(hint, pool.MinMid)
+	if limit > 0 && size > limit {
+		return 0
+	}
+	return size
 }
 
 // handleClose validates a close frame payload and returns a CloseError with the
