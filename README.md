@@ -122,6 +122,9 @@ for a dedicated plaintext WebSocket listener.
   `EngineOptions.Upgrader` before starting the Engine.
 - Exceeding `WriteQueueLimit` closes the connection. Successful writes do not confirm peer delivery.
 - `CloseNow` schedules teardown without waiting for `HandleClose`.
+- `Workers` defaults to `runtime.NumCPU` (the process CPU affinity). More workers than CPUs can add
+  a few percent of saturated throughput but can multiply loaded tail latency, and each worker holds
+  a 2 MiB read buffer in live heap.
 
 ### Goroutine-per-connection
 
