@@ -689,3 +689,93 @@ func TestLenderPollHandshakeDeadline(t *testing.T) {
 		}
 	}
 }
+
+// listenerOptions reads the option values a socket accepted on ln inherits
+func listenerOptions(t *testing.T, ln *net.TCPListener) [len(acceptedOptionKeys)]int {
+	t.Helper()
+	raw, err := ln.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v [len(acceptedOptionKeys)]int
+	ok := false
+	if err := raw.Control(func(fd uintptr) { v, ok = socketOptions(int(fd)) }); err != nil || !ok {
+		t.Fatal("read listener options")
+	}
+	return v
+}
+
+func TestNativeAcceptorProbeOptions(t *testing.T) {
+	plain, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults := listenerOptions(t, plain)
+	_ = plain.Close()
+	timing := map[int]bool{syscall.TCP_KEEPIDLE: true, syscall.TCP_KEEPINTVL: true, syscall.TCP_KEEPCNT: true}
+	for _, tc := range []struct {
+		name       string
+		lc         net.ListenConfig
+		wantTiming bool
+	}{
+		{"keepalive-off", net.ListenConfig{KeepAlive: -1}, false},
+		{"default", net.ListenConfig{}, true},
+		// Keepalive timing equal to the OS defaults is still set, so it stays
+		// fixed under later sysctl changes
+		{"os-default-timing", net.ListenConfig{KeepAliveConfig: net.KeepAliveConfig{
+			Enable:   true,
+			Idle:     time.Duration(defaults[2]) * time.Second,
+			Interval: time.Duration(defaults[3]) * time.Second,
+			Count:    defaults[4],
+		}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, err := tc.lc.Listen(context.Background(), "tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close()
+			c, err := net.Dial("tcp", l.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			sc, err := l.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sc.Close()
+			a := newNativeAcceptor(&engineListener{listener: l})
+			if a == nil || !a.probe(sc.(*net.TCPConn)) {
+				t.Fatal("probe failed")
+			}
+			want, ok := readAcceptedOptions(sc.(*net.TCPConn))
+			if !ok {
+				t.Fatal("read accepted options")
+			}
+			inherited := listenerOptions(t, l.(*net.TCPListener))
+			got := map[int]int{}
+			for _, o := range a.options {
+				got[o.name] = o.value
+			}
+			for i, w := range want {
+				v, set := got[w.name]
+				if set && v != w.value {
+					t.Fatalf("option %d = %d, ln.Accept gives %d", w.name, v, w.value)
+				}
+				switch {
+				case timing[w.name] && tc.wantTiming:
+					if !set {
+						t.Fatalf("keepalive option %d not set explicitly (options %v)", w.name, a.options)
+					}
+				case w.value != inherited[i]:
+					if !set {
+						t.Fatalf("option %d differs from the listener but is not set (options %v)", w.name, a.options)
+					}
+				case set:
+					t.Fatalf("option %d is inherited but set (options %v)", w.name, a.options)
+				}
+			}
+		})
+	}
+}
