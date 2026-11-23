@@ -62,15 +62,9 @@ func NewWriter(level int) (*Writer, error) {
 // Level reports the compression level the Writer was created with
 func (w *Writer) Level() int { return w.level }
 
-// Compress appends the deflated form of src to dst and returns the result,
-// with the RFC 7692 sync-flush terminator stripped
-func (w *Writer) Compress(dst, src []byte) []byte {
-	out, _ := w.compress(dst, src)
-	return out
-}
-
-// compress is Compress reporting a Write or Flush failure, after which the
-// output is unusable
+// compress appends the deflated form of src to dst and returns the result,
+// with the RFC 7692 sync-flush terminator stripped. After a Write or Flush
+// failure the writer state is unknown.
 func (w *Writer) compress(dst, src []byte) ([]byte, error) {
 	w.aw.buf = dst
 	w.fw.Reset(&w.aw)
