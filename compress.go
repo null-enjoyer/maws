@@ -118,8 +118,8 @@ func (c *Conn) compress(src []byte) ([]byte, error) {
 func (c *Conn) decompress(comp []byte) ([]byte, error) {
 	capLimit := c.decompressCap()
 	dst := c.readInflated[:0]
-	if hint := c.readInflatedHint; hint >= pool.MinMid && hint <= pool.MaxMid && (capLimit <= 0 || hint <= capLimit) {
-		c.readInflatedRef = pool.GetMid(hint)
+	if size := midInflateSize(c.readInflatedHint, capLimit); size > 0 {
+		c.readInflatedRef = pool.GetMid(size)
 		dst = (*c.readInflatedRef)[:0]
 	}
 	out, err := c.flatePool.Decompress(dst, comp, capLimit)
@@ -134,6 +134,21 @@ func (c *Conn) decompress(comp []byte) ([]byte, error) {
 	}
 	c.readInflatedHint = len(out)
 	return out, nil
+}
+
+// midInflateSize returns the mid-pool request for an inflate output hint, or 0.
+// Hints above the heap retention threshold are floored to MinMid so that sizes
+// shrinkPeak would drop still reuse a pooled buffer. The floored request must fit
+// the limit.
+func midInflateSize(hint, limit int) int {
+	if hint <= peakBufThreshold || hint > pool.MaxMid {
+		return 0
+	}
+	size := max(hint, pool.MinMid)
+	if limit > 0 && size > limit {
+		return 0
+	}
+	return size
 }
 
 // releaseInflated returns the pooled inflate buffer, if held, and drops the alias
