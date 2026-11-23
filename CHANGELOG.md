@@ -11,7 +11,7 @@
 - Ping/pong handlers, automatic pong replies and contextual ping waits.
 - Linux epoll `Engine` with ordered per-connection callbacks, shared shard loops and bounded
   outbound queues for slow consumers. The Engine serves plaintext connections; TLS termination
-  belongs at a proxy.
+  belongs at a proxy. Shard loops block between events unless `SpinBudget` opts into busy polling.
 - Direct TCP serving through `Engine.Serve`, with bounded HTTP
   handshakes and listener shutdown.
 - Optional permessage-deflate with no context takeover, decoded-message and compressed-input
