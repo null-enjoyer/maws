@@ -95,6 +95,7 @@ func (p *codecPool[T]) put(v T) {
 // Pool reuses flate writers across messages for one FlateFactory
 type Pool struct {
 	f           FlateFactory
+	shared      bool // every connection configured with f resolves to this Pool
 	writerPools [maxLevel - minLevel + 1]codecPool[*Writer]
 }
 
@@ -103,7 +104,7 @@ var readerPool codecPool[*Reader]
 
 func newPool(f FlateFactory) *Pool { return &Pool{f: f} }
 
-var defaultPool = newPool(stdlibFactory{})
+var defaultPool = &Pool{f: stdlibFactory{}, shared: true}
 
 // poolReg memoizes one Pool per distinct FlateFactory
 var poolReg sync.Map
@@ -125,7 +126,7 @@ func PoolFor(f FlateFactory) *Pool {
 		}
 		// A successful probe already hashed f without panicking, so the store
 		// below cannot panic either
-		actual, _ := poolReg.LoadOrStore(f, newPool(f))
+		actual, _ := poolReg.LoadOrStore(f, &Pool{f: f, shared: true})
 		return actual.(*Pool)
 	}
 	return newPool(f)
@@ -146,6 +147,10 @@ func loadPool(f FlateFactory) (p *Pool, hashable bool) {
 	}
 	return nil, true
 }
+
+// Shared reports whether p is the one Pool for its factory. A non-comparable
+// factory gets a separate Pool on every PoolFor call.
+func (p *Pool) Shared() bool { return p.shared }
 
 func (p *Pool) getWriter(level int) (*Writer, error) {
 	if level < minLevel || level > maxLevel {
@@ -174,13 +179,18 @@ func putReader(r *Reader) {
 	readerPool.put(r)
 }
 
-// Compress appends the deflated form of src to dst and returns the result
+// Compress appends the deflated form of src to dst and returns the result. A
+// writer whose Write or Flush fails is dropped, not pooled.
 func (p *Pool) Compress(dst, src []byte, level int) ([]byte, error) {
 	w, err := p.getWriter(level)
 	if err != nil {
 		return dst, err
 	}
-	out := w.Compress(dst, src)
+	out, err := w.compress(dst, src)
+	if err != nil {
+		w.aw.buf = nil
+		return dst, err
+	}
 	p.putWriter(w)
 	return out, nil
 }

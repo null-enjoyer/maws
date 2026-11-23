@@ -65,12 +65,25 @@ func (w *Writer) Level() int { return w.level }
 // Compress appends the deflated form of src to dst and returns the result,
 // with the RFC 7692 sync-flush terminator stripped
 func (w *Writer) Compress(dst, src []byte) []byte {
+	out, _ := w.compress(dst, src)
+	return out
+}
+
+// compress is Compress reporting a Write or Flush failure, after which the
+// output is unusable
+func (w *Writer) compress(dst, src []byte) ([]byte, error) {
 	w.aw.buf = dst
 	w.fw.Reset(&w.aw)
 	if len(src) > 0 {
-		_, _ = w.fw.Write(src)
+		if _, err := w.fw.Write(src); err != nil {
+			w.aw.buf = nil
+			return dst, err
+		}
 	}
-	_ = w.fw.Flush()
+	if err := w.fw.Flush(); err != nil {
+		w.aw.buf = nil
+		return dst, err
+	}
 	out := w.aw.buf
 	w.aw.buf = nil
 	// Drop the 00 00 ff ff sync-flush terminator per RFC 7692
@@ -79,7 +92,7 @@ func (w *Writer) Compress(dst, src []byte) []byte {
 		out[n-2] == 0xff && out[n-1] == 0xff {
 		out = out[:n-4]
 	}
-	return out
+	return out, nil
 }
 
 // tailReader feeds a compressed payload and inflateTail without copying src
