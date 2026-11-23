@@ -152,9 +152,9 @@ type connRead struct {
 	// presize them. Without a hint both restart the growth ladder every message,
 	// costing about twice the message size in fresh allocations
 	readCompRef      *[]byte // pooled buffer borrowed for readCompBuf, returned after inflation
-	readCompHint     int     // previous message's compressed size, presizes readCompBuf when fragmented
+	readCompHint     int     // recent compressed sizes (pool.DecayHint), presizes readCompBuf when fragmented
 	readInflatedRef  *[]byte // pooled buffer borrowed for readInflated, returned at end of message
-	readInflatedHint int     // previous message's inflated size, presizes the inflate destination
+	readInflatedHint int     // recent inflated sizes (pool.DecayHint), presizes the inflate destination
 
 	readErr             error           // sticky read error, once set all further reads fail
 	readFinal           bool            // current frame has the FIN bit set

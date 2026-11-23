@@ -82,3 +82,66 @@ func PutMid(p *[]byte) {
 	}
 	midMu.Unlock()
 }
+
+// smallMax is the largest request GetMsg serves from the base tier
+const smallMax = 64 << 10
+
+// MsgClass returns the capacity GetMsg allocates for n, n <= MaxMid
+func MsgClass(n int) int {
+	if n <= smallMax {
+		if n <= MinSize {
+			return MinSize
+		}
+		return 1 << bits.Len(uint(n-1))
+	}
+	if n <= MinMid {
+		return MinMid
+	}
+	return 1 << bits.Len(uint(n-1))
+}
+
+// MsgFits reports whether GetMsg(n) may serve output bounded by limit (<= 0
+// means none). Base-tier classes are exempt: they never exceed 64 KiB or twice
+// n, and the caller enforces the limit on the bytes written.
+func MsgFits(n, limit int) bool {
+	return n <= smallMax || ClassFits(n, limit)
+}
+
+// ClassFits reports whether the capacity of GetMsg(n) is within limit (<= 0
+// means none)
+func ClassFits(n, limit int) bool {
+	return limit <= 0 || MsgClass(n) <= limit
+}
+
+// GetMsg returns a buffer of length n, n <= MaxMid, for one message: from the
+// base tier up to 64 KiB, else from the mid tier with at least MinMid capacity.
+// Return it with PutMsg.
+func GetMsg(n int) *[]byte {
+	if n <= smallMax {
+		return Get(n)
+	}
+	p := GetMid(max(n, MinMid))
+	*p = (*p)[:n]
+	return p
+}
+
+// PutMsg returns a buffer to the tier its capacity belongs to
+func PutMsg(p *[]byte) {
+	if p == nil {
+		return
+	}
+	if cap(*p) < MinMid {
+		Put(p)
+	} else {
+		PutMid(p)
+	}
+}
+
+// DecayHint folds a message size into a size hint that follows growth at once
+// and shrinks by an eighth of the gap per message
+func DecayHint(hint, n int) int {
+	if n >= hint {
+		return n
+	}
+	return hint - (hint-n)>>3
+}

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/null-enjoyer/maws/internal/pmd"
+	"github.com/null-enjoyer/maws/internal/pool"
 )
 
 // jsonish returns a corpus that deflates to about a third of its size (bench json corpus shape)
@@ -49,7 +50,7 @@ func newDeflateReadEchoConn(frameStream []byte) *Conn {
 	})
 }
 
-// TestDeflateCorpusRatios reports each corpus's compressed size, which sets which side of compressedPeakBufThreshold the read accumulator lands on
+// TestDeflateCorpusRatios reports each corpus's compressed size, which sets the pool tier of the read accumulator
 func TestDeflateCorpusRatios(t *testing.T) {
 	for _, size := range []int{64 << 10, 1 << 20} {
 		for _, c := range deflateCorpora {
@@ -57,9 +58,9 @@ func TestDeflateCorpusRatios(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("%s/%d: compressed=%d ratio=%.2f retained=%v",
+			t.Logf("%s/%d: compressed=%d ratio=%.2f class=%d",
 				c.name, size, len(body), float64(size)/float64(len(body)),
-				len(body) <= compressedPeakBufThreshold)
+				pool.MsgClass(len(body)))
 		}
 	}
 }

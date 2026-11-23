@@ -38,8 +38,8 @@ func TestCloseReleasesCompressionBuffers(t *testing.T) {
 	if _, err := p.Parse(complete.encode(), sink); err != nil {
 		t.Fatal(err)
 	}
-	if cap(p.inflated) == 0 {
-		t.Fatal("missing retained inflate buffer")
+	if p.inflatedRef != nil || p.compRef != nil || p.compBuf != nil {
+		t.Fatal("compression storage kept after delivery")
 	}
 	partial := mc(false, opBinary, make([]byte, pool.MinMid))
 	partial.rsv1 = true
@@ -51,7 +51,7 @@ func TestCloseReleasesCompressionBuffers(t *testing.T) {
 	}
 	p.Close()
 	p.Close()
-	if p.compRef != nil || p.inflatedRef != nil || p.compBuf != nil || p.inflated != nil {
+	if p.compRef != nil || p.inflatedRef != nil || p.compBuf != nil {
 		t.Fatal("close retained compression storage")
 	}
 }

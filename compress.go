@@ -112,14 +112,14 @@ func (c *Conn) compress(src []byte) ([]byte, error) {
 }
 
 // decompress inflates comp, returning pmd.ErrTooLarge if the output would exceed
-// the decompressed-size cap. The destination is seeded from the previous message's
-// buffer or a pooled buffer sized by the previous inflated length, so steady
-// same-size traffic inflates in place instead of regrowing from 512 bytes
+// the decompressed-size cap. The destination is a pooled buffer sized by the
+// recent inflated sizes, so steady traffic inflates in place without keeping
+// storage on the connection between messages
 func (c *Conn) decompress(comp []byte) ([]byte, error) {
 	capLimit := c.decompressCap()
-	dst := c.readInflated[:0]
-	if size := midInflateSize(c.readInflatedHint, capLimit); size > 0 {
-		c.readInflatedRef = pool.GetMid(size)
+	var dst []byte
+	if hint := c.readInflatedHint; hint > 0 && hint <= pool.MaxMid && pool.MsgFits(hint, capLimit) {
+		c.readInflatedRef = pool.GetMsg(hint)
 		dst = (*c.readInflatedRef)[:0]
 	}
 	out, err := c.flatePool.Decompress(dst, comp, capLimit)
@@ -129,71 +129,57 @@ func (c *Conn) decompress(comp []byte) ([]byte, error) {
 	}
 	// A message larger than the hint outgrows the pooled buffer: hand it back
 	if c.readInflatedRef != nil && cap(out) != cap(*c.readInflatedRef) {
-		pool.PutMid(c.readInflatedRef)
+		pool.PutMsg(c.readInflatedRef)
 		c.readInflatedRef = nil
 	}
-	c.readInflatedHint = len(out)
+	c.readInflatedHint = pool.DecayHint(c.readInflatedHint, len(out))
 	return out, nil
-}
-
-// midInflateSize returns the mid-pool request for an inflate output hint, or 0.
-// Hints above the heap retention threshold are floored to MinMid so that sizes
-// shrinkPeak would drop still reuse a pooled buffer. The floored request must fit
-// the limit.
-func midInflateSize(hint, limit int) int {
-	if hint <= peakBufThreshold || hint > pool.MaxMid {
-		return 0
-	}
-	size := max(hint, pool.MinMid)
-	if limit > 0 && size > limit {
-		return 0
-	}
-	return size
 }
 
 // releaseInflated returns the pooled inflate buffer, if held, and drops the alias
 // into it
 func (c *Conn) releaseInflated() {
 	if c.readInflatedRef != nil {
-		pool.PutMid(c.readInflatedRef)
+		pool.PutMsg(c.readInflatedRef)
 		c.readInflatedRef = nil
 		c.readInflated = nil
 	}
 }
 
-// endInflated recycles the per-message deflate buffers after the consumer drains
-// the message: pooled buffers returned, moderate heap buffers kept, oversized
-// dropped
+// endInflated releases the per-message deflate buffers after the consumer drains
+// the message: pooled buffers are returned and heap buffers dropped
 func (c *Conn) endInflated() {
-	c.readCompBuf = shrinkPeakComp(c.readCompBuf)
+	c.releaseComp()
+	c.readCompBuf = nil
 	c.releaseInflated()
-	c.readInflated = shrinkPeak(c.readInflated)
+	c.readInflated = nil
 }
 
 // startCompBuf returns the accumulator for the inbound compressed message, presized
 // to the opening frame's length when unfragmented (then the exact compressed size)
-// else to the previous message's compressed size, borrowing a pooled buffer tracked
-// in readCompRef. Pool classes stay within the compressed-input budget
+// else to recent compressed sizes, borrowing a pooled buffer tracked in readCompRef.
+// Its capacity stays within the compressed-input budget, as in the push parser
 func (c *Conn) startCompBuf(capLimit int) []byte {
 	size := c.readCompHint
 	if c.readFinal && c.readRemaining <= int64(pool.MaxMid) {
 		size = int(c.readRemaining)
 	}
-	if size >= pool.MinMid && size <= pool.MaxMid && (capLimit <= 0 || growCompCap(size) <= capLimit) {
-		c.readCompRef = pool.GetMid(size)
+	if size > 0 && size <= pool.MaxMid && pool.ClassFits(size, capLimit) {
+		c.readCompRef = pool.GetMsg(size)
 		return (*c.readCompRef)[:0]
 	}
-	if capLimit > 0 && cap(c.readCompBuf) > capLimit {
-		c.readCompBuf = nil
+	// A budget below the class: one exact allocation when the size is known
+	if c.readFinal && c.readRemaining <= int64(pool.MaxMid) && size > 0 && size <= capLimit {
+		return make([]byte, 0, size)
 	}
-	return c.readCompBuf[:0]
+	return nil
 }
 
 // releaseComp returns the pooled compressed accumulator once inflation has
 // consumed it, dropping the alias into it
 func (c *Conn) releaseComp() {
 	if c.readCompRef != nil {
-		pool.PutMid(c.readCompRef)
+		pool.PutMsg(c.readCompRef)
 		c.readCompRef = nil
 		c.readCompBuf = nil
 	}
@@ -253,7 +239,7 @@ func (c *Conn) collectCompressed() ([]byte, error) {
 		}
 	}
 	c.readCompBuf = buf
-	c.readCompHint = len(buf)
+	c.readCompHint = pool.DecayHint(c.readCompHint, len(buf))
 	return buf, nil
 }
 

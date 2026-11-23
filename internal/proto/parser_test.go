@@ -495,28 +495,17 @@ func incompressibleBytes(n int) []byte {
 }
 
 func TestCompressedBufferRetentionBounded(t *testing.T) {
-	compMid := deflateBody(incompressibleBytes(100 << 10))
-	if len(compMid) <= peakBufThreshold || len(compMid) > compressedPeakBufThreshold {
-		t.Fatalf("setup: compressed body %d not in (%d, %d]", len(compMid), peakBufThreshold, compressedPeakBufThreshold)
-	}
-	p := NewParser(srvZip)
-	if _, err := p.Parse(wireFrame{fin: true, opcode: opBinary, payload: compMid, masked: true, rsv1: true}.encode(), &recSink{}); err != nil {
-		t.Fatalf("parse mid: %v", err)
-	}
-	if got := cap(p.compBuf); got <= peakBufThreshold || got > compressedPeakBufThreshold {
-		t.Fatalf("compBuf cap=%d after mid-size compressed body, want RETAINED in (%d, %d]", got, peakBufThreshold, compressedPeakBufThreshold)
-	}
-
-	compBig := deflateBody(incompressibleBytes(200 << 10))
-	if len(compBig) <= compressedPeakBufThreshold {
-		t.Fatalf("setup: compressed body %d not > %d", len(compBig), compressedPeakBufThreshold)
-	}
-	p2 := NewParser(srvZip)
-	if _, err := p2.Parse(wireFrame{fin: true, opcode: opBinary, payload: compBig, masked: true, rsv1: true}.encode(), &recSink{}); err != nil {
-		t.Fatalf("parse big: %v", err)
-	}
-	if got := cap(p2.compBuf); got > compressedPeakBufThreshold {
-		t.Fatalf("compBuf cap=%d after oversized compressed body, want RELEASED (<= %d)", got, compressedPeakBufThreshold)
+	for _, n := range []int{1 << 10, 100 << 10, 200 << 10} {
+		comp := deflateBody(incompressibleBytes(n))
+		p := NewParser(srvZip)
+		for range 2 {
+			if _, err := p.Parse(wireFrame{fin: true, opcode: opBinary, payload: comp, masked: true, rsv1: true}.encode(), &recSink{}); err != nil {
+				t.Fatalf("parse %d: %v", n, err)
+			}
+			if p.compBuf != nil || p.compRef != nil || p.inflatedRef != nil {
+				t.Fatalf("size %d: compressed storage kept after delivery (compBuf cap=%d)", n, cap(p.compBuf))
+			}
+		}
 	}
 }
 
@@ -700,18 +689,16 @@ func (s *deferralSink) Message(_ MessageType, out []byte) error {
 		s.t.Errorf("delivered out mismatch: len=%d want=%d", len(out), len(s.want))
 	}
 	if s.probeLen > 0 {
-		p := pool.GetMid(s.probeLen)
-		if &(*p)[0] == s.backing {
+		if drawsBacking(s.probeLen, s.backing) != 0 {
 			s.t.Errorf("inflated buffer recycled BEFORE delivery (use-after-return into the shared free-list)")
 		}
-		pool.PutMid(p)
 	}
 	return nil
 }
 func (s *deferralSink) Control(Opcode, []byte) error { return nil }
 
 func TestDeflateInflatedDeferredRecycle(t *testing.T) {
-	for _, size := range []int{64<<10 + 1, 96 << 10, 128 << 10} {
+	for _, size := range []int{1000, 4 << 10, 33000, 64 << 10, 64<<10 + 1, 96 << 10, 128 << 10} {
 		testDeflateInflatedDeferredRecycle(t, size)
 	}
 }
@@ -728,25 +715,40 @@ func testDeflateInflatedDeferredRecycle(t *testing.T, size int) {
 		}
 	}
 
-	// Band sizes are served from the MinMid class
-	class := max(size, pool.MinMid)
-	meas := &deferralSink{t: t, want: payload, probeLen: class}
+	// The probe draws the same class the parser borrowed
+	meas := &deferralSink{t: t, want: payload, probeLen: size}
 	if _, err := p.Parse(append([]byte(nil), frame...), meas); err != nil {
 		t.Fatalf("measured parse: %v", err)
 	}
 	if !bytes.Equal(meas.snapshot, payload) {
 		t.Errorf("snapshot taken during delivery does not match payload (bytes corrupted)")
 	}
-	got := pool.GetMid(class)
-	if &(*got)[0] != meas.backing {
-		t.Errorf("delivered inflated buffer was not returned to the pool (no reuse / leaked)")
+	// The base tier is a sync.Pool, which drops items at random under -race
+	switch n := drawsBacking(size, meas.backing); {
+	case n > 1:
+		t.Errorf("size %d: inflated buffer double-Put: same backing handed out %d times", size, n)
+	case n == 0 && (size > 64<<10 || !raceEnabled):
+		t.Errorf("size %d: delivered inflated buffer was not returned to the pool (no reuse / leaked)", size)
 	}
-	got2 := pool.GetMid(class)
-	if &(*got2)[0] == meas.backing {
-		t.Errorf("inflated buffer double-Put: same backing handed out twice")
+}
+
+// drawsBacking takes a few buffers of n's class from the pool, counts those
+// backed by b, and returns them all. The compressed accumulator can share the
+// class, and the base tier is not LIFO, so one draw is not enough.
+func drawsBacking(n int, b *byte) int {
+	var held []*[]byte
+	found := 0
+	for range 4 {
+		p := pool.GetMsg(n)
+		if &(*p)[:1][0] == b {
+			found++
+		}
+		held = append(held, p)
 	}
-	pool.PutMid(got)
-	pool.PutMid(got2)
+	for _, p := range held {
+		pool.PutMsg(p)
+	}
+	return found
 }
 
 func TestDeflateInflatedGrownPath(t *testing.T) {
@@ -980,12 +982,12 @@ func TestDeflateFragmentedStaleSmallCompHint(t *testing.T) {
 	}
 }
 
-func TestDeflateFragmentedWonBandStaysOffPool(t *testing.T) {
+func TestDeflateFragmentedCompBufBounded(t *testing.T) {
 	cfg := Config{IsServer: true, Deflate: true, ReadLimit: 16 << 20}
 	payload := randPayload(64 << 10)
 	comp := deflateBody(payload)
 	if len(comp) >= pool.MinMid {
-		t.Fatalf("setup: 64 KiB compressed body %d >= MinMid %d (would pool)", len(comp), pool.MinMid)
+		t.Fatalf("setup: 64 KiB compressed body %d >= MinMid %d", len(comp), pool.MinMid)
 	}
 	stream := fragmentedCompressed(comp, 16)
 	p := NewParser(cfg)
@@ -998,8 +1000,8 @@ func TestDeflateFragmentedWonBandStaysOffPool(t *testing.T) {
 			t.Fatalf("warmup %d mis-delivered", i)
 		}
 	}
-	if p.compHint >= pool.MinMid {
-		t.Fatalf("small-message compHint %d >= MinMid %d: steady state would force the pool", p.compHint, pool.MinMid)
+	if p.compHint != len(comp) {
+		t.Fatalf("compHint %d, want %d after same-size messages", p.compHint, len(comp))
 	}
 	partial := stream[:len(stream)-1]
 	s := &recSink{}
@@ -1009,8 +1011,9 @@ func TestDeflateFragmentedWonBandStaysOffPool(t *testing.T) {
 	if !p.InMessage() {
 		t.Fatalf("expected the message to be in-flight (stalled), but it completed")
 	}
-	if p.compRef != nil {
-		t.Fatalf("small-message fragmented message pooled compBuf (compRef != nil): off-pool invariant broken")
+	// A stalled message holds no more than the power-of-two growth of its size
+	if got, bound := cap(p.compBuf), nextPow2(len(comp)); got > bound {
+		t.Fatalf("stalled fragmented message holds compBuf cap %d, want <= %d", got, bound)
 	}
 }
 
@@ -1112,9 +1115,9 @@ func TestFragmentedMidReassemblyAllocs(t *testing.T) {
 	}
 }
 
-// Inflated sizes between the heap retention threshold and MinMid reuse the
-// mid pool instead of regrowing on every message, unless the limit is below
-// the pooled class
+// Compressed messages borrow pooled storage per message: steady traffic does not
+// allocate and nothing stays with the parser after delivery. Mid-tier classes
+// must fit the limit
 func TestDeflateInflateBandAllocs(t *testing.T) {
 	if raceEnabled {
 		t.Skip("allocation measurement is unreliable under -race")
@@ -1123,10 +1126,14 @@ func TestDeflateInflateBandAllocs(t *testing.T) {
 		size, limit int
 		pooled      bool
 	}{
-		{64 << 10, 0, false},
+		{4 << 10, 0, true},
+		{32<<10 + 1, 0, true},
+		{33000, 40000, true},
+		{64 << 10, 0, true},
 		{64<<10 + 1, 0, true},
 		{96 << 10, 0, true},
 		{128<<10 - 1, 0, true},
+		{256 << 10, 0, true},
 		{96 << 10, 100 << 10, false},
 	} {
 		payload := randPayload(tc.size)
@@ -1149,7 +1156,7 @@ func TestDeflateInflateBandAllocs(t *testing.T) {
 		if !tc.pooled && tc.size > peakBufThreshold && allocs == 0 {
 			t.Errorf("size=%d limit=%d: pooled despite a limit below MinMid", tc.size, tc.limit)
 		}
-		if tc.pooled && (p.inflated != nil || p.inflatedRef != nil) {
+		if p.inflatedRef != nil || p.compRef != nil || p.compBuf != nil {
 			t.Errorf("size=%d limit=%d: inflate output retained after delivery", tc.size, tc.limit)
 		}
 	}
@@ -1167,3 +1174,80 @@ func (s *equalSink) Message(_ MessageType, out []byte) error {
 	return nil
 }
 func (s *equalSink) Control(Opcode, []byte) error { return nil }
+
+// Alternating sizes keep a hint near the recent peak, so smaller messages do
+// not shrink the borrowed buffer below the next large one
+func TestDeflateMixedSizesNoRegrowth(t *testing.T) {
+	if raceEnabled {
+		t.Skip("allocation measurement is unreliable under -race")
+	}
+	var frames [][]byte
+	var payloads [][]byte
+	for _, n := range []int{4 << 10, 40 << 10, 1 << 10, 64 << 10, 16 << 10} {
+		pl := randPayload(n)
+		payloads = append(payloads, pl)
+		frames = append(frames, compressedFrame(pl))
+	}
+	p := NewParser(Config{IsServer: true, Deflate: true})
+	scratch := make([]byte, 80<<10)
+	pass := func() {
+		for i, fr := range frames {
+			copy(scratch, fr)
+			if _, err := p.Parse(scratch[:len(fr)], &equalSink{t: t, want: payloads[i]}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	pass()
+	pass()
+	if allocs := testing.AllocsPerRun(10, pass); allocs > float64(len(frames)) {
+		t.Errorf("%.1f allocs per pass, want at most one sink per message", allocs)
+	}
+}
+
+// The push parser bounds the accumulator by a compressed budget below its pooled
+// class, matching the pull reader: at most one heap allocation of the budget
+func TestSmallCompressedLimitBoundsAccumulator(t *testing.T) {
+	for _, tc := range []struct {
+		size  int
+		limit int64
+	}{{33000, 40000}, {600, 1000}} {
+		payload := randPayload(tc.size)
+		fr := compressedFrame(payload)
+		half := len(fr) / 2
+		scratch := make([]byte, len(fr))
+		p := NewParser(Config{IsServer: true, Deflate: true, CompressedReadLimit: tc.limit})
+		sink := &equalSink{t: t, want: payload}
+		maxCap := 0
+		step := func() {
+			copy(scratch, fr)
+			if _, err := p.Parse(scratch[:half], sink); err != nil {
+				t.Fatal(err)
+			}
+			maxCap = max(maxCap, cap(p.compBuf))
+			if _, err := p.Parse(scratch[half:], sink); err != nil {
+				t.Fatal(err)
+			}
+		}
+		step()
+		step()
+		if maxCap > int(tc.limit) {
+			t.Fatalf("size %d limit %d: accumulator cap %d exceeds the budget", tc.size, tc.limit, maxCap)
+		}
+		if raceEnabled {
+			continue
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		const n = 20
+		for range n {
+			step()
+		}
+		runtime.ReadMemStats(&after)
+		allocs := float64(after.Mallocs-before.Mallocs) / n
+		bytes := float64(after.TotalAlloc-before.TotalAlloc) / n
+		if allocs > 1 || bytes > float64(tc.limit)*1.25+256 {
+			t.Errorf("size %d limit %d: %.1f allocs, %.0f B per message, want at most 1 and the budget (plus Go size-class rounding)", tc.size, tc.limit, allocs, bytes)
+		}
+	}
+}
