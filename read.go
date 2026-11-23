@@ -212,10 +212,8 @@ func (c *Conn) beginMessage() (MessageType, error) {
 	// Untouched compressed messages still need bounded inflation and validation
 	inflateValidate := c.readMsgType != 0 && c.readCompressed && !c.readInflateDone
 	c.readInflateDone = false
-	// Recycle rather than drop: clearing the buffers here would restart the inflate
-	// growth ladder on every message. shrinkPeak still refuses to pin an oversized one
 	c.releaseInflated()
-	c.readInflated = shrinkPeak(c.readInflated)
+	c.readInflated = nil
 	c.readInflatedPos = 0
 	if inflateValidate {
 		// inflateMessage also validates UTF-8 when the message is text

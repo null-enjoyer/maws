@@ -204,3 +204,24 @@ func TestDefaultCompressedBudgetRejectsHeader(t *testing.T) {
 		t.Fatalf("close = %d, present = %v", code, ok)
 	}
 }
+
+// A final frame above MaxMid is not presized from the decaying hint, matching
+// the push parser: the accumulator grows with the bytes delivered
+func TestLargeFinalFrameIgnoresHint(t *testing.T) {
+	const size = 5 << 19 // 2.5 MiB
+	wire := df{fin: true, rsv1: true, opcode: byte(frame.OpBinary), masked: true, payload: make([]byte, size)}.bytes()
+	c, _ := newDeflateServer(t, wire)
+	c.SetCompressedReadLimit(64 << 20)
+	c.readCompHint = 8 << 20
+	if _, _, err := c.NextReader(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.collectCompressed()
+	if err != nil || len(got) != size {
+		t.Fatalf("collected len=%d err=%v", len(got), err)
+	}
+	if cap(got) > 4<<20 {
+		t.Fatalf("accumulator cap %d, want growth to at most 4 MiB, not the 8 MiB hint", cap(got))
+	}
+	c.releaseComp()
+}

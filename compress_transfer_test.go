@@ -187,21 +187,3 @@ func TestCompressedCopyTransfersAboveRetentionThreshold(t *testing.T) {
 		}
 	}
 }
-
-// A limit below MinMid keeps the band off the mid pool
-func TestInflateBandRespectsReadLimit(t *testing.T) {
-	for _, tc := range []struct{ hint, limit, want int }{
-		{64 << 10, 0, 0},
-		{64<<10 + 1, 0, pool.MinMid},
-		{96 << 10, 0, pool.MinMid},
-		{96 << 10, 100 << 10, 0},
-		{96 << 10, pool.MinMid, pool.MinMid},
-		{200 << 10, 0, 200 << 10},
-		{pool.MaxMid, 0, pool.MaxMid},
-		{pool.MaxMid + 1, 0, 0},
-	} {
-		if got := midInflateSize(tc.hint, tc.limit); got != tc.want {
-			t.Errorf("midInflateSize(%d, %d) = %d, want %d", tc.hint, tc.limit, got, tc.want)
-		}
-	}
-}

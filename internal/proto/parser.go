@@ -68,7 +68,6 @@ type Parser struct {
 	msgCount   int64 // total payload bytes counted toward the read limit
 	msgBuf     []byte
 	compBuf    []byte
-	inflated   []byte
 	utf8       utf8x.Validator
 
 	midRef   *[]byte // pooled mid buffer backing msgBuf, if any
@@ -80,10 +79,10 @@ type Parser struct {
 	// It never exceeds 64 KiB.
 	lendQuota int
 
-	compRef      *[]byte // pooled mid buffer backing compBuf, if any
-	inflatedRef  *[]byte // pooled mid buffer backing inflated, if any
-	inflatedHint int     // previous inflated size, presizes the output
-	compHint     int     // previous compressed size, presizes compBuf
+	compRef      *[]byte // pooled buffer backing compBuf, if any
+	inflatedRef  *[]byte // pooled buffer backing the inflate output during delivery
+	inflatedHint int     // recent inflated sizes (pool.DecayHint), presizes the output
+	compHint     int     // recent compressed sizes, presizes a fragmented compBuf
 
 	ctlBuf [frame.MaxControlPayload]byte
 	ctlLen int
@@ -101,10 +100,10 @@ func (p *Parser) Close() {
 	p.setLendQuota(0)
 	p.releaseCompRef()
 	if p.inflatedRef != nil {
-		pool.PutMid(p.inflatedRef)
+		pool.PutMsg(p.inflatedRef)
 		p.inflatedRef = nil
 	}
-	p.msgBuf, p.compBuf, p.inflated = nil, nil, nil
+	p.msgBuf, p.compBuf = nil, nil
 	p.msgType, p.remaining = 0, 0
 	p.inFrame = false
 	if p.fatalErr == nil {
@@ -316,8 +315,8 @@ func (p *Parser) beginFrame(hdr []byte) error {
 		return &ProtocolError{Status: StatusMessageTooBig, Reason: "read limit exceeded"}
 	}
 	if h.Opcode != frame.OpContinuation {
-		// compBuf size hint: exact frame length when unfragmented, else the
-		// previous message's compressed size (this total is not yet known)
+		// compBuf size hint: exact frame length when unfragmented, else
+		// recent compressed sizes (this total is not yet known)
 		var size int
 		if h.FIN {
 			if h.Length <= int64(pool.MaxMid) {
@@ -326,10 +325,13 @@ func (p *Parser) beginFrame(hdr []byte) error {
 		} else {
 			size = p.compHint
 		}
-		if p.compressed && size >= pool.MinMid && size <= pool.MaxMid &&
-			(p.cfg.CompressedReadLimit <= 0 || int64(nextPow2(size)) <= p.cfg.CompressedReadLimit) {
-			p.compRef = pool.GetMid(size)
+		// The accumulator's capacity stays within the compressed budget
+		if p.compressed && size > 0 && size <= pool.MaxMid && pool.ClassFits(size, satReadLimit(p.cfg.CompressedReadLimit)) {
+			p.compRef = pool.GetMsg(size)
 			p.compBuf = (*p.compRef)[:0]
+		} else if p.compressed && h.FIN && size > 0 && int64(size) <= p.cfg.CompressedReadLimit {
+			// A budget below the class: one exact allocation
+			p.compBuf = make([]byte, 0, size)
 		}
 	}
 	return nil
@@ -637,7 +639,7 @@ func (p *Parser) setLendQuota(n int) {
 // pool and clears the fields, matching the inline release in consumeCompressed
 func (p *Parser) releaseCompRef() {
 	if p.compRef != nil {
-		pool.PutMid(p.compRef)
+		pool.PutMsg(p.compRef)
 		p.compRef = nil
 		p.compBuf = nil
 	}
@@ -645,7 +647,7 @@ func (p *Parser) releaseCompRef() {
 
 // consumeCompressed coalesces a (possibly fragmented) deflate message into
 // compBuf, then inflates it once FIN arrives. Compressed and inflated buffers
-// are drawn from the mid pool when in range, presized from prior-message hints
+// are borrowed per message from the shared pools, presized from recent sizes
 func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, error) {
 	take := avail
 	if take > p.remaining {
@@ -691,22 +693,19 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 		return int(take), nil
 	}
 	// FIN reached: inflate in one shot, seeding output from a pooled buffer sized
-	// by the previous message's inflated length
-	p.compHint = len(p.compBuf)
-	dst := p.inflated[:0]
-	if size := midInflateSize(p.inflatedHint, p.decompressCap()); size > 0 {
-		p.inflatedRef = pool.GetMid(size)
+	// by recent inflated lengths
+	p.compHint = pool.DecayHint(p.compHint, len(p.compBuf))
+	var dst []byte
+	if hint := p.inflatedHint; hint > 0 && hint <= pool.MaxMid && pool.MsgFits(hint, p.decompressCap()) {
+		p.inflatedRef = pool.GetMsg(hint)
 		dst = (*p.inflatedRef)[:0]
 	}
 	out, derr := p.flatePool.Decompress(dst, p.compBuf, p.decompressCap())
-	if p.compRef != nil {
-		pool.PutMid(p.compRef)
-		p.compRef = nil
-		p.compBuf = nil
-	}
+	p.releaseCompRef()
+	p.compBuf = nil
 	if derr != nil {
 		if p.inflatedRef != nil {
-			pool.PutMid(p.inflatedRef)
+			pool.PutMsg(p.inflatedRef)
 			p.inflatedRef = nil
 		}
 		if derr == pmd.ErrTooLarge {
@@ -714,12 +713,12 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 		}
 		return int(take), &ProtocolError{Status: StatusProtocolError, Reason: "invalid compressed data"}
 	}
-	p.inflatedHint = len(out)
+	p.inflatedHint = pool.DecayHint(p.inflatedHint, len(out))
 	if p.msgType == Text {
 		p.utf8.Reset()
 		if !p.utf8.Feed(out) || !p.utf8.Done() {
 			if p.inflatedRef != nil {
-				pool.PutMid(p.inflatedRef)
+				pool.PutMsg(p.inflatedRef)
 				p.inflatedRef = nil
 			}
 			return int(take), &ProtocolError{Status: StatusInvalidPayload, Reason: "invalid UTF-8 in text message"}
@@ -729,40 +728,22 @@ func (p *Parser) consumeCompressed(src []byte, avail int64, sink Sink) (int, err
 	p.endFrame()
 	// Decompress may have outgrown the pooled buffer and returned a fresh
 	// allocation. If out still backs the pooled buffer, hold it by ref until the
-	// sink is done, otherwise return the unused pooled buffer immediately
+	// sink is done, otherwise return the unused pooled buffer immediately. A fresh
+	// allocation is not kept after delivery
 	ref := p.inflatedRef
 	p.inflatedRef = nil
 	if ref != nil && cap(out) == cap(*ref) {
 		*ref = out
-		p.inflated = nil
-	} else {
-		if ref != nil {
-			pool.PutMid(ref)
-			ref = nil
-		}
-		p.inflated = out
+	} else if ref != nil {
+		pool.PutMsg(ref)
+		ref = nil
 	}
 	p.endMessage()
 	err := sink.Message(mt, out)
 	if ref != nil {
-		pool.PutMid(ref)
+		pool.PutMsg(ref)
 	}
 	return int(take), err
-}
-
-// midInflateSize returns the mid-pool request for an inflate output hint, or 0.
-// Hints above the heap retention threshold are floored to MinMid so that sizes
-// shrinkPeak would drop still reuse a pooled buffer. The floored request must fit
-// the limit.
-func midInflateSize(hint, limit int) int {
-	if hint <= peakBufThreshold || hint > pool.MaxMid {
-		return 0
-	}
-	size := max(hint, pool.MinMid)
-	if limit > 0 && size > limit {
-		return 0
-	}
-	return size
 }
 
 // handleClose validates a close frame payload and returns a CloseError with the
@@ -817,25 +798,15 @@ func (p *Parser) endFrame() {
 // presizeCap bounds exact-length reservation on the first partial frame body
 const presizeCap = 64 << 10
 
-// peakBufThreshold / compressedPeakBufThreshold are the capacities above which a
-// reusable buffer is dropped rather than retained between messages
+// peakBufThreshold is the capacity above which a reusable buffer is dropped
+// rather than retained between messages
 const peakBufThreshold = 64 << 10
-
-const compressedPeakBufThreshold = 128 << 10
 
 // shrinkPeak resets b for reuse, but drops (returns nil) a buffer grown past
 // peakBufThreshold so one outsized message does not pin a large allocation for
 // the connection's lifetime
 func shrinkPeak(b []byte) []byte {
 	if cap(b) > peakBufThreshold {
-		return nil
-	}
-	return b[:0]
-}
-
-// shrinkPeakComp is shrinkPeak with the larger compressed-buffer threshold
-func shrinkPeakComp(b []byte) []byte {
-	if cap(b) > compressedPeakBufThreshold {
 		return nil
 	}
 	return b[:0]
@@ -849,8 +820,6 @@ func (p *Parser) endMessage() {
 	p.canAlias = false
 	p.msgCount = 0
 	p.msgBuf = shrinkPeak(p.msgBuf)
-	p.compBuf = shrinkPeakComp(p.compBuf)
-	p.inflated = shrinkPeak(p.inflated)
 }
 
 func protoErr(reason string) *ProtocolError {
