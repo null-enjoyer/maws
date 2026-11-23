@@ -28,6 +28,10 @@ const preparedDeflateSlots = 4
 // no_context_takeover with the full window, so the output does not depend on
 // the connection. A failed compression is not cached. Factories that are not
 // comparable, and configurations beyond the cache, compress on every write.
+//
+// Connections writing the same message with the same configuration wait for
+// its one compression while holding their write locks. The compressor must
+// finish in memory without blocking and must not write to connections.
 type PreparedMessage struct {
 	op    frame.Opcode
 	frame []byte // FIN server frame: header and a private copy of the payload
@@ -120,7 +124,7 @@ func (c *Conn) WritePreparedMessage(m *PreparedMessage) error {
 
 // deflated returns the cached compressed frame for c's codec and level, nil to
 // send the raw frame, or cached false when c must compress for itself. The
-// caller holds c's write lock, whose compression scratch it borrows
+// caller holds c's write lock, whose compression scratch it borrows.
 func (m *PreparedMessage) deflated(c *Conn) (f []byte, cached bool, err error) {
 	if !c.flatePool.Shared() {
 		return nil, false, nil

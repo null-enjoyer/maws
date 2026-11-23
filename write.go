@@ -71,7 +71,7 @@ func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 }
 
 // writeMessageLocked compresses data when negotiated and it shrinks, then writes
-// one FIN frame. The caller holds the write lock with no writer open
+// one FIN frame. The caller holds the write lock with no writer open.
 func (c *Conn) writeMessageLocked(op frame.Opcode, data []byte) error {
 	rsv1 := false
 	// rawLen is the uncompressed length, used to pick the write strategy
