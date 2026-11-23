@@ -14,15 +14,23 @@ import (
 type wrappedListener struct{ *net.TCPListener }
 
 func TestAutobahnEngineServe(t *testing.T) {
-	testAutobahnEngineServe(t, false, "epoll Engine direct listener")
+	testAutobahnEngineServe(t, false, 0, "epoll Engine direct listener")
 }
 
 func TestAutobahnEngineServeWrapped(t *testing.T) {
-	testAutobahnEngineServe(t, true, "epoll Engine wrapped listener")
+	testAutobahnEngineServe(t, true, 0, "epoll Engine wrapped listener")
 }
 
-func testAutobahnEngineServe(t *testing.T, wrap bool, title string) {
-	e, err := maws.NewEngine(engineEcho{}, maws.EngineOptions{Upgrader: maws.Upgrader{OriginPatterns: []string{"*"}, Compression: true, MaxMessageSize: 64 << 20}})
+// TestAutobahnEngineServeSpin covers the opt-in spin loop with loop-side handshakes
+func TestAutobahnEngineServeSpin(t *testing.T) {
+	testAutobahnEngineServe(t, false, 128, "epoll Engine direct listener, spin 128")
+}
+
+func testAutobahnEngineServe(t *testing.T, wrap bool, spin int, title string) {
+	e, err := maws.NewEngine(engineEcho{}, maws.EngineOptions{
+		Upgrader:   maws.Upgrader{OriginPatterns: []string{"*"}, Compression: true, MaxMessageSize: 64 << 20},
+		SpinBudget: spin,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

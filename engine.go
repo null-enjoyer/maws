@@ -51,6 +51,7 @@ type EngineOptions struct {
 	WriteQueueLimit int
 
 	// SpinBudget is zero-timeout poll cycles to spin after activity before parking the
-	// loop. Zero selects 128 cycles. Negative values disable spinning.
+	// loop. Zero or negative disables spinning, the default. Spinning trades CPU for
+	// wake latency.
 	SpinBudget int
 }

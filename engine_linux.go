@@ -89,13 +89,7 @@ func NewEngine(h Handler, opts EngineOptions) (*Engine, error) {
 			}
 		}
 	}
-	spin := opts.SpinBudget
-	// Zero selects the default, a negative value disables spinning (budget 0)
-	if spin == 0 {
-		spin = defaultSpinBudget
-	} else if spin < 0 {
-		spin = 0
-	}
+	spin := max(opts.SpinBudget, 0)
 	e := &Engine{
 		handler:    h,
 		upgrader:   opts.Upgrader,
@@ -355,9 +349,6 @@ func (s *shard) runTasks() (ran bool) {
 	}
 	return true
 }
-
-// defaultSpinBudget is the SpinBudget used when EngineOptions leaves it unset
-const defaultSpinBudget = 128
 
 // enginePollTimeoutMs bounds idle syscall parking for stop-the-world progress
 const enginePollTimeoutMs = 100
