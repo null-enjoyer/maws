@@ -118,6 +118,10 @@ func (c *Conn) WritePreparedMessage(m *PreparedMessage) error {
 		if df != nil {
 			f = df
 		}
+		// Compression may have outlasted a concurrent close
+		if err := c.checkWritable(); err != nil {
+			return err
+		}
 	}
 	return c.write(f)
 }
