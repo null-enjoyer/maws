@@ -46,8 +46,13 @@ func (r *chatRoom) Handle(c *maws.Conn, typ maws.MessageType, data []byte) error
 	}
 	r.mu.Unlock()
 
+	// Frame and compress the message once for every peer
+	msg, err := maws.NewPreparedMessage(typ, data)
+	if err != nil {
+		return err
+	}
 	for _, peer := range peers {
-		if err := peer.WriteMessage(typ, data); err != nil {
+		if err := peer.WritePreparedMessage(msg); err != nil {
 			r.remove(peer)
 			_ = peer.CloseNow()
 		}

@@ -14,6 +14,8 @@
 // a caller's buffer. Readers from [Conn.NextReader] expire on the next message read.
 // [Conn.Ping] sends without waiting. [Conn.PingContext] waits for a matching pong.
 // [Conn.Close] sends a close frame. Use [Conn.CloseNow] to close the transport.
+// [NewPreparedMessage] frames and compresses a message once for
+// [Conn.WritePreparedMessage] on many server connections.
 //
 // # Engine
 //

@@ -67,6 +67,12 @@ func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 	if err := c.checkWritable(); err != nil {
 		return err
 	}
+	return c.writeMessageLocked(op, data)
+}
+
+// writeMessageLocked compresses data when negotiated and it shrinks, then writes
+// one FIN frame. The caller holds the write lock with no writer open
+func (c *Conn) writeMessageLocked(op frame.Opcode, data []byte) error {
 	rsv1 := false
 	// rawLen is the uncompressed length, used to pick the write strategy
 	rawLen := len(data)
@@ -88,7 +94,7 @@ func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 			c.releaseWriteComp()
 		}
 	}
-	err = c.writeDataFrameLocked(op, data, rsv1, rawLen)
+	err := c.writeDataFrameLocked(op, data, rsv1, rawLen)
 	if rsv1 {
 		c.releaseWriteComp()
 	}
