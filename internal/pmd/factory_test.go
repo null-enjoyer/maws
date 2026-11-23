@@ -3,6 +3,7 @@ package pmd
 import (
 	"bytes"
 	"compress/flate"
+	"errors"
 	"io"
 	"reflect"
 	"testing"
@@ -121,5 +122,70 @@ func TestPoolForComparableFactoryMemoized(t *testing.T) {
 	}
 	if p1 == PoolFor(nil) {
 		t.Fatal("comparable factory shares the default pool; it must get its own")
+	}
+}
+
+// failingWriter fails Write or Flush on demand
+type failingWriter struct {
+	FlateWriter
+	failWrite, failFlush bool
+}
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if w.failWrite {
+		return 0, errFailingWriter
+	}
+	return w.FlateWriter.Write(p)
+}
+
+func (w *failingWriter) Flush() error {
+	if w.failFlush {
+		return errFailingWriter
+	}
+	return w.FlateWriter.Flush()
+}
+
+var errFailingWriter = errors.New("failing writer")
+
+type failingFactory struct {
+	failWrite, failFlush bool
+	made                 *int
+}
+
+func (f *failingFactory) NewFlateWriter(level int) (FlateWriter, error) {
+	*f.made++
+	fw, err := flate.NewWriter(io.Discard, level)
+	if err != nil {
+		return nil, err
+	}
+	return &failingWriter{FlateWriter: fw, failWrite: f.failWrite, failFlush: f.failFlush}, nil
+}
+
+func TestPoolCompressReportsWriterFailure(t *testing.T) {
+	payload := bytes.Repeat([]byte("writer failure "), 64)
+	for _, tc := range []struct{ write, flush bool }{{true, false}, {false, true}} {
+		made := 0
+		f := &failingFactory{failWrite: tc.write, failFlush: tc.flush, made: &made}
+		p := PoolFor(f)
+		if !p.Shared() {
+			t.Fatal("pointer factory pool is not shared")
+		}
+		dst := []byte("prefix")
+		for range 2 {
+			out, err := p.Compress(dst, payload, flate.BestSpeed)
+			if !errors.Is(err, errFailingWriter) {
+				t.Fatalf("write=%v flush=%v: err %v", tc.write, tc.flush, err)
+			}
+			if string(out) != "prefix" {
+				t.Fatalf("failed compression returned %q", out)
+			}
+		}
+		// A failed writer is dropped, so each call constructs a fresh one
+		if made != 2 {
+			t.Fatalf("writers made = %d, want 2", made)
+		}
+	}
+	if !PoolFor(nil).Shared() {
+		t.Fatal("default pool is not shared")
 	}
 }
