@@ -5,8 +5,12 @@ package epoll
 import (
 	"errors"
 	"net"
+	"os"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 )
 
 var errNotSyscallConn = errors.New("epoll: net.Conn does not implement syscall.Conn")
@@ -18,17 +22,28 @@ var errPollerClosed = errors.New("epoll: poller closed")
 // close-on-exec). The stdlib syscall package does not export it on Linux
 const fDupFdCloexec = 1030
 
+// Native pollers share a process-wide limit, leaving one P for future Go
+// and network wakes. Runtime pollers never switch to native waits.
+var nativePollers atomic.Int32
+
 // Poller wraps a Linux epoll instance and a self-pipe used to interrupt a
 // blocked Wait from another goroutine (see Wake). Descriptors are watched
 // level-triggered (EPOLLET is never set)
 type Poller struct {
-	epfd  int
-	pipeR int // read end of the self-pipe, registered with epoll
-	pipeW int // write end, written by Wake
+	epfd       int
+	native     bool
+	file       *os.File
+	raw        syscall.RawConn
+	waitFn     func(uintptr) bool
+	waitN      int
+	waitErr    error
+	runtimeErr error
+	pipeR      int // read end of the self-pipe, registered with epoll
+	pipeW      int // write end, written by Wake
 
 	// mu guards closed and serializes Add/Mod/Del/Wake against Close so an
 	// off-loop caller cannot act on a descriptor a concurrent Close is tearing
-	// down. Wait stays lock-free. The Engine joins the loop before closing its poller.
+	// down. Wait has one caller. The Engine joins it before closing its poller.
 	mu     sync.Mutex
 	closed bool
 
@@ -59,7 +74,61 @@ func New() (*Poller, error) {
 		_ = syscall.Close(pipe[1])
 		return nil, err
 	}
+	if acquireNativePoller() {
+		p.native = true
+		return p, nil
+	}
+	if err := p.initRuntimePoll(); err != nil {
+		_ = p.Close()
+		return nil, err
+	}
 	return p, nil
+}
+
+// acquireNativePoller reserves at most GOMAXPROCS-1 native poller leases
+func acquireNativePoller() bool {
+	for {
+		n := nativePollers.Load()
+		if n >= int32(runtime.GOMAXPROCS(0)-1) {
+			return false
+		}
+		if nativePollers.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
+// retainNativePoller releases excess leases after GOMAXPROCS shrinks.
+// Waits already in progress finish before the next check.
+func (p *Poller) retainNativePoller() bool {
+	for {
+		n := nativePollers.Load()
+		if n <= int32(runtime.GOMAXPROCS(0)-1) {
+			return true
+		}
+		if nativePollers.CompareAndSwap(n, n-1) {
+			p.native = false
+			return false
+		}
+	}
+}
+
+// initRuntimePoll transfers the epoll descriptor to runtime-aware file ownership
+func (p *Poller) initRuntimePoll() error {
+	if err := syscall.SetNonblock(p.epfd, true); err != nil {
+		return err
+	}
+	p.file = os.NewFile(uintptr(p.epfd), "maws-epoll")
+	var err error
+	p.raw, err = p.file.SyscallConn()
+	if err != nil {
+		return err
+	}
+	if err := p.file.SetReadDeadline(time.Time{}); err != nil {
+		return err
+	}
+	p.waitFn = p.readReady
+	return nil
 }
 
 // Add registers fd for the requested events. EPOLLRDHUP is always included so a
@@ -104,13 +173,41 @@ func (p *Poller) Wait(into []Ready, timeoutMs int) (n int, err error) {
 	if len(into) == 0 {
 		return 0, nil
 	}
+	if p.runtimeErr != nil {
+		return 0, p.runtimeErr
+	}
 	// Grow (never shrink) the scratch buffer so steady-state calls allocate nothing
 	if cap(p.events) < len(into) {
 		p.events = make([]syscall.EpollEvent, len(into))
 	}
-	evs := p.events[:len(into)]
-
-	got, werr := syscall.EpollWait(p.epfd, evs, timeoutMs)
+	p.events = p.events[:len(into)]
+	evs := p.events
+	if p.native && !p.retainNativePoller() {
+		if err := p.initRuntimePoll(); err != nil {
+			p.runtimeErr = err
+			return 0, err
+		}
+	}
+	kernelTimeout := 0
+	var deadline time.Time
+	if p.native {
+		kernelTimeout = timeoutMs
+	} else if timeoutMs > 0 {
+		deadline = time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
+	}
+	got, werr := syscall.EpollWait(p.epfd, evs, kernelTimeout)
+	if !p.native && got == 0 && werr == nil && timeoutMs != 0 {
+		if err := p.file.SetReadDeadline(deadline); err != nil {
+			return 0, err
+		}
+		if err := p.raw.Read(p.waitFn); err != nil {
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				return 0, nil
+			}
+			return 0, err
+		}
+		got, werr = p.waitN, p.waitErr
+	}
 	if werr != nil {
 		if werr == syscall.EINTR {
 			return 0, nil
@@ -130,6 +227,12 @@ func (p *Poller) Wait(into []Ready, timeoutMs int) (n int, err error) {
 		out++
 	}
 	return out, nil
+}
+
+// readReady drains readiness without parking a Go scheduler thread
+func (p *Poller) readReady(fd uintptr) bool {
+	p.waitN, p.waitErr = syscall.EpollWait(int(fd), p.events, 0)
+	return p.waitN != 0 || p.waitErr != nil
 }
 
 // Wake unblocks a goroutine parked in Wait by writing one byte to the
@@ -160,7 +263,16 @@ func (p *Poller) Close() error {
 		return nil
 	}
 	p.closed = true
-	err := syscall.Close(p.epfd)
+	if p.native {
+		nativePollers.Add(-1)
+		p.native = false
+	}
+	var err error
+	if p.file != nil {
+		err = p.file.Close()
+	} else {
+		err = syscall.Close(p.epfd)
+	}
 	if e := syscall.Close(p.pipeR); e != nil && err == nil {
 		err = e
 	}
