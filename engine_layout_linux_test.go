@@ -7,9 +7,8 @@ import (
 	"unsafe"
 )
 
-// maxEngineConnSize bounds sizeof(engineConn): shared handlers/limits live on
-// the Engine, the write shim is folded in, and parser/Conn are lazy. Re-adding a
-// per-conn copy would push past this bound and regress idle memory at scale
+// maxEngineConnSize bounds per-connection idle storage: handlers and limits live
+// on the Engine, write state is inline, and parser/Conn are allocated on demand
 const maxEngineConnSize = 160
 
 // TestEngineConnStaysLean pins the lean engineConn layout

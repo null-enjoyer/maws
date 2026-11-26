@@ -72,7 +72,8 @@ func TestReadLimitDeflateAtLimitAccepted(t *testing.T) {
 	}
 }
 
-// TestReadLimitDeflateOverLimitRejected pins both runtimes to still reject a message that genuinely exceeds the limit, for incompressible and compressible input
+// TestReadLimitDeflateOverLimitRejected checks that both runtimes reject decoded
+// messages above the limit, for incompressible and compressible input
 func TestReadLimitDeflateOverLimitRejected(t *testing.T) {
 	const limit = 100 << 10
 

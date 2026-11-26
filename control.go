@@ -170,7 +170,7 @@ func (c *Conn) PingContext(ctx context.Context) error {
 
 func (c *Conn) writePingContext(ctx context.Context, closed <-chan struct{}, data []byte) error {
 	if !c.mu.TryLock() {
-		// Only contended control writes poll, keeping the data-path mutex unchanged
+		// Poll the write lock so cancellation and transport close remain observable
 		ticker := time.NewTicker(time.Millisecond)
 		defer ticker.Stop()
 		for {
