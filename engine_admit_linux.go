@@ -183,14 +183,14 @@ func (a *nativeAcceptor) handoff(s *shard, h *engineHandshake) {
 	l := a.l
 	l.wg.Add(1)
 	l.loopPending.Add(1)
-	s.regMu.Lock()
+	s.stopMu.Lock()
 	if s.stopping.Load() {
-		s.regMu.Unlock()
+		s.stopMu.Unlock()
 		h.closeUnregistered()
 		return
 	}
 	s.enqueue(func() { s.addHandshake(h) })
-	s.regMu.Unlock()
+	s.stopMu.Unlock()
 }
 
 // probe records the options ln.Accept applied to c. Flags a directly accepted
@@ -341,12 +341,12 @@ func (l *engineListener) dropLoopHandshakes() {
 		return
 	}
 	for _, s := range l.engine.shards {
-		s.regMu.Lock()
+		s.stopMu.Lock()
 		// A stopping shard closes its handshakes in shutdownConns
 		if !s.stopping.Load() {
 			s.enqueue(func() { s.dropHandshakes(l) })
 		}
-		s.regMu.Unlock()
+		s.stopMu.Unlock()
 	}
 }
 

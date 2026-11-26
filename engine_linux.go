@@ -186,18 +186,18 @@ func (e *Engine) register(netConn net.Conn, br *bufio.Reader, subprotocol string
 		deflate:     compressed,
 	}
 
-	// The shutdown recheck and enqueue are atomic under regMu. Rejected registrations
+	// The shutdown recheck and enqueue are atomic under stopMu. Rejected registrations
 	// close their fd, and enqueued work is processed before shutdown completes.
-	s.regMu.Lock()
+	s.stopMu.Lock()
 	if e.closed.Load() || s.stopping.Load() {
-		s.regMu.Unlock()
+		s.stopMu.Unlock()
 		_ = syscall.Close(fd)
 		return errEngineShutdown
 	}
 	// Registration (epoll Add, open callback, pipelined replay) must run on the
 	// shard goroutine
 	s.enqueue(func() { s.registerConn(ec, pipelined) })
-	s.regMu.Unlock()
+	s.stopMu.Unlock()
 	return nil
 }
 
@@ -219,13 +219,12 @@ func (e *Engine) Close() error {
 		e.closed.Store(true)
 		e.closeListeners()
 		// Signal stop and wake every loop first so they drain in parallel.
-		// stopping is set under regMu so it is ordered against a concurrent
-		// register: a register that already enqueued its task runs before the
-		// loop exits, one that has not enqueued yet observes stopping and drops
+		// stopMu orders the stop against task submission. Each task accepted
+		// before the stop is drained before its loop exits.
 		for _, s := range e.shards {
-			s.regMu.Lock()
+			s.stopMu.Lock()
 			s.stopping.Store(true)
-			s.regMu.Unlock()
+			s.stopMu.Unlock()
 			_ = s.poller.Wake()
 		}
 		for _, s := range e.shards {
@@ -264,9 +263,9 @@ type shard struct {
 	taskMu sync.Mutex // guards tasks
 	tasks  []func()   // cross-goroutine work to run on the loop
 
-	// regMu orders register's shutdown recheck + enqueue against Engine.Close
-	// setting stopping. Lock order: regMu -> taskMu -> poller.mu
-	regMu sync.Mutex
+	// stopMu orders task submission against setting stopping
+	// Lock order: stopMu -> taskMu -> poller.mu
+	stopMu sync.Mutex
 
 	count    int64         // atomic, summed by Count
 	stopping atomic.Bool   // set to request loop shutdown
@@ -330,6 +329,16 @@ func (s *shard) enqueue(f func()) {
 	s.tasks = append(s.tasks, f)
 	s.taskMu.Unlock()
 	_ = s.poller.Wake()
+}
+
+// scheduleTeardown queues connection cleanup while the loop accepts tasks.
+// A stopping loop owns the remaining connections through shutdownConns.
+func (s *shard) scheduleTeardown(ec *engineConn, cause error) {
+	s.stopMu.Lock()
+	defer s.stopMu.Unlock()
+	if !s.stopping.Load() {
+		s.enqueue(func() { s.teardown(ec, cause) })
+	}
 }
 
 // runTasks drains and executes the queued cross-goroutine tasks. Loop-only
@@ -402,9 +411,9 @@ func (s *shard) loop() {
 		}
 		n, err := s.poller.Wait(s.ready, timeout)
 		if err != nil {
-			s.regMu.Lock()
+			s.stopMu.Lock()
 			s.stopping.Store(true)
-			s.regMu.Unlock()
+			s.stopMu.Unlock()
 			s.runTasks()
 			s.shutdownConns()
 			return
@@ -1076,8 +1085,7 @@ func (ec *engineConn) writeFrame(header, payload []byte) (int, error) {
 func (ec *engineConn) overLimitLocked() error {
 	if !ec.overLimit {
 		ec.overLimit = true
-		s := ec.shard
-		s.enqueue(func() { s.teardown(ec, errEngineSlowConsumer) })
+		ec.shard.scheduleTeardown(ec, errEngineSlowConsumer)
 	}
 	return errEngineSlowConsumer
 }
@@ -1146,8 +1154,7 @@ func (ec *engineConn) Close() error {
 		return nil
 	}
 	ec.noDispatch.Store(true)
-	s := ec.shard
-	s.enqueue(func() { s.teardown(ec, io.EOF) })
+	ec.shard.scheduleTeardown(ec, io.EOF)
 	return nil
 }
 
