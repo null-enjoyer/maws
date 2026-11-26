@@ -43,9 +43,8 @@ type EngineOptions struct {
 	Upgrader
 
 	// Workers sets the number of event-loop workers. Values <= 0 use [runtime.NumCPU],
-	// which follows the process CPU affinity. More workers than CPUs can add a few
-	// percent of saturated throughput but can multiply loaded tail latency, and each
-	// worker holds a 2 MiB read buffer.
+	// which follows the process CPU affinity. Each worker holds a 2 MiB read buffer.
+	// Tune the count against throughput, tail latency and CPU usage for the workload.
 	Workers int
 
 	// WriteQueueLimit caps queued outbound bytes per connection. Exceeding it

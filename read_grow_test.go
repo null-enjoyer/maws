@@ -54,7 +54,8 @@ func declaredLenFrame(declared int64, delivered int) []byte {
 	return append(out, body...)
 }
 
-// TestReadMessageNoAmplificationFromDeclaredLength is the memory-pinning regression: a frame announcing the read limit but delivering little before EOF must keep the returned capacity proportional to bytes delivered, not the declared length
+// TestReadMessageNoAmplificationFromDeclaredLength bounds capacity by delivered
+// bytes when a frame announces the read limit but ends early
 func TestReadMessageNoAmplificationFromDeclaredLength(t *testing.T) {
 	const declared = defaultMaxMessageSize // exactly the read limit, so it is accepted
 	const delivered = 200 << 10
@@ -80,7 +81,8 @@ func TestReadMessageNoAmplificationFromDeclaredLength(t *testing.T) {
 	}
 }
 
-// TestReadMessageLargeFinalFrameReassembles proves the clamp-down does not break the honest case: a large, fully delivered single final frame still reassembles exactly
+// TestReadMessageLargeFinalFrameReassembles checks exact delivery of a complete
+// large frame
 func TestReadMessageLargeFinalFrameReassembles(t *testing.T) {
 	const size = 512 << 10
 	payload := makePayload(size)

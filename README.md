@@ -4,7 +4,6 @@ Multi-Architecture WebSocket Server.
 
 > Low-allocation, zero-dependency WebSockets for Go with blocking and epoll runtimes.
 
-Unreleased.
 
 [![CI](https://github.com/null-enjoyer/maws/actions/workflows/ci.yml/badge.svg)](https://github.com/null-enjoyer/maws/actions/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](go.mod)
@@ -20,6 +19,7 @@ Unreleased.
 - Zero third-party dependencies.
 - Pluggable permessage-deflate compression: stdlib `compress/flate` by default, with an optional
   `klauspost/compress` engine swap-in.
+- Immutable `PreparedMessage` values for server fan-out, with reusable frames and cached compression.
 - A client `Dialer` over the same codec, with TLS, subprotocols, and compression support.
 
 ## Table of Contents
@@ -34,8 +34,7 @@ Unreleased.
 
 ## Quick Start
 
-Requires Go 1.27.4+. While the project is unreleased, run the [examples](examples/) from a checkout.
-After v0.1.0 is published, install it in your application with:
+Requires Go 1.27.4+. Install it in your application with:
 
 ```sh
 go get github.com/null-enjoyer/maws@v0.1.0
@@ -81,6 +80,7 @@ package main
 
 import (
 	"log"
+	"net"
 	"net/http"
 
 	"github.com/null-enjoyer/maws"
@@ -98,8 +98,18 @@ func main() {
 		log.Fatal(err)
 	}
 	defer engine.Close()
+
 	http.Handle("/ws", engine.Handler())
 	http.ListenAndServe(":8080", nil)
+}
+
+// Alternative to the HTTP calls in main
+func serveTCP(engine *maws.Engine) error {
+	listener, err := net.Listen("tcp", ":8080")
+	if err != nil {
+		return err
+	}
+	return engine.Serve(listener)
 }
 ```
 
@@ -120,9 +130,8 @@ for a dedicated plaintext WebSocket listener.
   `EngineOptions.Upgrader` before starting the Engine.
 - Exceeding `WriteQueueLimit` closes the connection. Successful writes do not confirm peer delivery.
 - `CloseNow` schedules teardown without waiting for `HandleClose`.
-- `Workers` defaults to `runtime.NumCPU` (the process CPU affinity). More workers than CPUs can add
-  a few percent of saturated throughput but can multiply loaded tail latency, and each worker holds
-  a 2 MiB read buffer in live heap.
+- `Workers` defaults to `runtime.NumCPU` (the process CPU affinity). Each worker holds a 2 MiB read
+  buffer in live heap. Tune the count against throughput, tail latency and CPU usage for your workload.
 
 ### Goroutine-per-connection
 
@@ -141,7 +150,29 @@ The default blocking API supports `ReadMessage` / `WriteMessage`, streaming
 
 ## Benchmarks
 
-[Benchmark harness and methodology](https://github.com/null-enjoyer/maws-bench).
+| Setup | Value |
+|---|---|
+| Processor | AMD Ryzen 9 9950X, 16 cores / 32 threads |
+| Memory | 60.2 GiB reported by the OS |
+| OS | NixOS 26.11, Linux 7.3.5, x86-64 |
+| Go version | 1.27.4 |
+| maws source | Recorded revision `1cc88c7`; source fingerprint in the reports |
+| Compared libraries | fib 1.8.0, gws 1.10.2, gorilla 1.5.3, nbio 1.7.2 |
+| Runtime | `GOGC=100`; latency uses 16 logical CPUs per process, other shown workloads share all 32 |
+| Transport | Uncompressed WebSocket over loopback TCP, HTTP upgrade |
+| Measured | 2026-11-25–26 |
+
+The latency workload pins server and load generator to separate groups of eight physical cores,
+with `GOMAXPROCS=16` each. The other workloads shown use `GOMAXPROCS=32` in both processes.
+Engine uses its default worker count, with spinning disabled. Server TCP keepalive is disabled.
+The shown 256 KiB echo uses the `baseline` client; small-message cells use `small-buffered`.
+Broadcast uses serial `WriteMessage` fan-out.
+
+![Connection memory, echo throughput, roundtrip latency, broadcast and churn](docs/assets/benchmarks.gif)
+
+[Benchmark reports and data](https://github.com/null-enjoyer/maws-bench/tree/main/reports/2026-11-26)
+include compression, direct admission and prepared-message fan-out as separate configurations.
+See the [harness and methodology](https://github.com/null-enjoyer/maws-bench) for workload definitions.
 
 ## Usage & Examples
 
@@ -213,7 +244,26 @@ for {
 }
 ```
 
-For Engine broadcast, see [the chat example](examples/chat/main.go).
+For server fan-out, prepare a message once and reuse it across connections:
+
+```go
+message, err := maws.NewPreparedMessage(maws.Text, payload)
+if err != nil {
+	return err
+}
+for _, conn := range subscribers {
+	if err := conn.WritePreparedMessage(message); err != nil {
+		conn.CloseNow()
+	}
+}
+```
+
+`NewPreparedMessage` copies the payload. The result is immutable and safe for concurrent use by
+server connections. Compressed frames are cached for up to four compressor/level configurations;
+non-comparable factories and further configurations compress per write. Client connections cannot
+use prepared messages because each client frame requires a fresh mask.
+
+For ordered Engine broadcast with bounded queues, see [the chat example](examples/chat/main.go).
 
 ### Client
 
@@ -278,13 +328,15 @@ NewFlateWriter(level int) (maws.FlateWriter, error)
 ```
 
 Writers must support `Reset(io.Writer)`, `Write` and a `Flush` that emits a sync-flush marker.
+They must finish in memory without blocking or writing to connections. Prepared-message writes
+with the same compression configuration wait for the shared compression result.
 
 To compress with [`klauspost/compress`](https://github.com/klauspost/compress), copy
 [klauspost.go](examples/compression/testdata/klauspost/klauspost.go) into your application's `internal/klauspost`
 package and add its dependency:
 
 ```
-go get github.com/klauspost/compress@v1.20.3
+go get github.com/klauspost/compress@v1.20.4
 ```
 
 ```go

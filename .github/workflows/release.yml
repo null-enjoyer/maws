@@ -22,11 +22,11 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: create release with generated notes
+      - name: create release with curated notes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          args=(--verify-tag --generate-notes)
+          args=(--verify-tag --title "$GITHUB_REF_NAME")
           case "$GITHUB_REF_NAME" in *-*) args+=(--prerelease);; esac
           gh release create "$GITHUB_REF_NAME" "${args[@]}" \
-            --notes "See [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/CHANGELOG.md) for the curated changelog."
+            --notes "See [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/CHANGELOG.md) for the API, runtime and compatibility details, and [benchmark reports](https://github.com/null-enjoyer/maws-bench/tree/main/reports) for measurements."

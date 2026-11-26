@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.1.0]
+## [0.1.0] - 2026-11-26
 
 ### Added
 
@@ -14,9 +14,11 @@
   belongs at a proxy. Shard loops block between events unless `SpinBudget` opts into busy polling.
 - Direct TCP serving through `Engine.Serve`, with bounded HTTP
   handshakes and listener shutdown.
+- Immutable `PreparedMessage` values for server fan-out, with shared frames and bounded
+  per-configuration compression caching.
 - Optional permessage-deflate with no context takeover, decoded-message and compressed-input
   limits, and stdlib compression by default. A copyable klauspost adapter implements the
-  pluggable codec interface.
+  outgoing-only `FlateFactory` interface. Incoming messages use the built-in strict inflater.
 - Runnable echo, client, chat and compression examples with shutdown handling.
 - Go-native server and client conformance catalogs, pull/push differential checks and allocation
   regression tests.

@@ -1,7 +1,7 @@
 # maws examples
 
-Run these commands from the repository root with Go 1.27.3 or newer. The project is
-unreleased; the examples build against the checked-out source. Engine and chat require Linux.
+Run these commands from the repository root with Go 1.27.4 or newer. The examples build
+against the checked-out source. Engine and chat require Linux.
 
 | Example | What it shows | Run | Port | Connect |
 |---------|--------------|-----|------|---------|
