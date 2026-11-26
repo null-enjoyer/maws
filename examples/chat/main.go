@@ -24,7 +24,7 @@ import (
 
 // chatRoom holds the connected clients, guarded by mu since the Engine may invoke handlers from multiple shard goroutines at once
 type chatRoom struct {
-	mu    sync.Mutex               // guards conns
+	mu    sync.Mutex              // guards conns
 	conns map[*maws.Conn]struct{} // set of live connections
 }
 
