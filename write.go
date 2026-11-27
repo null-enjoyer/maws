@@ -54,6 +54,7 @@ func encodeHeaderInto(buf []byte, h frame.Header) (int, error) {
 // type, finalizing any open streaming writer first. Negotiated compression is
 // used only when it shrinks the payload. The call is serialized with other writes
 // and does not retain data after returning. Engine writes may remain queued.
+// Transport write errors are terminal (see [Conn]).
 func (c *Conn) WriteMessage(typ MessageType, data []byte) error {
 	op, err := dataOpcode(typ)
 	if err != nil {

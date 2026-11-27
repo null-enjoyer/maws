@@ -77,7 +77,9 @@ type connOpts struct {
 // Control writes may run concurrently with a streaming writer. Coordinate
 // [Conn.NextWriter] lifetimes with other message writes.
 // Keep reading to process ping, pong and close frames. An observed read error
-// is terminal. Use [Conn.CloseNow] to release the transport when finished.
+// is terminal. A transport write error, including a timeout, is also terminal:
+// later writes return it even if the write deadline changes.
+// Use [Conn.CloseNow] to release the transport when finished.
 //
 // [Engine] connections deliver messages through [Handler] instead of read
 // methods. They are write-only and reject per-connection deadlines.
@@ -241,8 +243,8 @@ func (c *Conn) NetConn() net.Conn {
 // connections reject deadlines
 func (c *Conn) SetReadDeadline(t time.Time) error { return c.conn.SetReadDeadline(t) }
 
-// SetWriteDeadline sets the write deadline on a blocking connection. Engine
-// connections reject deadlines
+// SetWriteDeadline sets the write deadline on a blocking connection without
+// clearing terminal write errors. Engine connections reject deadlines.
 func (c *Conn) SetWriteDeadline(t time.Time) error { return c.conn.SetWriteDeadline(t) }
 
 // SetReadLimit sets the maximum accepted size, in bytes, of a single inbound

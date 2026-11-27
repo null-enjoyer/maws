@@ -47,9 +47,10 @@ type EngineOptions struct {
 	// Tune the count against throughput, tail latency and CPU usage for the workload.
 	Workers int
 
-	// WriteQueueLimit caps queued outbound bytes per connection. Exceeding it
-	// closes the connection. Values <= 0 use the larger of 4 MiB and the message
-	// limit plus 14 frame-header bytes, capped at the largest int.
+	// WriteQueueLimit caps pending outbound bytes and each encoded frame, including
+	// its header. Exceeding the cap closes the connection, even with an empty queue.
+	// Values <= 0 use the larger of 4 MiB and the message limit plus 14 frame-header
+	// bytes, capped at the largest int.
 	WriteQueueLimit int
 
 	// SpinBudget is zero-timeout poll cycles to spin after activity before parking the

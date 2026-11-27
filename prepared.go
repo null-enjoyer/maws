@@ -17,21 +17,16 @@ var (
 // preparedDeflateSlots bounds the compressed frames one message caches
 const preparedDeflateSlots = 4
 
-// PreparedMessage is a data message framed once for many server connections.
-// [NewPreparedMessage] copies the payload, so later changes to the caller's
-// slice do not affect it. It is immutable and safe for concurrent use.
+// PreparedMessage is an immutable data message shared by server connections.
+// [NewPreparedMessage] copies the payload. Concurrent use is safe.
 //
-// Every server connection writes the same uncompressed frame. With
-// permessage-deflate, the compressed frame is built on first use for each
-// [FlateFactory] value and compression level and cached in the message for up
-// to four such configurations. Server connections always negotiate
-// no_context_takeover with the full window, so the output does not depend on
-// the connection. A failed compression is not cached. Factories that are not
-// comparable, and configurations beyond the cache, compress on every write.
+// Compressed frames are built on first use for each [FlateFactory] value and
+// compression level, with up to four configurations cached. Non-comparable
+// factories and configurations beyond that cache compress on every write.
+// Failed compression is not cached.
 //
-// Connections writing the same message with the same configuration wait for
-// its one compression while holding their write locks. The compressor must
-// finish in memory without blocking and must not write to connections.
+// Writes sharing a cached configuration wait for compression while holding their
+// write locks. See [FlateFactory] for compressor requirements.
 type PreparedMessage struct {
 	op    frame.Opcode
 	frame []byte // FIN server frame: header and a private copy of the payload
