@@ -546,18 +546,13 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	return c.readMessageBuf(nil)
 }
 
-// ReadMessageInto reads the next data message in full and returns its type and
-// payload, writing the payload into buf's backing array starting at index 0
-// (buf's length is ignored). When buf is nil or its capacity is too small a
-// larger buffer is allocated and returned instead, so callers reusing a buffer
-// across calls should keep the returned slice. A positive capacity that fits
-// the message avoids reallocation. The returned bytes are
-// caller-owned and never alias connection-internal state. A later call using the
-// same backing array may overwrite them. On error the returned slice is
-// undefined; the supplied buffer remains caller-owned, though its contents may
-// have changed. It inherits
-// [Conn.ReadMessage]'s terminal-error semantics and, like every read method, fails
-// on an [Engine] connection, whose messages are delivered to [Handler.Handle].
+// ReadMessageInto reads the next data message and returns its type and caller-owned
+// payload. It writes from index 0, using buf's capacity rather than its length.
+// A positive capacity that fits the message avoids reallocation. Otherwise the
+// buffer may grow. Keep the returned slice for reuse.
+// Reusing the backing array may overwrite the payload. On error, ignore the
+// returned slice. buf remains caller-owned but its contents may have changed.
+// Error semantics match [Conn.ReadMessage]. Engine connections reject this method.
 func (c *Conn) ReadMessageInto(buf []byte) (MessageType, []byte, error) {
 	return c.readMessageBuf(buf)
 }

@@ -25,8 +25,9 @@ type Upgrader struct {
 	Subprotocols []string
 
 	// OriginPatterns lists allowed Origin host patterns using [path.Match].
-	// Requests without Origin and same-origin requests are always allowed.
-	// Other origins must match a pattern. "*" allows any origin.
+	// Requests without Origin or with an Origin host equal to the request Host
+	// are allowed. Host matching ignores case and scheme but includes literal ports.
+	// Other hosts must match a pattern. "*" allows any origin.
 	OriginPatterns []string
 
 	// Compression enables negotiation of the permessage-deflate extension when
@@ -71,9 +72,9 @@ func rejectErr(w http.ResponseWriter, status int, reason string) (net.Conn, *buf
 }
 
 // Upgrade performs the server-side WebSocket handshake on r, hijacks the
-// underlying connection, and returns an established [Conn]. On failure it writes
-// an HTTP error response and returns a non-nil error (a [*HandshakeError] for
-// protocol-level rejections)
+// underlying connection, and returns an established [Conn]. Rejections before
+// hijacking write an HTTP error and return a [*HandshakeError]. A response-write
+// failure after hijacking closes the connection and returns the I/O error.
 func (u *Upgrader) Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error) {
 	netConn, br, subprotocol, compressed, err := u.handshake(w, r)
 	if err != nil {
@@ -206,11 +207,8 @@ func (u *Upgrader) maxCompressedMessageSize() int64 {
 	return defaultMaxCompressedMessageSize
 }
 
-// originAllowed reports whether the request's Origin is permitted. A missing
-// Origin and same-origin requests are always allowed, otherwise the origin host
-// must match one of OriginPatterns. A malformed pattern does not stop the other
-// patterns from matching, and is surfaced as an error only when nothing matched
-// so a misconfiguration is reported rather than silently denying every origin.
+// originAllowed checks Origin against the request Host and OriginPatterns.
+// A malformed pattern is reported only when no pattern matches.
 func (u *Upgrader) originAllowed(r *http.Request) (bool, error) {
 	origin := r.Header.Get("Origin")
 	if origin == "" {

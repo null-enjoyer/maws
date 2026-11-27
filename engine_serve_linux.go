@@ -24,24 +24,20 @@ var engineHandshakeReaders = sync.Pool{New: func() any {
 	return bufio.NewReaderSize(nil, 4096)
 }}
 
-// Serve accepts WebSocket upgrades on any path of a dedicated plaintext TCP listener.
-// It accepts bodyless HTTP/1.1 origin-form requests with a 64 KiB header limit
-// and a five-second handshake deadline from admission.
+// Serve accepts WebSocket upgrades on a dedicated plaintext TCP listener.
+// Requests must be bodyless HTTP/1.1 in origin-form, on any path, with a 64 KiB
+// header limit and a five-second handshake deadline from admission.
 //
-// Serve always closes ln and its pending handshakes before returning. Established
-// WebSockets stay with the Engine until they or the Engine close. [Engine.Close]
-// stops Serve with an error matching [net.ErrClosed]. If Accept returns a
-// connection other than *net.TCPConn, Serve returns an error matching
-// [errors.ErrUnsupported].
+// Before returning, Serve closes ln and aborts pending handshakes. Established
+// connections stay with the Engine. [Engine.Close] stops Serve with an error
+// matching [net.ErrClosed]. Accepted connections must be *net.TCPConn, otherwise
+// Serve returns an error matching [errors.ErrUnsupported].
 //
-// When ln is a *net.TCPListener, Serve also accepts queued connections directly
-// and performs handshakes on the Engine loops. A listener deadline or error is
-// then observed after at most 64 further accepts, and handshakes still pending
-// when Serve stops are closed without upgrading. Accepted sockets get the
-// TCP_NODELAY and keepalive settings of [net.TCPListener.Accept]. Keepalive
-// values left at the OS default are fixed when Serve accepts its first
-// connection. Serve returns only after the Engine loops close its pending
-// handshakes, so callbacks must not block waiting for Serve to return.
+// With *net.TCPListener, handshakes run on Engine loops and listener deadlines or
+// errors are observed within 64 further accepts. Sockets inherit the TCP_NODELAY
+// and keepalive settings of [net.TCPListener.Accept]. OS keepalive defaults are
+// captured on the first accept. Serve waits for loop-side handshake cleanup,
+// so callbacks must not wait for Serve to return.
 func (e *Engine) Serve(ln net.Listener) error {
 	return e.serveListener(ln, engineHeaderLimit, engineHandshakeTimeout)
 }

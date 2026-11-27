@@ -5,32 +5,23 @@
 //
 // # Connections
 //
-// Blocking connections support one reader at a time and serialize writes.
-// Keep reading to process ping, pong and close frames. Coordinate the lifetime
-// of writers returned by [Conn.NextWriter] with other message writes.
-// An observed read error is terminal.
-//
-// [Conn.ReadMessage] returns caller-owned data. [Conn.ReadMessageInto] reuses
-// a caller's buffer. Readers from [Conn.NextReader] expire on the next message read.
-// [Conn.Ping] sends without waiting. [Conn.PingContext] waits for a matching pong.
-// [Conn.Close] sends a close frame. Use [Conn.CloseNow] to close the transport.
-// [NewPreparedMessage] frames and compresses a message once for
-// [Conn.WritePreparedMessage] on many server connections.
+// Blocking [Conn] connections allow one reader and serialize writes. Keep reading
+// to process control frames. See [Conn] for buffer ownership, writer lifetimes
+// and error semantics. [PreparedMessage] supports frame reuse and lazy
+// compression for server fan-out.
 //
 // # Engine
 //
-// [Engine] serves plaintext ws:// connections on Linux. Its connections are
-// write-only and do not support per-connection deadlines. [Handler] callbacks
-// must not block, may run concurrently across connections, and receive borrowed
-// data valid only during the call. Call [Engine.Close] outside callbacks.
+// [Engine] serves plaintext ws:// on Linux. Its connections use [Handler] callbacks
+// instead of reads and reject deadlines. Callbacks must not block and may run
+// concurrently across connections. Their data is borrowed for the call.
+// Call [Engine.Close] outside callbacks.
 //
 // # Compression
 //
-// Compression is disabled by default. When enabled on [Upgrader] or [Dialer],
-// it uses permessage-deflate without context takeover. [FlateFactory] selects
-// the compressor for outgoing messages, and a nil factory uses
-// [compress/flate]. Incoming messages always use the built-in strict inflater.
-//
-// Compressed reads and writes buffer whole messages, including the streaming
-// APIs. Decoded-size and compressed-input limits apply independently.
+// Enable permessage-deflate through [Upgrader] or [Dialer]. It uses no context
+// takeover. [FlateFactory] selects the outgoing compressor. Nil uses
+// [compress/flate]. Incoming messages use the built-in strict inflater.
+// Compressed APIs buffer whole messages. Decoded-size and compressed-input
+// limits apply independently.
 package maws
