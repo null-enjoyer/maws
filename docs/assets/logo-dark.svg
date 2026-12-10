@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="176" viewBox="120 112 240 176" fill="none" color="#e7ece9" role="img" aria-labelledby="maws-logo-title">
+  <title id="maws-logo-title">maws</title>
+  <g transform="translate(150 76) scale(1.5)">
+    <g transform="translate(0 -10) scale(1)">
+      <path d="M8 84H20L28 46L46.7 78Q60 70 73.3 78L92 62L100 84H112" fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />
+    </g>
+  </g>
+  <g transform="translate(132 224) scale(.84)">
+    <path d="M4 54V25C4 1 29 1 29 25V54 M29 25C29 1 54 1 54 25V54" fill="none" stroke="currentColor" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M113 30C113-1 72-1 72 30C72 62 113 62 113 30V8 M113 30V54" fill="none" stroke="currentColor" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M137 8C139 70 157 70 166 20C175 70 193 70 195 8" fill="none" stroke="currentColor" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M254 11C244 3 218 2 218 18C218 33 254 26 254 43C254 60 228 59 217 51" fill="none" stroke="currentColor" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+</svg>

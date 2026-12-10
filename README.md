@@ -1,4 +1,9 @@
-# maws
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img src="docs/assets/logo.svg" alt="maws" width="240" height="176">
+  </picture>
+</h1>
 
 Multi-Architecture WebSocket Server.
 
