@@ -41,7 +41,7 @@ Developed with AI assistance.
 
 ## Quick Start
 
-Requires Go 1.27.4+. Install it in your application with:
+Requires Go 1.27.5+. Install it in your application with:
 
 ```sh
 go get github.com/null-enjoyer/maws@v0.1.0

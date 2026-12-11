@@ -1,6 +1,6 @@
 # Contributing to maws
 
-Use Go 1.27.4+ and the golangci-lint version pinned in `Makefile`.
+Use Go 1.27.5+ and the golangci-lint version pinned in `Makefile`.
 
 Work on `dev` and open a pull request into `main`. Documentation-only PRs skip the Go test matrix.
 Code and configuration changes run the full suite. Manual runs and release tags always run all checks.
