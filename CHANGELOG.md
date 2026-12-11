@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+
+- Require Go 1.27.5 or newer for standard-library security fixes.
+
 ## [0.1.0] - 2026-11-26
 
 ### Added
