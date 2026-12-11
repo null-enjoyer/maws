@@ -1,10 +1,15 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.1] - 2026-12-11
 
 ### Security
 
 - Require Go 1.27.5 or newer for standard-library security fixes.
+
+### Documentation
+
+- Clarify connection lifecycle, buffer ownership and compression contracts.
+- Add light and dark logo assets to the README.
 
 ## [0.1.0] - 2026-11-26
 
