@@ -5,13 +5,12 @@
   </picture>
 </p>
 
-# maws — WebSocket server and client for Go
+# maws - Multi-Architecture WebSocket Server
 
-maws is a low-allocation Go WebSocket library with no third-party dependencies.
-Start with a blocking `Conn` for each connection, or use the Linux epoll `Engine`
-to serve many mostly idle connections without a goroutine per connection.
-
-maws stands for Multi-Architecture WebSocket Server.
+maws is a high-performance WebSocket server and client written in pure Go.
+The server offers a blocking `Conn` API and an event-driven `Engine` built on
+Linux epoll. Both integrate with `net/http` and support permessage-deflate
+without third-party dependencies.
 
 [![CI](https://github.com/null-enjoyer/maws/actions/workflows/ci.yml/badge.svg)](https://github.com/null-enjoyer/maws/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/null-enjoyer/maws.svg)](https://pkg.go.dev/github.com/null-enjoyer/maws)
