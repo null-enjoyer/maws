@@ -14,6 +14,8 @@ to serve many mostly idle connections without a goroutine per connection.
 maws stands for Multi-Architecture WebSocket Server.
 
 [![CI](https://github.com/null-enjoyer/maws/actions/workflows/ci.yml/badge.svg)](https://github.com/null-enjoyer/maws/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/null-enjoyer/maws.svg)](https://pkg.go.dev/github.com/null-enjoyer/maws)
+[![Coverage](https://codecov.io/gh/null-enjoyer/maws/branch/main/graph/badge.svg)](https://app.codecov.io/gh/null-enjoyer/maws)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
