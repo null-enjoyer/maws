@@ -163,15 +163,15 @@ The default blocking API supports `ReadMessage` / `WriteMessage`, streaming
 | Go version | 1.27.4 |
 | maws source | Recorded revision `1cc88c7`; source fingerprint in the reports |
 | Compared libraries | fib 1.8.0, gws 1.10.2, gorilla 1.5.3, nbio 1.7.2 |
-| Runtime | `GOGC=100`; latency uses 16 logical CPUs per process, other shown workloads share all 32 |
+| Go runtime | `GOGC=100` |
+| Latency CPU allocation | Server and load generator pinned to separate sets of 8 physical cores, `GOMAXPROCS=16` each |
+| Other workloads | Both processes share all 32 logical CPUs, `GOMAXPROCS=32` each |
+| Engine | Default worker count, spinning disabled |
+| Server TCP keepalive | Disabled |
+| Echo client | `baseline` for the 256 KiB chart, `small-buffered` for 64 B and 1 KiB in the full report |
+| Broadcast | Serial `WriteMessage` fan-out |
 | Transport | Uncompressed WebSocket over loopback TCP, HTTP upgrade |
 | Measured | 2026-11-25–26 |
-
-The latency workload pins server and load generator to separate groups of eight physical cores,
-with `GOMAXPROCS=16` each. The other workloads shown use `GOMAXPROCS=32` in both processes.
-Engine uses its default worker count, with spinning disabled. Server TCP keepalive is disabled.
-The shown 256 KiB echo uses the `baseline` client; small-message cells use `small-buffered`.
-Broadcast uses serial `WriteMessage` fan-out.
 
 ![Connection memory, echo throughput, roundtrip latency, broadcast and churn](https://raw.githubusercontent.com/null-enjoyer/maws-bench/d6c322fccde1d933815fe089989450e16c01e362/reports/2026-11-26/benchmarks.gif)
 
