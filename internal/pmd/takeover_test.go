@@ -346,3 +346,25 @@ func FuzzTakeoverRoundTrip(f *testing.F) {
 		}
 	})
 }
+
+func TestTakeoverWindowAfterOversizedMessage(t *testing.T) {
+	w, err := NewTakeoverWriter(flate.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.Level() != flate.BestSpeed {
+		t.Fatalf("level %d", w.Level())
+	}
+	r := NewTakeoverReader()
+	large := incompressible(2 * maxFlateWindow)
+	for _, body := range [][]byte{large, large[len(large)-4096:], large} {
+		wire := w.Compress(nil, body)
+		out, err := r.Decompress([]byte("prefix"), wire, len(body))
+		if err != nil || !bytes.Equal(out, append([]byte("prefix"), body...)) {
+			t.Fatalf("length %d: %v", len(body), err)
+		}
+		if len(r.dict) != maxFlateWindow {
+			t.Fatalf("dictionary length %d", len(r.dict))
+		}
+	}
+}

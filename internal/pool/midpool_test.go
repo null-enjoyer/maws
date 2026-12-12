@@ -44,8 +44,8 @@ func TestPutGetMidReuse(t *testing.T) {
 	b[0] = 0xAB
 	p := &b
 	PutMid(p)
-	if midRetained != int64(MinMid) {
-		t.Fatalf("after PutMid: retained=%d, want %d", midRetained, MinMid)
+	if MidRetainedBytes() != int64(MinMid) {
+		t.Fatalf("after PutMid: retained=%d, want %d", MidRetainedBytes(), MinMid)
 	}
 	got := GetMid(MinMid)
 	if &(*got)[0] != &b[0] {
@@ -54,8 +54,8 @@ func TestPutGetMidReuse(t *testing.T) {
 	if (*got)[0] != 0xAB {
 		t.Errorf("reused buffer was zeroed; reuse must hand back bytes as-is")
 	}
-	if midRetained != 0 {
-		t.Errorf("after GetMid: retained=%d, want 0 (symmetric accounting)", midRetained)
+	if MidRetainedBytes() != 0 {
+		t.Errorf("after GetMid: retained=%d, want 0 (symmetric accounting)", MidRetainedBytes())
 	}
 }
 

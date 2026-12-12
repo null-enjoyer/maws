@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"runtime"
+	"runtime/debug"
+	"strings"
 	"testing"
 
 	"github.com/null-enjoyer/maws/internal/pool"
@@ -1208,6 +1210,11 @@ func TestDeflateMixedSizesNoRegrowth(t *testing.T) {
 // The push parser bounds the accumulator by a compressed budget below its pooled
 // class, matching the pull reader: at most one heap allocation of the budget
 func TestSmallCompressedLimitBoundsAccumulator(t *testing.T) {
+	// Keep the warmed output pool on one P and prevent GC from clearing it
+	if !raceEnabled {
+		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+		defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	}
 	for _, tc := range []struct {
 		size  int
 		limit int64
@@ -1248,6 +1255,48 @@ func TestSmallCompressedLimitBoundsAccumulator(t *testing.T) {
 		bytes := float64(after.TotalAlloc-before.TotalAlloc) / n
 		if allocs > 1 || bytes > float64(tc.limit)*1.25+256 {
 			t.Errorf("size %d limit %d: %.1f allocs, %.0f B per message, want at most 1 and the budget (plus Go size-class rounding)", tc.size, tc.limit, allocs, bytes)
+		}
+	}
+}
+
+func TestParserReportsPeerClose(t *testing.T) {
+	p := NewParser(Config{IsServer: true})
+	_, err := p.Parse(mc(true, 8, []byte{3, 233, 'b', 'y', 'e'}).encode(), &recSink{})
+	var closed *CloseError
+	if !errors.As(err, &closed) || closed.Code != 1001 || closed.Reason != "bye" || !strings.Contains(err.Error(), "1001") {
+		t.Fatalf("peer close: %v", err)
+	}
+}
+
+func TestParserFragmentedTextErrors(t *testing.T) {
+	for _, tail := range [][]byte{{0xff}, {0xe2, 0x82}} {
+		p := NewParser(Config{IsServer: true})
+		sink := &recSink{}
+		wire := cat(mc(false, 1, []byte("ok")).encode(), mc(true, 0, tail).encode())
+		_, err := p.Parse(wire, sink)
+		var pe *ProtocolError
+		if !errors.As(err, &pe) || pe.Status != StatusInvalidPayload || !strings.Contains(err.Error(), "UTF-8") || sink.calls != 0 {
+			t.Fatalf("tail %x: %v, callbacks %d", tail, err, sink.calls)
+		}
+	}
+}
+
+func TestClientParserInflatesAndReleasesOnError(t *testing.T) {
+	payload := bytes.Repeat([]byte("hello"), 2048)
+	for _, bad := range [][]byte{deflateBody([]byte{0xff}), {0xff}} {
+		p := NewParser(Config{Deflate: true})
+		sink := &recSink{}
+		good := wireFrame{fin: true, opcode: 1, rsv1: true, payload: deflateBody(payload)}.encode()
+		if _, err := p.Parse(good, sink); err != nil {
+			t.Fatal(err)
+		}
+		if sink.calls != 1 || !bytes.Equal(sink.events[0].data, payload) {
+			t.Fatal("invalid decoded message")
+		}
+		_, err := p.Parse(wireFrame{fin: true, opcode: 1, rsv1: true, payload: bad}.encode(), sink)
+		var pe *ProtocolError
+		if !errors.As(err, &pe) || sink.calls != 1 || p.inflatedRef != nil || p.compRef != nil {
+			t.Fatalf("bad compressed message: %v, callbacks %d", err, sink.calls)
 		}
 	}
 }

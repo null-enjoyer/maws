@@ -64,3 +64,70 @@ func TestDrainAbandonedCompressedMessageAtLimit(t *testing.T) {
 		t.Fatalf("trailing message = %q, want %q", got, "ok")
 	}
 }
+
+func TestAbandonedMessageErrorsAreTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		op       frame.Opcode
+		payload  []byte
+		truncate bool
+		want     error
+	}{
+		{"invalid text", frame.OpText, []byte{0xff}, false, errInvalidUTF8},
+		{"incomplete rune", frame.OpText, []byte{0xe2, 0x82}, false, errInvalidUTF8},
+		{"truncated text", frame.OpText, []byte("partial"), true, errUnexpectedEOF},
+		{"truncated binary", frame.OpBinary, []byte("partial"), true, errUnexpectedEOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := df{fin: true, masked: true, opcode: byte(tc.op), payload: tc.payload}.bytes()
+			if tc.truncate {
+				wire = wire[:len(wire)-1]
+			}
+			tr := &replayConn{rd: bytes.NewReader(wire)}
+			c := newConn(tr, bufio.NewReader(tr), true, connOpts{})
+			if _, _, err := c.NextReader(); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if _, _, err := c.ReadMessage(); !errors.Is(err, tc.want) {
+					t.Fatalf("got %v, want %v", err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestReadTruncatedFrameIsTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wire []byte
+	}{
+		{"extended length", []byte{0x82, 0xfe, 1}},
+		{"ping payload", []byte{0x89, 0x81, 1, 2, 3, 4}},
+		{"small binary", []byte{0x82, 0x81, 1, 2, 3, 4}},
+		{"large binary", []byte{0x82, 0xfe, 0xff, 0xff, 1, 2, 3, 4}},
+		{"compressed", []byte{0xc2, 0x82, 1, 2, 3, 4, 0}},
+		{"missing continuation", df{masked: true, opcode: 2, payload: []byte("x")}.bytes()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &replayConn{rd: bytes.NewReader(tc.wire)}
+			c := newConn(tr, bufio.NewReader(tr), true, connOpts{compression: true})
+			_, r, err := c.NextReader()
+			if err == nil {
+				_, err = io.Copy(io.Discard, r)
+				if _, again := io.Copy(io.Discard, r); !errors.Is(again, errUnexpectedEOF) {
+					t.Errorf("retry copy: %v", again)
+				}
+				if _, again := r.Read(make([]byte, 1)); !errors.Is(again, errUnexpectedEOF) {
+					t.Errorf("retry read: %v", again)
+				}
+			}
+			if !errors.Is(err, errUnexpectedEOF) {
+				t.Fatalf("first read: %v", err)
+			}
+			if _, _, err := c.ReadMessage(); !errors.Is(err, errUnexpectedEOF) {
+				t.Fatalf("next message: %v", err)
+			}
+		})
+	}
+}

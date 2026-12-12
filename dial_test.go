@@ -275,3 +275,136 @@ func TestDialMaskedServerFrameRejected(t *testing.T) {
 		t.Fatalf("client close code = %d, want %d", code, StatusProtocolError)
 	}
 }
+
+func TestDialRequestAndNegotiation(t *testing.T) {
+	requests := make(chan *http.Request, 1)
+	url := rawServer(t, func(nc net.Conn) {
+		defer nc.Close()
+		req, key := readClientGET(bufio.NewReader(nc))
+		requests <- req
+		if key != "" {
+			_, _ = io.WriteString(nc, handshakeResponse(key, "Sec-WebSocket-Protocol: chat\r\n"))
+		}
+	})
+	d := Dialer{
+		Host:             "chat.example.org",
+		Subprotocols:     []string{"events", "chat"},
+		HandshakeTimeout: 5 * time.Second,
+		Header: http.Header{
+			"host":                   {"ignored.example.org"},
+			"Sec-WebSocket-Protocol": {"ignored"},
+			"X-Trace":                {"one", "two"},
+		},
+	}
+	c, _, err := d.Dial(t.Context(), url+"room%2Fname?token=a%2Bb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	req := <-requests
+	if req.Host != d.Host || req.RequestURI != "/room%2Fname?token=a%2Bb" {
+		t.Fatalf("unexpected request: %s %s", req.Host, req.RequestURI)
+	}
+	if got := strings.Join(req.Header.Values("Sec-WebSocket-Protocol"), ","); got != "events, chat" || c.Subprotocol() != "chat" {
+		t.Fatalf("offered %q, selected %q", got, c.Subprotocol())
+	}
+	if got := strings.Join(req.Header.Values("X-Trace"), ","); got != "one,two" {
+		t.Fatalf("X-Trace = %q", got)
+	}
+}
+
+func TestDialRejectsInvalidSwitchingProtocols(t *testing.T) {
+	for _, tc := range []struct {
+		name, remove, extra string
+		compression         bool
+	}{
+		{"missing connection", "Connection: Upgrade\r\n", "", false},
+		{"missing upgrade", "Upgrade: websocket\r\n", "", false},
+		{"multiple protocols", "", "Sec-WebSocket-Protocol: chat, events\r\n", false},
+		{"unsolicited compression", "", "Sec-WebSocket-Extensions: permessage-deflate\r\n", false},
+		{"unknown extension", "", "Sec-WebSocket-Extensions: unknown\r\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			url := rawServer(t, func(nc net.Conn) {
+				defer nc.Close()
+				_, key := readClientGET(bufio.NewReader(nc))
+				resp := handshakeResponse(key, tc.extra)
+				_, _ = io.WriteString(nc, strings.Replace(resp, tc.remove, "", 1))
+			})
+			d := Dialer{Subprotocols: []string{"chat", "events"}, Compression: tc.compression, HandshakeTimeout: 5 * time.Second}
+			c, resp, err := d.Dial(t.Context(), url)
+			if c != nil {
+				c.CloseNow()
+				t.Fatal("unexpected upgrade")
+			}
+			if !errors.Is(err, ErrBadHandshake) || resp == nil || resp.StatusCode != 101 {
+				t.Fatalf("response %v, error %v", resp, err)
+			}
+		})
+	}
+}
+
+func TestDialInvalidURLBeforeTransport(t *testing.T) {
+	d := Dialer{NetDial: func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("dialed before validating URL")
+		return nil, nil
+	}}
+	for _, url := range []string{"http://example.org", "ws://[::1"} {
+		if _, _, err := d.Dial(t.Context(), url); err == nil {
+			t.Fatalf("accepted %q", url)
+		}
+		if _, _, err := d.DialConn(t.Context(), nil, url); err == nil {
+			t.Fatalf("DialConn accepted %q", url)
+		}
+	}
+}
+
+func TestClientStreamingWriterMasksFragments(t *testing.T) {
+	srv := echoUpgradeServer(t, false)
+	d := Dialer{WriteBufferSize: 32, HandshakeTimeout: 5 * time.Second}
+	c, _, err := d.Dial(t.Context(), httpToWS(srv.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	if err := c.NetConn().SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	w, err := c.NextWriter(Binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Repeat([]byte{0, 1, 2, 3, 255}, 123)
+	if _, err = w.Write(want); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	typ, got, err := c.ReadMessage()
+	if err != nil || typ != Binary || !bytes.Equal(got, want) {
+		t.Fatalf("echo type %v, length %d, error %v", typ, len(got), err)
+	}
+}
+
+func TestDialTransportFailures(t *testing.T) {
+	dialErr := errors.New("dial unavailable")
+	d := Dialer{NetDial: func(context.Context, string, string) (net.Conn, error) { return nil, dialErr }}
+	if _, _, err := d.Dial(t.Context(), "ws://example.org"); !errors.Is(err, dialErr) {
+		t.Fatalf("dial error: %v", err)
+	}
+	for _, badHost := range []bool{false, true} {
+		tr := &handshakeCaptureConn{err: io.ErrClosedPipe}
+		d.NetDial = func(context.Context, string, string) (net.Conn, error) { return tr, nil }
+		if badHost {
+			d.Host = "invalid\nhost"
+		}
+		c, resp, err := d.Dial(t.Context(), "ws://example.org")
+		if err == nil || c != nil || resp != nil || !tr.closed {
+			t.Fatalf("bad host %v: transport closed=%v, error %v", badHost, tr.closed, err)
+		}
+		if errors.Is(err, io.ErrClosedPipe) == badHost {
+			t.Fatalf("unexpected failure stage: %v", err)
+		}
+	}
+}

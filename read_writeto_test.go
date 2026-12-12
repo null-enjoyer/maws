@@ -408,3 +408,24 @@ func TestWriteToCompressedResume(t *testing.T) {
 		t.Fatalf("next compressed message corrupted")
 	}
 }
+
+func TestWriteToLargeBufferedWindow(t *testing.T) {
+	data := bytes.Repeat([]byte("abcd"), 20000)
+	wire := df{fin: true, masked: true, opcode: 2, payload: data}.bytes()
+	tr := &replayConn{rd: bytes.NewReader(wire)}
+	c := newConn(tr, bufio.NewReaderSize(tr, len(wire)), true, connOpts{})
+	_, r, err := c.NextReader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dst bytes.Buffer
+	if n, err := io.Copy(&dst, r); err != nil || n != int64(len(data)) || !bytes.Equal(dst.Bytes(), data) {
+		t.Fatalf("large buffered copy: %d %v", n, err)
+	}
+	if n, err := io.Copy(&dst, r); n != 0 || err != nil {
+		t.Fatalf("second copy: %d %v", n, err)
+	}
+	if _, err := r.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("read after copy: %v", err)
+	}
+}

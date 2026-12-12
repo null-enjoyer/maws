@@ -2,6 +2,9 @@ package graceful
 
 import (
 	"context"
+	"errors"
+	"net"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -78,5 +81,31 @@ func TestShutdownForceClosesStalledConnectionAndWaitsForCleanup(t *testing.T) {
 	}
 	if _, ok := conns.Track(func(time.Time) {}, func() {}); ok {
 		t.Fatal("Track accepted a connection after shutdown began")
+	}
+}
+
+func TestShutdownWithoutConnections(t *testing.T) {
+	conns := NewConns()
+	conns.Shutdown(t.Context())
+	conns.StopAdmission()
+	if _, ok := conns.Track(nil, nil); ok {
+		t.Fatal("admitted a connection after shutdown")
+	}
+}
+
+func TestServeStopsOnListenerFailure(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	conns := NewConns()
+	if err := Serve(t.Context(), ln, http.NotFoundHandler(), conns); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("serve: %v", err)
+	}
+	if _, ok := conns.Track(nil, nil); ok {
+		t.Fatal("admitted connection after listener failure")
 	}
 }

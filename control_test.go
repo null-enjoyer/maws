@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -316,5 +317,46 @@ func TestPingContextRacesClose(t *testing.T) {
 		if pending != 0 {
 			t.Fatal("closed connection retained pending ping")
 		}
+	}
+}
+
+func TestClosedConnectionRejectsControlWork(t *testing.T) {
+	c, peer := controlPipe(t)
+	if err := c.CloseNow(); err != nil {
+		t.Fatal(err)
+	}
+	c.SetPingHandler(func([]byte) error { t.Error("ping after close"); return nil })
+	c.SetPongHandler(func([]byte) error { t.Error("pong after close"); return nil })
+	if err := c.PingContext(t.Context()); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("ping after close: %v", err)
+	}
+	var b [1]byte
+	if n, err := peer.Read(b[:]); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("unexpected control traffic: %d %v", n, err)
+	}
+}
+
+func TestPingAlreadyCanceled(t *testing.T) {
+	c, _ := controlPipe(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := c.PingContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled ping: %v", err)
+	}
+	if err := c.SetWriteDeadline(time.Now()); err != nil {
+		t.Fatalf("cancellation closed transport: %v", err)
+	}
+}
+
+func TestPeerCloseErrorIncludesStatusAndReason(t *testing.T) {
+	c, peer := controlPipe(t)
+	go func() {
+		_, _ = peer.Write(frameBytes(true, 8, true, formatClose(StatusGoingAway, "maintenance")))
+		_, _ = io.Copy(io.Discard, peer)
+	}()
+	_ = c.NetConn().SetDeadline(time.Now().Add(5 * time.Second))
+	_, _, err := c.ReadMessage()
+	if CloseStatus(err) != StatusGoingAway || !strings.Contains(err.Error(), "1001") || !strings.Contains(err.Error(), "maintenance") {
+		t.Fatalf("peer close: %v", err)
 	}
 }

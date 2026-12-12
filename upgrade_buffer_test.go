@@ -119,3 +119,56 @@ func TestHandshakeHijackedBuffers(t *testing.T) {
 		})
 	}
 }
+
+func TestUpgradePreservesPipelinedFramesAcrossBufferChange(t *testing.T) {
+	first := bytes.Repeat([]byte("abcd"), 128)
+	wire := cat(df{fin: true, masked: true, opcode: 2, payload: first}.bytes(), df{fin: true, masked: true, opcode: 2, payload: []byte("next")}.bytes())
+	tr := &replayConn{rd: bytes.NewReader(wire)}
+	old := bufio.NewReaderSize(tr, 128)
+	if _, err := old.Peek(100); err != nil {
+		t.Fatal(err)
+	}
+	w := &bufferedHijacker{httptest.NewRecorder(), tr, &bufio.ReadWriter{Reader: old}}
+	u := Upgrader{ReadBufferSize: 32}
+	c, err := u.Upgrade(w, newUpgradeRequest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	if c.NetConn() != tr {
+		t.Fatal("NetConn lost original transport")
+	}
+	for _, want := range [][]byte{first, []byte("next")} {
+		typ, got, err := c.ReadMessage()
+		if err != nil || typ != Binary || !bytes.Equal(got, want) {
+			t.Fatalf("read type=%v length=%d err=%v", typ, len(got), err)
+		}
+	}
+}
+
+type unavailableHijacker struct{ *httptest.ResponseRecorder }
+
+func (unavailableHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return nil, nil, errors.New("connection unavailable")
+}
+
+func TestUpgradeRejectionBeforeHijack(t *testing.T) {
+	for _, tc := range []struct {
+		origin, pattern string
+		status          int
+	}{
+		{"https://%zz", "*", http.StatusForbidden},
+		{"https://other.example", "[", http.StatusInternalServerError},
+		{"", "", http.StatusInternalServerError},
+	} {
+		r := newUpgradeRequest(t)
+		r.Header.Set("Origin", tc.origin)
+		w := unavailableHijacker{httptest.NewRecorder()}
+		u := Upgrader{OriginPatterns: []string{tc.pattern}}
+		c, err := u.Upgrade(w, r)
+		var rejection *HandshakeError
+		if c != nil || !errors.As(err, &rejection) || rejection.Error() == "" || w.Code != tc.status {
+			t.Errorf("origin %q: status %d, error %v", tc.origin, w.Code, err)
+		}
+	}
+}

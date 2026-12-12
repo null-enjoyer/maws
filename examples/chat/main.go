@@ -12,14 +12,14 @@ import (
 	"context"
 	"errors"
 	"log"
-	"net/http"
+	"net"
 	"os"
 	"os/signal"
 	"sync"
 	"syscall"
-	"time"
 
 	"github.com/null-enjoyer/maws"
+	"github.com/null-enjoyer/maws/examples/internal/graceful"
 )
 
 // chatRoom holds the connected clients, guarded by mu since the Engine may invoke handlers from multiple shard goroutines at once
@@ -85,41 +85,26 @@ func (r *chatRoom) count() int {
 }
 
 func main() {
-	room := &chatRoom{conns: make(map[*maws.Conn]struct{})}
-
-	eng, err := maws.NewEngine(room, maws.EngineOptions{
-		Upgrader: maws.Upgrader{
-			Compression: true,
-		},
-	})
-	if err != nil {
-		log.Fatalf("NewEngine: %v", err)
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
-	addr := ":9003"
-	srv := &http.Server{Addr: addr, Handler: eng.Handler()}
-
-	shutdownDone := make(chan struct{})
-	go func() {
-		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(shutCtx); err != nil {
-			_ = srv.Close()
-		}
-		_ = eng.Close() // then tear down the engine and its shards
-		close(shutdownDone)
-	}()
-
-	log.Printf("maws chat server listening on %s", addr)
-	serveErr := srv.ListenAndServe()
-	stop()
-	<-shutdownDone
-	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-		log.Fatalf("ListenAndServe: %v", serveErr)
+	ln, err := net.Listen("tcp", ":9003")
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("maws chat server listening on %s", ln.Addr())
+	if err := serve(ctx, ln); err != nil {
+		log.Fatal(err)
 	}
 	log.Println("server stopped")
+}
+
+func serve(ctx context.Context, ln net.Listener) error {
+	room := &chatRoom{conns: make(map[*maws.Conn]struct{})}
+	eng, err := maws.NewEngine(room, maws.EngineOptions{Upgrader: maws.Upgrader{Compression: true}})
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	serveErr := graceful.Serve(ctx, ln, eng.Handler(), nil)
+	return errors.Join(serveErr, eng.Close())
 }
