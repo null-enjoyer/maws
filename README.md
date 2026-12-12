@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-# maws - Multi-Architecture WebSocket Server
+# Multi-Architecture WebSocket Server
 
 maws is a high-performance WebSocket server and client written in pure Go.
 The server offers a blocking `Conn` API and an event-driven `Engine` built on
