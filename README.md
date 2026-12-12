@@ -42,7 +42,7 @@ without third-party dependencies.
 Requires Go 1.27.5+. Install it in your application with:
 
 ```sh
-go get github.com/null-enjoyer/maws@v0.1.0
+go get github.com/null-enjoyer/maws@v0.1.1
 ```
 
 Serve an echo with the goroutine-per-connection `Conn` (the default):
