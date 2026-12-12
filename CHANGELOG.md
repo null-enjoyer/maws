@@ -1,17 +1,6 @@
 # Changelog
 
-## [0.1.1] - 2026-12-11
-
-### Security
-
-- Require Go 1.27.5 or newer for standard-library security fixes.
-
-### Documentation
-
-- Clarify connection lifecycle, buffer ownership and compression contracts.
-- Add light and dark logo assets to the README.
-
-## [0.1.0] - 2026-11-26
+## [0.1.0] - 2026-12-12
 
 ### Added
 
@@ -36,7 +25,7 @@
 
 ### Compatibility
 
-- The library requires Go 1.27.4 or newer.
+- The library requires Go 1.27.5 or newer.
 - The blocking API is portable. `Engine` and its handler types are available only on Linux.
 - Engine callbacks must not block. Per-connection read methods and deadline setters are unavailable
   on Engine connections.

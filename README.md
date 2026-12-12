@@ -41,7 +41,7 @@ maws stands for Multi-Architecture WebSocket Server.
 Requires Go 1.27.5+. Install it in your application with:
 
 ```sh
-go get github.com/null-enjoyer/maws@v0.1.1
+go get github.com/null-enjoyer/maws@v0.1.0
 ```
 
 Serve an echo with the goroutine-per-connection `Conn` (the default):
