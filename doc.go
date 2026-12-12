@@ -1,7 +1,8 @@
-// Package maws provides WebSocket clients and servers for RFC 6455 and RFC 7692
+// Package maws provides a dependency-free WebSocket client and server for Go,
+// with an optional epoll event loop on Linux.
 //
 // Use [Upgrader.Upgrade] to accept a connection and [Dial] or [Dialer] to connect
-// to a server. [NewEngine] provides an event-driven server on Linux.
+// to a server. Both support RFC 6455 and permessage-deflate (RFC 7692).
 //
 // # Connections
 //
@@ -12,8 +13,9 @@
 //
 // # Engine
 //
-// [Engine] serves plaintext ws:// on Linux. Its connections use [Handler] callbacks
-// instead of reads and reject deadlines. Callbacks must not block and may run
+// [NewEngine] starts an [Engine] for plaintext ws:// on Linux.
+// Connections use [Handler] callbacks instead of reads and reject deadlines.
+// Callbacks must not block and may run
 // concurrently across connections. Their data is borrowed for the call.
 // Call [Engine.Close] outside callbacks.
 //

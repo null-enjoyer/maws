@@ -1,14 +1,17 @@
-<h1 align="center">
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
     <img src="docs/assets/logo.svg" alt="maws" width="240" height="176">
   </picture>
-</h1>
+</p>
 
-Multi-Architecture WebSocket Server.
+# maws — WebSocket server and client for Go
 
-> Low-allocation, zero-dependency WebSockets for Go with blocking and epoll runtimes.
+maws is a low-allocation Go WebSocket library with no third-party dependencies.
+Start with a blocking `Conn` for each connection, or use the Linux epoll `Engine`
+to serve many mostly idle connections without a goroutine per connection.
 
+maws stands for Multi-Architecture WebSocket Server.
 
 [![CI](https://github.com/null-enjoyer/maws/actions/workflows/ci.yml/badge.svg)](https://github.com/null-enjoyer/maws/actions/workflows/ci.yml)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](go.mod)
@@ -16,16 +19,12 @@ Multi-Architecture WebSocket Server.
 
 ## Features
 
-- Two selectable server runtimes over one protocol core: a goroutine-per-connection `Conn` and an
-  opt-in epoll `Engine`.
-- Allocation regression tests for uncompressed writes, reusable read buffers and streaming readers.
-- RFC 6455 and RFC 7692 compliant, verified by an in-tree reproduction of the Autobahn Testsuite
-  across every server code path and the client.
-- Zero third-party dependencies.
-- Pluggable permessage-deflate compression: stdlib `compress/flate` by default, with an optional
-  `klauspost/compress` engine swap-in.
-- Immutable `PreparedMessage` values for server fan-out, with reusable frames and cached compression.
-- A client `Dialer` over the same codec, with TLS, subprotocols, and compression support.
+- Upgrade HTTP connections with `net/http` or serve WebSockets on a dedicated TCP listener.
+- Connect to `ws://` and `wss://` servers with the [client Dialer](#client).
+- Stream messages with `NextReader` and `NextWriter`, or reuse buffers with `ReadMessageInto`.
+- [Broadcast](#echo--broadcast) a `PreparedMessage` across connections with cached compression.
+- Enable [permessage-deflate](#compression) with `compress/flate` or a custom outgoing compressor.
+- Check RFC 6455 and RFC 7692 behavior with the [Autobahn conformance suite](internal/conformance/autobahn/README.md).
 
 ## Table of Contents
 
