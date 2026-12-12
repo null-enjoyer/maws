@@ -3,6 +3,7 @@ package maws
 import (
 	"io"
 	"runtime"
+	"runtime/debug"
 	"testing"
 )
 
@@ -100,6 +101,11 @@ func TestInflateBandRespectsReadLimit(t *testing.T) {
 // class, as in the push parser: one heap allocation of at most the budget per
 // message, besides the reader handle
 func TestSmallCompressedLimitBoundsAccumulator(t *testing.T) {
+	// Keep the warmed output pool on one P and prevent GC from clearing it
+	if !raceEnabled {
+		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+		defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	}
 	for _, tc := range []struct {
 		size  int
 		limit int64

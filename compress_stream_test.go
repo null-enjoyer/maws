@@ -406,3 +406,82 @@ func BenchmarkConnDeflateStreamEcho(b *testing.B) {
 		}
 	}
 }
+
+func TestCompressorFailureDoesNotPublishPartialMessages(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		f := new(countFactory)
+		c, wire := newCaptureServer(true, f)
+		f.failWrite.Store(true)
+		payload := bytes.Repeat([]byte("x"), pool.MinMid)
+		if stream {
+			w, err := c.NextWriter(Binary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = w.Write(payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := c.WriteMessage(Binary, payload); !errors.Is(err, errInjected) {
+			t.Fatalf("stream=%v: got %v, want compressor error", stream, err)
+		}
+		if len(wire.bytes()) != 0 || c.writeCompRef != nil || c.writerCompRef != nil {
+			t.Fatalf("stream=%v: partial write or retained buffer", stream)
+		}
+		f.failWrite.Store(false)
+		if err := c.WriteMessage(Text, []byte("ok")); err != nil {
+			t.Fatal(err)
+		}
+		h, got, err := readFrameSafe(bufio.NewReader(bytes.NewReader(wire.bytes())))
+		if err != nil || !h.FIN || h.Opcode != frame.OpText || string(got) != "ok" {
+			t.Fatalf("stream=%v: unexpected recovery frame %v %q %v", stream, h, got, err)
+		}
+	}
+}
+
+func TestStreamingFlushFailureIsSticky(t *testing.T) {
+	tr := &handshakeCaptureConn{err: io.ErrClosedPipe}
+	c := newConn(tr, bufio.NewReader(tr), true, connOpts{writeBufferSize: 32})
+	w, err := c.NextWriter(Binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := w.Write(make([]byte, 100))
+	if n != 32 || !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("write: %d, %v", n, err)
+	}
+	tr.err = nil
+	if err := c.WriteMessage(Binary, nil); !errors.Is(err, io.ErrClosedPipe) || tr.wire.Len() != 0 {
+		t.Fatalf("write after failure: %v", err)
+	}
+}
+
+func TestInvalidMessageTypeDoesNotInterruptWriter(t *testing.T) {
+	c, wire := newCaptureServer(false, nil)
+	w, err := c.NextWriter(Text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.Write([]byte("start")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.NextWriter(0); err == nil {
+		t.Error("accepted invalid streaming type")
+	}
+	if err = c.WriteMessage(0, nil); err == nil {
+		t.Error("accepted invalid message type")
+	}
+	if _, err = NewPreparedMessage(0, nil); err == nil {
+		t.Error("accepted invalid prepared type")
+	}
+	if _, err = w.Write([]byte(" end")); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h, msg, err := readFrameSafe(bufio.NewReader(bytes.NewReader(wire.bytes())))
+	if err != nil || !h.FIN || h.Opcode != frame.OpText || string(msg) != "start end" {
+		t.Fatalf("frame: %v %q %v", h, msg, err)
+	}
+}

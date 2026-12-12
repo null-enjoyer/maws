@@ -12,13 +12,13 @@ import (
 	"context"
 	"errors"
 	"log"
-	"net/http"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/null-enjoyer/maws"
+	"github.com/null-enjoyer/maws/examples/internal/graceful"
 )
 
 // echoHandler echoes each received message back to its sender
@@ -44,41 +44,25 @@ func (echoHandler) HandleClose(c *maws.Conn, err error) {
 }
 
 func main() {
-	// NewEngine builds the shard pool (epoll instances plus event-loop goroutines)
-	eng, err := maws.NewEngine(echoHandler{}, maws.EngineOptions{
-		Upgrader: maws.Upgrader{
-			Compression: true,
-		},
-	})
-	if err != nil {
-		log.Fatalf("NewEngine: %v", err)
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
-	addr := ":9002"
-	// Engine.Handler returns an http.Handler that upgrades and hands the socket to the engine; the shard loop drives it from then on
-	srv := &http.Server{Addr: addr, Handler: eng.Handler()}
-
-	shutdownDone := make(chan struct{})
-	go func() {
-		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(shutCtx); err != nil {
-			_ = srv.Close()
-		}
-		_ = eng.Close() // then tear down the engine and its shards
-		close(shutdownDone)
-	}()
-
-	log.Printf("maws engine echo server listening on %s", addr)
-	serveErr := srv.ListenAndServe()
-	stop()
-	<-shutdownDone
-	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-		log.Fatalf("ListenAndServe: %v", serveErr)
+	ln, err := net.Listen("tcp", ":9002")
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("maws engine server listening on %s", ln.Addr())
+	if err := serve(ctx, ln); err != nil {
+		log.Fatal(err)
 	}
 	log.Println("server stopped")
+}
+
+func serve(ctx context.Context, ln net.Listener) error {
+	eng, err := maws.NewEngine(echoHandler{}, maws.EngineOptions{Upgrader: maws.Upgrader{Compression: true}})
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	serveErr := graceful.Serve(ctx, ln, eng.Handler(), nil)
+	return errors.Join(serveErr, eng.Close())
 }

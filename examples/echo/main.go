@@ -7,9 +7,9 @@ package main
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -21,38 +21,23 @@ import (
 )
 
 func main() {
-	// Cancel ctx on SIGINT/SIGTERM for a clean shutdown on Ctrl-C
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
-	addr := ":9001"
-	conns := graceful.NewConns()
-	srv := &http.Server{Addr: addr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		echo(conns, w, r)
-	})}
-
-	shutdownDone := make(chan struct{})
-	go func() {
-		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		conns.StopAdmission()
-		if err := srv.Shutdown(shutCtx); err != nil {
-			_ = srv.Close()
-		}
-		conns.Shutdown(shutCtx)
-		close(shutdownDone)
-	}()
-
-	log.Printf("maws echo server listening on %s", addr)
-	// ListenAndServe returns ErrServerClosed after a graceful Shutdown, not fatal
-	serveErr := srv.ListenAndServe()
-	stop()
-	<-shutdownDone
-	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-		log.Fatalf("ListenAndServe: %v", serveErr)
+	ln, err := net.Listen("tcp", ":9001")
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("maws echo server listening on %s", ln.Addr())
+	if err := serve(ctx, ln); err != nil {
+		log.Fatal(err)
 	}
 	log.Println("server stopped")
+}
+
+func serve(ctx context.Context, ln net.Listener) error {
+	conns := graceful.NewConns()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { echo(conns, w, r) })
+	return graceful.Serve(ctx, ln, handler, conns)
 }
 
 // echo upgrades one HTTP request to a WebSocket and echoes every message until close or error

@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"time"
 
@@ -14,23 +15,27 @@ import (
 )
 
 func main() {
-
-	ctx := context.Background()
-
-	// Dial is the one-liner client: connect, handshake, return a Conn; the middle return is the server's *http.Response
-	c, _, err := maws.Dial(ctx, "ws://localhost:9001")
-	if err != nil {
-		log.Fatalf("dial: %v", err)
+	if err := run(context.Background(), "ws://localhost:9001"); err != nil {
+		log.Fatal(err)
 	}
+}
+
+func run(ctx context.Context, url string) error {
+	// Dial is the one-liner client: connect, handshake, return a Conn; the middle return is the server's *http.Response
+	c, resp, err := maws.Dial(ctx, url)
+	if err != nil {
+		return fmt.Errorf("dial: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
 	defer func() { _ = c.CloseNow() }()
 
 	// WriteMessage/ReadMessage are the whole-message API, versus the streaming NextWriter/NextReader
 	if err := c.WriteMessage(maws.Text, []byte("hello from maws.Dial")); err != nil {
-		log.Fatalf("write: %v", err)
+		return fmt.Errorf("write: %w", err)
 	}
 	_, msg, err := c.ReadMessage()
 	if err != nil {
-		log.Fatalf("read: %v", err)
+		return fmt.Errorf("read: %w", err)
 	}
 	log.Printf("echo: %s", msg)
 
@@ -46,23 +51,24 @@ func main() {
 		HandshakeTimeout: 10 * time.Second, // bounds the handshake when ctx carries no deadline
 	}
 
-	c2, _, err := d.Dial(ctx, "ws://localhost:9001")
+	c2, resp2, err := d.Dial(ctx, url)
 	if err != nil {
-		log.Fatalf("dial (Dialer): %v", err)
+		return fmt.Errorf("dial (Dialer): %w", err)
 	}
+	defer func() { _ = resp2.Body.Close() }()
 	defer func() { _ = c2.CloseNow() }()
 
 	// Subprotocol reports what the server selected, or "" if it accepted none
 	log.Printf("negotiated subprotocol: %q", c2.Subprotocol())
 
 	if err := c2.WriteMessage(maws.Text, []byte("hello from Dialer")); err != nil {
-		log.Fatalf("write: %v", err)
+		return fmt.Errorf("write: %w", err)
 	}
 	_, msg2, err := c2.ReadMessage()
 	if err != nil {
-		log.Fatalf("read: %v", err)
+		return fmt.Errorf("read: %w", err)
 	}
 	log.Printf("echo: %s", msg2)
 
-	_ = c2.Close(maws.StatusNormalClosure, "done")
+	return c2.Close(maws.StatusNormalClosure, "done")
 }

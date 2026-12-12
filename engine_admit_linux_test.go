@@ -779,3 +779,76 @@ func TestNativeAcceptorProbeOptions(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeAddressPreservesIPv6Zone(t *testing.T) {
+	loopback, err := net.InterfaceByName("lo")
+	if err != nil {
+		t.Skip(err)
+	}
+	a := new(nativeAcceptor)
+	sa := &syscall.SockaddrInet6{Port: 9001, ZoneId: uint32(loopback.Index)}
+	copy(sa.Addr[:], net.ParseIP("fe80::1"))
+	for range 2 {
+		if got := a.tcpAddr(sa).String(); got != "[fe80::1%lo]:9001" {
+			t.Fatalf("address: %s", got)
+		}
+	}
+	sa.ZoneId = 1 << 30
+	if got := a.tcpAddr(sa).String(); got != "[fe80::1%1073741824]:9001" {
+		t.Fatalf("unknown zone: %s", got)
+	}
+}
+
+func TestNativeAcceptorFallsBackOnUnusableSocket(t *testing.T) {
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	a := newNativeAcceptor(&engineListener{listener: ln})
+	// A Unix socket cannot inherit TCP options
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fds[0])
+	defer syscall.Close(fds[1])
+	a.verifyOptions(fds[0])
+	if a.raw != nil {
+		t.Fatal("native accept stayed enabled after failed option verification")
+	}
+	a.drain()
+}
+
+func TestNativeAcceptorStopsOnClosedListener(t *testing.T) {
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	client := directTestDial(t, ln.Addr().String())
+	defer client.Close()
+	conn, err := ln.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	a := newNativeAcceptor(&engineListener{listener: ln})
+	ln.Close()
+	if a.probe(conn) {
+		t.Fatal("probe succeeded after listener close")
+	}
+	if _, ok := a.probedValues(); ok {
+		t.Fatal("read options from closed listener")
+	}
+	a.verifyOptions(-1)
+	a.drain()
+	conn.Close()
+	if a.probe(conn) {
+		t.Fatal("probe succeeded on closed connection")
+	}
+	a.acceptedConn(conn, 0)
+	if a.raw != nil || a.l.loopPending.Load() != 0 {
+		t.Fatal("queued a closed connection")
+	}
+}

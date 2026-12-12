@@ -53,8 +53,8 @@ func TestPutGetReuse(t *testing.T) {
 	b[0] = 0xAB
 	p := &b
 	PutBig(p)
-	if bigRetained != int64(cap0) {
-		t.Fatalf("after PutBig: retained=%d, want %d", bigRetained, cap0)
+	if BigRetainedBytes() != int64(cap0) {
+		t.Fatalf("after PutBig: retained=%d, want %d", BigRetainedBytes(), cap0)
 	}
 	got := GetBig(MinBig) // MinBig rounds up to the smallest class
 	if &(*got)[0] != &b[0] {
@@ -63,8 +63,8 @@ func TestPutGetReuse(t *testing.T) {
 	if (*got)[0] != 0xAB {
 		t.Errorf("reused buffer was zeroed; reuse must hand back bytes as-is")
 	}
-	if bigRetained != 0 {
-		t.Errorf("after GetBig: retained=%d, want 0 (symmetric accounting)", bigRetained)
+	if BigRetainedBytes() != 0 {
+		t.Errorf("after GetBig: retained=%d, want 0 (symmetric accounting)", BigRetainedBytes())
 	}
 }
 

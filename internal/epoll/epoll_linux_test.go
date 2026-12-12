@@ -264,3 +264,47 @@ func TestWaitNoAllocs(t *testing.T) {
 		t.Fatalf("Wait allocated %v objects per call, want 0", allocs)
 	}
 }
+
+func TestPeerCloseWithUnreadData(t *testing.T) {
+	p := newPoller(t)
+	a, b := socketPair(t)
+	if err := p.Add(a, Readable); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := syscall.Write(b, []byte("last")); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Shutdown(b, syscall.SHUT_RDWR); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := p.Wait(nil, 0); err != nil || n != 0 {
+		t.Fatalf("empty wait: %d %v", n, err)
+	}
+	var events [1]Ready
+	if n := waitReady(t, p, events[:], 1000); n != 1 || events[0].Events&(PeerClosed|Readable) != PeerClosed|Readable {
+		t.Fatalf("ready: %v", events)
+	}
+}
+
+func TestDupConnFDRejectsUnsupportedAndClosedTransports(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	if _, err := DupConnFD(a); err != errNotSyscallConn {
+		t.Fatalf("pipe: %v", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if fd, err := DupConnFD(c); err == nil {
+		syscall.Close(fd)
+		t.Fatal("duplicated a closed connection")
+	}
+}
