@@ -42,7 +42,7 @@ without third-party dependencies.
 Requires Go 1.27.5+. Install it in your application with:
 
 ```sh
-go get github.com/null-enjoyer/maws@v0.1.0
+go get github.com/null-enjoyer/maws@v0.1.1
 ```
 
 Serve an echo with the goroutine-per-connection `Conn` (the default):
@@ -173,7 +173,7 @@ Engine uses its default worker count, with spinning disabled. Server TCP keepali
 The shown 256 KiB echo uses the `baseline` client; small-message cells use `small-buffered`.
 Broadcast uses serial `WriteMessage` fan-out.
 
-![Connection memory, echo throughput, roundtrip latency, broadcast and churn](docs/assets/benchmarks.gif)
+![Connection memory, echo throughput, roundtrip latency, broadcast and churn](https://raw.githubusercontent.com/null-enjoyer/maws-bench/d6c322fccde1d933815fe089989450e16c01e362/reports/2026-11-26/benchmarks.gif)
 
 [Benchmark reports and data](https://github.com/null-enjoyer/maws-bench/tree/main/reports/2026-11-26)
 include compression, direct admission and prepared-message fan-out as separate configurations.

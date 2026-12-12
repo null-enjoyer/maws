@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.1] - 2026-12-12
+
+- Reduce the module download size by hosting the benchmark chart in maws-bench.
+- Share HTTP shutdown handling across the server examples and test them on loopback.
+- Expand coverage of client handshakes, streaming, compression, Engine backpressure
+  and the Autobahn test harness.
+
+The public API and WebSocket runtime are unchanged.
+
 ## [0.1.0] - 2026-12-12
 
 ### Added
