@@ -48,7 +48,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - uses: golangci/golangci-lint-action@v9.3.0
+      - uses: golangci/golangci-lint-action@v10.0.0
         with:
           # keep in sync with the pin in Makefile (GOLANGCI_VERSION)
           version: v2.15.0
